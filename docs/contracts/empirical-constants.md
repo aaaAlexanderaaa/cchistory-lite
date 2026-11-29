@@ -3,7 +3,7 @@ doc_type: contract
 status: current
 authority: reference
 contract_role: constants-registry
-last_reconciled: 2026-11-28
+last_reconciled: 2026-11-29
 ---
 
 # Empirical constants and heuristics registry
@@ -52,6 +52,7 @@ when workloads, upstream tools, or measurements change.
 | `LOOP_MAX_GAP_MS` & loop/error/fanout thresholds | [usage-tool-patterns.ts](../../packages/canonical/src/usage-tool-patterns.ts), [usage-anomalies.ts](../../packages/canonical/src/usage-anomalies.ts) | `3 min` window, `≥3` cluster execs (`≥4` or `≥$0.05`/`50k` tok anomaly); `≥3` consecutive tool errors; `≥3` subagents at `≥40%` share or `≥2` with `<60%` hit and `≥15%` drop | Separates genuine polling/retry loops and subagent cold-start tax from normal repeated status checks. | Tune against real user trace reviews. |
 | `MAX_TOOL_SUMMARIES_PER_CALL` / `MAX_TOOL_SIGNATURE_CHARS` / `MAX_SANE_TOOL_DURATION_MS` | [tool-call-summary.ts](../../packages/canonical/src/tool-call-summary.ts) | `16` / `80 chars` / `24 h` | Bounds per-call diagnostic metadata size and filters corrupt clock jumps in tool timings. | Rarely. |
 | Quota pace thresholds (`MIN_ELAPSED_FOR_PROJECTION_MS`, `0.05`, `1.15`/`0.85`, rolling `85%`/`50%`) | [usage-diagnostics.ts](../../packages/canonical/src/usage-diagnostics.ts) | `60 s`, `5%` elapsed, `±15%` pace band | Avoids noisy pace projections at the very start of a period and classifies `fast` vs `under_pace`. | If quota reporting adds custom tolerance settings. |
+| `BUILTIN_PRICING_RULES` (default quota multipliers) | [usage-pricing-rules.ts](../../packages/canonical/src/usage-pricing-rules.ts) | `antigravity` `subagent`/`custom_agent` `×4`; `codex` `gpt-6.1-sol` `cache_read ×1.5`; `codex` `gpt-6-astra` & `gpt-6.2-*` `cache_read ×2` | Platform-specific quota weighting applied to `adjusted_cost_usd` (`list_cost_usd` remains 1× API catalog rates); overridable by rule `id` or disabled via `--no-builtin-rules` / `"use_builtin_rules": false`. | Update when Antigravity or Codex changes quota multiplier policies. |
 
 ## 4. Startup token estimation and upstream product caps
 

@@ -114,7 +114,7 @@ const VALUE_FLAGS = new Set([
 ]);
 const BOOLEAN_FLAGS = new Set([
   "safe", "json", "help", "version", "all", "no-dir", "complete", "diagnostics",
-  "explain-pricing", "anomalies", "only-anomalies", "include-subagents",
+  "explain-pricing", "no-builtin-rules", "anomalies", "only-anomalies", "include-subagents",
   "prompts-only", "full", "compact", "stats", "color", "no-color",
   "no-activity", "envelope", "with-git",
 ]);
@@ -2345,6 +2345,14 @@ function validateCommandOptions(parsed: ParsedArgs): void {
   if (parsed.booleans.has("explain-pricing") && parsed.command !== "stats") {
     throw new UsageError(`--explain-pricing is only valid for stats.`);
   }
+  if (
+    parsed.booleans.has("no-builtin-rules") &&
+    parsed.command !== "stats" &&
+    parsed.command !== "trace" &&
+    parsed.command !== "tui"
+  ) {
+    throw new UsageError(`--no-builtin-rules is only valid for stats, trace, and tui.`);
+  }
   if (parsed.booleans.has("anomalies") && parsed.command !== "stats") {
     throw new UsageError(`--anomalies is only valid for stats.`);
   }
@@ -2580,6 +2588,7 @@ async function launchTui(parsed: ParsedArgs, io: LiteCliIo): Promise<number> {
     ...(value(parsed, "turn") ? ["--turn", value(parsed, "turn")!] : []),
     ...(value(parsed, "search") ? ["--search", value(parsed, "search")!] : []),
     ...values(parsed, "pricing").flatMap((entry) => ["--pricing", path.resolve(io.cwd, entry)]),
+    ...(parsed.booleans.has("no-builtin-rules") ? ["--no-builtin-rules"] : []),
     ...(quota !== undefined ? ["--quota", quota] : []),
   ];
   if (io.spawnTui) return io.spawnTui(args);

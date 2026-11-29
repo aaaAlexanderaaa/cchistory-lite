@@ -5,6 +5,7 @@
 
 import path from "node:path";
 import type {
+  EffectivePricingRuleSummary,
   ModelPricingResolution,
   SessionTraceTurnRow,
   UsageBreakdownSnapshot,
@@ -14,7 +15,12 @@ import type {
   UsageStatsRollup,
   UsageStatsRollupRow,
 } from "@cchistory/domain";
-import { buildDenseTimeSeries, densifyShortHourlyRollupRows } from "@cchistory/live-runtime";
+import {
+  buildDenseTimeSeries,
+  densifyShortHourlyRollupRows,
+  formatPricingRuleEffect,
+  formatPricingRuleMatch,
+} from "@cchistory/live-runtime";
 import type { DiagnosticStatsByView } from "./stats-command.js";
 import {
   renderAnomaliesSection,
@@ -470,6 +476,10 @@ export function renderEnhancedStats(params: {
   if (ov.excluded_zero_token_turns) {
     lines.push(renderDashRow(`- Excluded zero-token turns: ${ov.excluded_zero_token_turns} (no usage data)`));
   }
+  const rulesNotice = formatActivePricingRulesNotice(breakdown);
+  if (rulesNotice) {
+    lines.push(renderDashRow(`- Pricing rules: ${rulesNotice}`));
+  }
   if (exportNotice) {
     lines.push(renderDashRow(`- Exported pricing config: ${exportNotice}`));
   }
@@ -586,15 +596,42 @@ export function renderEnhancedStats(params: {
 
   if (explainPricing) {
     lines.push("", "Pricing Resolution & Multipliers");
+    const appliedRules = breakdown.applied_rules ?? [];
+    if (appliedRules.length > 0) {
+      lines.push(
+        `  Rules (${breakdown.builtin_rules_enabled === false ? "built-in off" : "built-in on"}):`,
+      );
+      const ruleHeaders = [
+        { title: "Rule", width: 34 },
+        { title: "Origin", width: 8 },
+        { title: "Match", width: 30 },
+        { title: "Effect", width: 10 },
+        { title: "Calls", width: 6, right: true },
+        { title: "List$", width: 8, right: true },
+        { title: "Adj$", width: 8, right: true },
+      ];
+      const ruleRows = appliedRules.map((rule: EffectivePricingRuleSummary) => [
+        `${rule.enabled ? "[on]" : "[off]"} ${rule.id.replace(/^builtin:/u, "")}`,
+        rule.origin,
+        formatPricingRuleMatch(rule.match),
+        formatPricingRuleEffect(rule),
+        String(rule.matched_call_count),
+        formatVisualUsd(rule.list_cost_usd),
+        formatVisualUsd(rule.adjusted_cost_usd),
+      ]);
+      lines.push(...renderUsageTable(ruleHeaders, ruleRows), "");
+    }
     if (breakdown.model_resolutions.length === 0) {
       lines.push("  (no model usage rows)");
     } else {
       const headers = [
-        { title: "Raw Model", width: 24 },
-        { title: "Catalog Match", width: 20 },
+        { title: "Raw Model", width: 22 },
+        { title: "Catalog Match", width: 18 },
         { title: "Kind", width: 10 },
-        { title: "USD/1M (In/CR/CW/Out)", width: 22 },
-        { title: "Mult (M/In/CR/CW/Out/R)", width: 23 },
+        { title: "USD/1M (In/CR/CW/Out)", width: 20 },
+        { title: "Base×", width: 6, right: true },
+        { title: "Avg×", width: 6, right: true },
+        { title: "Matched Rules", width: 28 },
         { title: "List$", width: 8, right: true },
         { title: "Adj$", width: 8, right: true },
       ];
@@ -602,14 +639,19 @@ export function renderEnhancedStats(params: {
         const p = m.unit_prices
           ? `${m.unit_prices.input}/${m.unit_prices.cache_read ?? "-"}/${m.unit_prices.cache_write ?? "-"}/${m.unit_prices.output}`
           : "unpriced";
-        const x = m.multipliers;
-        const mult = `${x.model}/${x.input}/${x.cache_read}/${x.cache_write}/${x.output}/${x.reasoning}`;
+        const base = `${formatShortFactor(m.multipliers.model)}x`;
+        const avg = formatEffectiveMultiplier(
+          m.effective_multiplier ?? (m.list_cost_usd > 0 ? m.adjusted_cost_usd / m.list_cost_usd : null),
+        );
+        const ruleSummary = formatModelRuleSummary(m);
         return [
           m.raw_model,
           m.resolved_model ?? "—",
           m.match_kind,
           p,
-          mult,
+          base,
+          avg,
+          ruleSummary,
           formatVisualUsd(m.list_cost_usd),
           formatVisualUsd(m.adjusted_cost_usd),
         ];
@@ -619,4 +661,51 @@ export function renderEnhancedStats(params: {
   }
 
   return `${lines.join("\n")}\n`;
+}
+
+function formatActivePricingRulesNotice(breakdown: UsageBreakdownSnapshot): string | undefined {
+  const rules = breakdown.applied_rules ?? [];
+  const matched = rules.filter((r) => r.enabled && r.matched_call_count > 0);
+  if (matched.length > 0) {
+    const parts = matched.slice(0, 3).map((r) => {
+      const shortId = r.id.replace(/^builtin:/u, "");
+      return `${shortId} (${formatPricingRuleEffect(r)}, ${r.matched_call_count} call${r.matched_call_count === 1 ? "" : "s"})`;
+    });
+    const suffix = matched.length > 3 ? ` +${matched.length - 3} more` : "";
+    const hint = breakdown.builtin_rules_enabled === false ? "--explain-pricing" : "--explain-pricing | --no-builtin-rules";
+    return `${parts.join(", ")}${suffix}  [${hint}]`;
+  }
+  if (breakdown.builtin_rules_enabled === false) {
+    return "built-in rules off (list prices)";
+  }
+  return undefined;
+}
+
+function formatModelRuleSummary(m: ModelPricingResolution): string {
+  const items: string[] = [];
+  if (m.matched_rule_details && m.matched_rule_details.length > 0) {
+    for (const entry of m.matched_rule_details) {
+      const shortId = entry.id.replace(/^builtin:/u, "");
+      const pct = entry.cost_share > 0 && entry.cost_share < 0.005 ? "<1%" : `${Math.round(entry.cost_share * 100)}%`;
+      items.push(`${shortId} (${pct})`);
+    }
+  } else {
+    for (const id of m.matched_rules ?? []) {
+      items.push(id.replace(/^builtin:/u, ""));
+    }
+  }
+  const x = m.multipliers;
+  const legacyParts: string[] = [];
+  if (x.model !== 1 && items.length === 0) legacyParts.push(`×${formatShortFactor(x.model)}`);
+  if (x.input !== 1) legacyParts.push(`In×${formatShortFactor(x.input)}`);
+  if (x.cache_read !== 1 && items.length === 0) legacyParts.push(`CR×${formatShortFactor(x.cache_read)}`);
+  if (x.cache_write !== 1) legacyParts.push(`CW×${formatShortFactor(x.cache_write)}`);
+  if (x.output !== 1) legacyParts.push(`Out×${formatShortFactor(x.output)}`);
+  if (x.reasoning !== 1) legacyParts.push(`R×${formatShortFactor(x.reasoning)}`);
+  if (items.length > 0) return items.join(", ");
+  return legacyParts.length > 0 ? legacyParts.join(" ") : "—";
+}
+
+function formatShortFactor(value: number): string {
+  return Number.isInteger(value) ? String(value) : Number(value.toFixed(2)).toString();
 }

@@ -73,6 +73,7 @@ interface ParsedArgs {
   safeMode: boolean;
   limitFiles?: number;
   pricingFiles: string[];
+  noBuiltinRules: boolean;
   quotaUsd?: number;
   openStats: boolean;
   statsSince?: UsageTimePreset;
@@ -91,12 +92,15 @@ async function loadTuiPricingConfig(
   pricingFiles: readonly string[],
   cwd: string,
   homeDir: string | undefined,
+  noBuiltinRules = false,
 ): Promise<UsagePricingConfig | undefined> {
   const paths: string[] = [];
   const envFile = process.env.CCHISTORY_PRICING_CONFIG?.trim();
   if (envFile) paths.push(envFile);
   for (const entry of pricingFiles) paths.push(entry);
-  if (paths.length === 0) return undefined;
+  if (paths.length === 0) {
+    return noBuiltinRules ? { schema: "cchistory-lite-pricing/v2", use_builtin_rules: false } : undefined;
+  }
 
   const home = homeDir ?? os.homedir();
   const layers: UsagePricingConfig[] = [];
@@ -114,6 +118,9 @@ async function loadTuiPricingConfig(
     } catch (error) {
       throw new TuiUsageError(`Invalid pricing JSON in ${resolved}: ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+  if (noBuiltinRules) {
+    layers.push({ schema: "cchistory-lite-pricing/v2", use_builtin_rules: false });
   }
   return mergeUsagePricingConfigs(...layers);
 }
@@ -141,7 +148,12 @@ export async function runLiteTui(argv: string[], io: LiteTuiIo = defaultIo()): P
   configureColorPolicy({ color: parsed.color ?? io.isInteractiveTerminal });
 
   try {
-    const pricingConfig = await loadTuiPricingConfig(parsed.pricingFiles, io.cwd, io.homeDir);
+    const pricingConfig = await loadTuiPricingConfig(
+      parsed.pricingFiles,
+      io.cwd,
+      io.homeDir,
+      parsed.noBuiltinRules,
+    );
     const scan = io.scan ?? scanLiteHistory;
     const scanOptions: ScanLiteHistoryOptions = {
       homeDir: io.homeDir,
@@ -403,8 +415,12 @@ async function runInteractive(options: InteractiveOptions): Promise<number> {
       await assertSafeTuiExportDestination(resolved, model.snapshot, home);
       const effectiveQuota = state.stats.quotaUsdOverride ?? options.quotaLimitUsd;
       const merged = mergeUsagePricingConfigs(options.pricingConfig, {
-        schema: "cchistory-lite-pricing/v1",
+        schema: "cchistory-lite-pricing/v2",
         timezone: model.defaultTimezone,
+        ...(state.stats.useBuiltinRulesOverride !== undefined
+          ? { use_builtin_rules: state.stats.useBuiltinRulesOverride }
+          : {}),
+        ...(state.stats.ruleOverrides.length > 0 ? { rules: [...state.stats.ruleOverrides] } : {}),
         aliases: { ...state.stats.customAliases },
         multipliers: { ...state.stats.multiplierOverrides },
         quota: {
@@ -416,6 +432,8 @@ async function runInteractive(options: InteractiveOptions): Promise<number> {
         timePreset: state.stats.timePreset,
         timeBucket: state.stats.timeBucket,
         weekMode: state.stats.weekMode,
+        useBuiltinRulesOverride: state.stats.useBuiltinRulesOverride,
+        ruleOverrides: state.stats.ruleOverrides,
         customAliases: state.stats.customAliases,
         multiplierOverrides: state.stats.multiplierOverrides,
         quotaUsdOverride: state.stats.quotaUsdOverride,
@@ -712,6 +730,7 @@ function parseArgs(argv: string[], cwd: string, homeDir?: string): ParsedArgs {
     sourceRoots: [],
     sourceRefs: [],
     pricingFiles: [],
+    noBuiltinRules: false,
     safeMode: false,
     openStats: false,
     help: false,
@@ -787,6 +806,10 @@ function parseArgs(argv: string[], cwd: string, homeDir?: string): ParsedArgs {
       const value = Number(raw);
       if (!Number.isSafeInteger(value) || value < 1) throw new TuiUsageError("--limit-files must be an integer >= 1.");
       parsed.limitFiles = value;
+      continue;
+    }
+    if (argument === "--no-builtin-rules") {
+      parsed.noBuiltinRules = true;
       continue;
     }
     if (argument === "--pricing" || argument.startsWith("--pricing=")) {
@@ -867,7 +890,8 @@ Source options:
   --no-dir                           Disable directory scoping (default: whole machine)
   --limit-files <n>                  Limit source files scanned per adapter
   --safe                             Enable adapter safe mode
-  --pricing <file>                   Local JSON pricing/multiplier/quota file; repeatable
+  --pricing <file>                   Local JSON pricing/rule/quota file; repeatable
+  --no-builtin-rules                 Disable bundled platform/model quota rules
   --quota <usd>                      Initial period quota limit in USD for stats
 
 Entry points (at most one of --project/--session/--turn):

@@ -8,10 +8,12 @@ import type {
   AssistantStopReason,
   ProjectIdentity,
   SessionContributionProjection,
+  SessionExecutionRole,
   SessionFamilyProjection,
   SessionProjection,
   SessionRelatedWorkProjection,
   SessionUsageEvent,
+  SourcePlatform,
   SourceStatus,
   TokenUsageSummary,
   UsagePricingConfig,
@@ -69,7 +71,10 @@ export interface UsageAggregationRow {
   session_id: string;
   session_label: string;
   source_id: string;
+  source_platform: SourcePlatform;
   source_label: string;
+  execution_role: SessionExecutionRole;
+  agent_name?: string;
   host_id: string;
   project_id?: string;
   project_label: string;
@@ -345,6 +350,35 @@ export function extractUnfilteredUsageRows(
   const sessionsById = new Map(listResolvedSessions().map((session) => [session.id, session]));
   const sourcesById = new Map(listSources().map((source) => [source.id, source]));
   const projectsById = new Map(listProjects().map((project) => [project.project_id, project]));
+  const delegatedChildIds = new Set<string>();
+  const delegatedAgentByChild = new Map<string, string>();
+  for (const family of params.listSessionFamilies?.() ?? []) {
+    for (const child of family.children) {
+      if (child.identity_kind === "session" && child.child_session_ref && child.child_session_ref !== family.parent_session_ref) {
+        delegatedChildIds.add(child.child_session_ref);
+        if (child.agent_key && !delegatedAgentByChild.has(child.child_session_ref)) {
+          delegatedAgentByChild.set(child.child_session_ref, child.agent_key);
+        }
+      }
+    }
+  }
+  for (const rel of params.listRelatedWork?.() ?? []) {
+    if (rel.relation_kind !== "delegated_session") continue;
+    if (rel.parent_session_ref && rel.child_session_ref && rel.parent_session_ref !== rel.child_session_ref) {
+      delegatedChildIds.add(rel.child_session_ref);
+      if (rel.child_agent_key && !delegatedAgentByChild.has(rel.child_session_ref)) {
+        delegatedAgentByChild.set(rel.child_session_ref, rel.child_agent_key);
+      }
+    }
+  }
+  const resolveRowRole = (session: SessionProjection | undefined, sessionId: string, subagentKey?: string): SessionExecutionRole => {
+    if (subagentKey) return "subagent";
+    if (session?.execution_role === "subagent" || delegatedChildIds.has(sessionId)) return "subagent";
+    if (session?.execution_role === "custom_agent") return "custom_agent";
+    return "main";
+  };
+  const resolveRowAgentName = (session: SessionProjection | undefined, sessionId: string, subagentKey?: string): string | undefined =>
+    subagentKey ?? session?.agent_name ?? delegatedAgentByChild.get(sessionId);
   const eventsByTurn = new Map<string, SessionUsageEvent[]>();
   for (const session of sessionsById.values()) {
     for (const event of session.usage_events ?? []) {
@@ -438,7 +472,12 @@ export function extractUnfilteredUsageRows(
       session_id: turn.session_id,
       session_label: resolveSessionLabel(session, turn.session_id),
       source_id: turn.source_id,
+      source_platform: session?.source_platform ?? source?.platform ?? "other",
       source_label: source ? `${source.display_name} (${source.slot_id})` : turn.source_id,
+      execution_role: resolveRowRole(session, turn.session_id),
+      ...(resolveRowAgentName(session, turn.session_id)
+        ? { agent_name: resolveRowAgentName(session, turn.session_id) }
+        : {}),
       host_id: session?.host_id ?? source?.host_id ?? "unknown",
       project_id: turn.project_id,
       project_label: project?.display_name ?? "Unassigned",
@@ -453,12 +492,15 @@ export function extractUnfilteredUsageRows(
     if (!events?.length) return [baseRow];
     return events.map((event) => {
       const isCallEvent = event.usage_scope !== "session";
+      const eventAgentName = resolveRowAgentName(session, turn.session_id, event.subagent_key);
       return {
         ...baseRow,
         event_id: event.id,
         seq: event.seq,
         created_at: event.created_at,
         subagent_key: event.subagent_key,
+        execution_role: resolveRowRole(session, turn.session_id, event.subagent_key),
+        ...(eventAgentName ? { agent_name: eventAgentName } : {}),
         stop_reason: event.stop_reason,
         compaction_before: event.compaction_before,
         preceding_tool_results: event.preceding_tool_results,
@@ -479,6 +521,7 @@ export function extractUnfilteredUsageRows(
       if (event.turn_id !== null) continue;
       const isCallEvent = event.usage_scope !== "session";
       const time = bucketTime(event.created_at);
+      const eventAgentName = resolveRowAgentName(session, session.id, event.subagent_key);
       rows.push({
         event_id: event.id,
         seq: event.seq,
@@ -494,7 +537,10 @@ export function extractUnfilteredUsageRows(
         session_id: session.id,
         session_label: resolveSessionLabel(session, session.id),
         source_id: session.source_id,
+        source_platform: session.source_platform ?? source?.platform ?? "other",
         source_label: source ? `${source.display_name} (${source.slot_id})` : session.source_id,
+        execution_role: resolveRowRole(session, session.id, event.subagent_key),
+        ...(eventAgentName ? { agent_name: eventAgentName } : {}),
         host_id: session.host_id,
         project_id: session.primary_project_id,
         project_label: project?.display_name ?? "Unassigned",

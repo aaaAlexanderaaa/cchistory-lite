@@ -1,33 +1,28 @@
 {
-  "schema": "cchistory-lite-pricing/v1",
+  "schema": "cchistory-lite-pricing/v2",
   "timezone": "local",
   "aliases": {
     "gemini-pro-orchestrator": "gemini-4-carbon",
     "gemini-flash-worker-agy": "gemini-4-hydrogen"
   },
-  "default_multipliers": {
-    "model": 1,
-    "input": 1,
-    "cache_read": 1,
-    "cache_write": 1,
-    "output": 1,
-    "reasoning": 1
-  },
-  "multipliers": {
-    "gemini-4-carbon": {
-      "model": 1,
-      "cache_read": 1
+  "rules": [
+    {
+      "name": "Example: Opus 2x quota weight",
+      "match": {
+        "model": "claude-opus-*"
+      },
+      "multiply": 2
     },
-    "gemini-4-hydrogen": {
-      "model": 1,
-      "cache_read": 1
-    },
-    "claude-opus-5-5": {
-      "model": 1,
-      "cache_read": 1,
-      "cache_write": 1
+    {
+      "name": "Example: Zero out cache read on a custom source",
+      "match": {
+        "source": "opencode"
+      },
+      "parts": {
+        "cache_read": 0
+      }
     }
-  },
+  ],
   "quota": {
     "weekly_usd": 100,
     "monthly_usd": 400,

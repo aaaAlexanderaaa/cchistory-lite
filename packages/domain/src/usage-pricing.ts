@@ -4,7 +4,13 @@
  * Excludes pricing data catalogs, I/O, and aggregation logic (owned by canonical).
  */
 
-import type { UsageStatsDimension, UsageStatsOverview, UsageStatsRollup } from "./index.js";
+import type {
+  SessionExecutionRole,
+  SourcePlatform,
+  UsageStatsDimension,
+  UsageStatsOverview,
+  UsageStatsRollup,
+} from "./index.js";
 
 export type UsageTimePreset = "all" | "today" | "24h" | "7d" | "30d" | "week" | "month";
 export type UsageTimeBucket = "hour" | "hour_of_day" | "day" | "week" | "month";
@@ -76,9 +82,60 @@ export interface QuotaConfig {
   week_reset_hour?: number;
 }
 
+export type PricingRuleMode = "multiply" | "override";
+export type PricingRuleOrigin = "builtin" | "config" | "cli" | "legacy";
+
+export interface PricingRuleMatch {
+  source?: SourcePlatform | string | Array<SourcePlatform | string>;
+  role?: SessionExecutionRole | Array<SessionExecutionRole>;
+  model?: string | string[];
+  agent?: string | string[];
+}
+
+export interface TokenPartMultipliers {
+  input?: number;
+  cache_read?: number;
+  cache_write?: number;
+  output?: number;
+  reasoning?: number;
+}
+
+export interface PricingRule {
+  id?: string;
+  name?: string;
+  enabled?: boolean;
+  origin?: PricingRuleOrigin;
+  match?: PricingRuleMatch;
+  /** Overall multiplier applied to all token components (default 1). */
+  multiply?: number;
+  /** Optional per-component token multipliers (e.g. cache_read: 1.5). */
+  parts?: TokenPartMultipliers;
+  /** How this rule combines with earlier matched rules (default "multiply"). */
+  mode?: PricingRuleMode;
+}
+
+export interface EffectivePricingRuleSummary {
+  id: string;
+  name: string;
+  origin: PricingRuleOrigin;
+  enabled: boolean;
+  match?: PricingRuleMatch;
+  multiply?: number;
+  parts?: TokenPartMultipliers;
+  mode: PricingRuleMode;
+  matched_call_count: number;
+  matched_tokens: number;
+  list_cost_usd: number;
+  adjusted_cost_usd: number;
+}
+
 export interface UsagePricingConfig {
-  schema?: "cchistory-lite-pricing/v1";
+  schema?: "cchistory-lite-pricing/v1" | "cchistory-lite-pricing/v2";
   timezone?: string;
+  /** Set false to disable bundled platform/model quota rules (default true). */
+  use_builtin_rules?: boolean;
+  /** Ordered conditional multiplier rules (v2). Matched rules multiply unless mode is "override". */
+  rules?: PricingRule[];
   aliases?: Record<string, string>;
   catalog_overrides?: Record<string, ModelCatalogEntry>;
   multipliers?: Record<string, ModelCostMultipliers>;
@@ -146,7 +203,7 @@ export interface UsageSessionRollupMeta {
   tool_error_count: number;
   last_activity_at?: string;
   parent_session_id?: string;
-  role?: "main" | "subagent";
+  role?: SessionExecutionRole;
   agent_key?: string;
   min_cache_hit_ratio?: number | null;
   miss_call_count?: number;
@@ -186,9 +243,20 @@ export interface UsageCostBreakdown {
   high_context_call_count?: number;
   priced_call_count?: number;
   high_context_adjusted_cost_usd?: number;
+  /** Portion of adjusted_cost_usd coming from token components whose effective multiplier !== 1. */
+  rule_adjusted_cost_usd?: number;
+  /** Portion of tokens coming from token components whose effective multiplier !== 1. */
+  rule_adjusted_tokens?: number;
 }
 
 export type ModelPricingMatchKind = "custom" | "exact" | "alias" | "normalized" | "unpriced";
+
+export interface ModelMatchedRuleSummary {
+  id: string;
+  matched_call_count: number;
+  /** Share of this model's list cost (or calls when list cost is 0) matched by this rule (0..1). */
+  cost_share: number;
+}
 
 export interface ModelPricingResolution {
   raw_model: string;
@@ -197,6 +265,12 @@ export interface ModelPricingResolution {
   match_kind: ModelPricingMatchKind;
   unit_prices?: ModelTokenPrices;
   multipliers: NormalizedModelCostMultipliers;
+  /** Effective aggregate multiplier for this model across all matched calls (adjusted / list). */
+  effective_multiplier?: number | null;
+  /** IDs of rules that matched one or more calls for this model. */
+  matched_rules?: string[];
+  /** Per-rule match counts and cost shares for this model. */
+  matched_rule_details?: ModelMatchedRuleSummary[];
   input_tokens: number;
   cache_read_input_tokens: number;
   cache_creation_input_tokens: number;
@@ -248,6 +322,10 @@ export interface UsageBreakdownSnapshot {
   by_session?: UsageStatsRollup;
   matrix?: UsageMatrixResult;
   model_resolutions: ModelPricingResolution[];
+  /** Built-in and user-configured rules evaluated for this breakdown, with match counts and cost impact. */
+  applied_rules?: EffectivePricingRuleSummary[];
+  /** Whether bundled platform/model rules were active during this calculation. */
+  builtin_rules_enabled?: boolean;
   quota_limit_usd?: number;
   quota_percent?: number;
   efficiency?: UsageEfficiencyMetrics;

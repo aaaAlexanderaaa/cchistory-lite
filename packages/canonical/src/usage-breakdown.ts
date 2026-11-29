@@ -31,12 +31,14 @@ import {
 } from "./usage.js";
 import {
   addResolvedModelUsageToCostBreakdown,
+  buildAppliedPricingRuleSummaries,
   buildModelPricingResolutions,
   createEmptyCostBreakdown,
   resolveModelPricing,
   type ResolvedModelPricing,
   type UsageTokenQuantities,
 } from "./usage-pricing.js";
+import { resolveEffectivePricingRules } from "./usage-pricing-rules.js";
 import { resolveEffectiveQuotaLimitUsd } from "./usage-pricing-config.js";
 import { resolveDefaultTimeBucket, resolveUsageTimezone } from "./usage-time.js";
 import {
@@ -256,12 +258,14 @@ export function computeCostForRows(rows: readonly UsageAggregationRow[], filters
     filters.quota_limit_usd,
   );
   const cost = createEmptyCostBreakdown(quotaLimitUsd);
+  const rules = resolveEffectivePricingRules(filters.pricing);
   const resolutions = new Map<string, ResolvedModelPricing>();
   for (const row of rows) {
-    let resolved = resolutions.get(row.model);
+    const cacheKey = `${row.model}\0${row.source_platform}\0${row.execution_role}\0${row.agent_name ?? ""}`;
+    let resolved = resolutions.get(cacheKey);
     if (!resolved) {
-      resolved = resolveModelPricing(row.model, filters.pricing);
-      resolutions.set(row.model, resolved);
+      resolved = resolveModelPricing(row.model, filters.pricing, row, rules);
+      resolutions.set(cacheKey, resolved);
     }
     addResolvedModelUsageToCostBreakdown(cost, resolved, row, quotaLimitUsd);
   }
@@ -341,13 +345,17 @@ export function computeUsageBreakdown(
     quotaLimitUsd,
     rows,
   );
+  const applied_rules = buildAppliedPricingRuleSummaries(rows, params.filters.pricing);
+  const builtin_rules_enabled = params.filters.pricing?.use_builtin_rules !== false;
 
+  const effectiveRules = resolveEffectivePricingRules(params.filters.pricing);
   const resolutionsCache = new Map<string, ResolvedModelPricing>();
   const hourly_profile = computeHourlyProfile(rows, (row) => {
-    let resolved = resolutionsCache.get(row.model);
+    const cacheKey = `${row.model}\0${row.source_platform}\0${row.execution_role}\0${row.agent_name ?? ""}`;
+    let resolved = resolutionsCache.get(cacheKey);
     if (!resolved) {
-      resolved = resolveModelPricing(row.model, params.filters.pricing);
-      resolutionsCache.set(row.model, resolved);
+      resolved = resolveModelPricing(row.model, params.filters.pricing, row, effectiveRules);
+      resolutionsCache.set(cacheKey, resolved);
     }
     const single = createEmptyCostBreakdown();
     addResolvedModelUsageToCostBreakdown(single, resolved, row);
@@ -374,6 +382,8 @@ export function computeUsageBreakdown(
     by_session,
     matrix,
     model_resolutions,
+    applied_rules,
+    builtin_rules_enabled,
     quota_limit_usd: quotaLimitUsd,
     quota_percent: overview.cost?.quota_percent,
     efficiency: overview.efficiency,

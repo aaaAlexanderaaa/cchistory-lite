@@ -106,10 +106,10 @@ show project|session|turn|source <ref> [--full] [--compact]
 stats [--by source|project|model|session|family|tool|turn|hour|hour_of_day|day|week|month[,...]]
       [--project <ref>] [--session <ref>] [--model <pattern>] [--anomalies]
       [--since <window>] [--from <time>] [--to <time>] [--tz <zone>]
-      [--week-mode rolling_7d|iso_week|custom_reset] [--pricing <file>] [--quota <usd>]
+      [--week-mode rolling_7d|iso_week|custom_reset] [--pricing <file>] [--no-builtin-rules] [--quota <usd>]
       [--explain-pricing] [--export-pricing <file|->] [--dir <path>] [--no-dir]
 trace <session_ref|turn_ref> [--include-subagents] [--only-anomalies] [--limit <n>] [--offset <n>]
-      [--pricing <file>] [--tz <zone>]
+      [--pricing <file>] [--no-builtin-rules] [--tz <zone>]
 inventory [--home <path>] [--dir <path>] [--no-dir] [--since <window>] [--no-activity]
           [--envelope --host-id <name>] [--json]
 merge-projects <file1.json> <file2.json> [...] [--json] [--envelope --host-id <name>]
@@ -119,7 +119,7 @@ shell [--dir <path>] [--no-dir] [--idle-timeout <seconds>]
 export --format jsonl|json|markdown [--out <file>|-]
 tui [--dir <path>] [--no-dir] [--stats] [--since <window>]
     [--project <ref> | --session <ref> | --turn <ref>] [--search <query>]
-    [--pricing <file>] [--quota <usd>]
+    [--pricing <file>] [--no-builtin-rules] [--quota <usd>]
 help [command]
 agent [skill|guide]
 ```
@@ -427,31 +427,36 @@ s                 source status        ?                 help
 r                 refresh from disk    q                 quit and release snapshot
 ```
 
-In the usage stats dashboard (`i`), four fixed-column panels (`By project`, `By model`,
-`By source`, and `By hour`/`hour_of_day`/`day`/`week`/`month`) show max-normalized
-1/8th-block bars, tokens, multiplier-adjusted USD cost, cache hit rates,
+In the usage stats dashboard (`i`), four fixed-column panels arranged in reading order
+(`1: By source`, `2: By project`, `3: By hour`/`hour_of_day`/`day`/`week`/`month`, and
+`4: By model`) show max-normalized 1/8th-block bars (labeled `Bar(Adj$)` or `Bar(Tok)`,
+with two-color split showing `1×` base vs rule-adjusted portion), tokens,
+multiplier-adjusted USD cost, cache hit rates,
 a 5-component cost-mix bar, a diagnostics strip (cache savings, `>200K` tier
 calls, and `00–23h` clock rhythm), a gap-filled trend sparkline, and a dual-marker
 period quota pace gauge:
-press `Tab`/`1-4` to focus a panel, `Space`/`Enter` to toggle multi-dimensional
+press `←/→/Tab/1-4` to focus a panel (`source → project → day → model`), `Space`/`Enter` to toggle multi-dimensional
 cross-filters (`c` clears), `t`/`b`/`w`/`o` to cycle time window (`today`/`24h`
 auto-switches the time panel to gap-filled `hour` unless `b` was pinned manually),
-bucket (including `hour_of_day` `00–23`), week reset mode, or sort order, `v` to
+bucket (including `hour_of_day` `00–23`), week reset mode, or sort order (`o` auto-syncs
+the bar metric on `tokens` / `adjusted_cost`, while `M` toggles `Bar(Adj$)` ↔ `Bar(Tok)` directly), `v` to
 open the Matrix breakdown table (`g` cycles `Project × Model` / `Model × Time` /
 `Project × Time` / `All 4`; shows `In`/`CR`/`CW`/`Out`/`Hit`/`Mult`/`List$`/`Adj$`,
 `←/→` toggles columns on narrow terminals, and a pinned bottom inspector shows the
 selected row's complete untruncated labels and metrics), `S` to
 open the Top Sessions ranking (`Enter` jumps directly into that session in the
-browser, and `i` returns to the preserved stats view), `m` to calibrate
-per-model/per-component multipliers and aliases in memory (`+`/`-`, `0`/`1`/`u`,
-`a` alias, `e` value, `R` reset), `E` to export the calibrated pricing config JSON
+browser, and `i` returns to the preserved stats view), `m` to open the two-pane Calibrate view (`Tab` switches between the top `Rules` pane — toggle built-in or custom rules with `Space`, step with `+`/`-`, edit with `e`, add with `a`/`n`, toggle all built-in rules with `B` — and the bottom `Models` pane, which shows editable `Base×`, blended `Avg×`, and matched-rule cost shares by default and expands `In×/CR×/CW×/Out×/R×` on `x`, plus `0`/`1`/`u`, `a` alias, `e` value, `R` reset), `E` to export a clean `cchistory-lite-pricing/v2` rule config JSON
 (checked against `.cchistory`, `cchistory.sqlite`, symlinks, and native source
 roots), and `$` to set a period USD quota.
 Both CLI `stats` and TUI use the bundled offline `models.dev/api.json` snapshot,
-supplemented with missing direct-provider models from a pinned LiteLLM snapshot
-(plus local `--pricing` / `CCHISTORY_PRICING_CONFIG` overrides, see
-[pricing.example.json](pricing.example.json)) and never access the network at
-runtime. Generic name matching handles provider prefixes, separator spellings, dates and tool
+supplemented with missing direct-provider models from a pinned LiteLLM snapshot,
+plus bundled default platform/model quota rules (`antigravity` subagent/custom-agent `×4`,
+`codex` `gpt-6.1-sol` `cache_read ×1.5`, and `codex` `gpt-6-astra` / `gpt-6.2-*` `cache_read ×2`;
+override by rule ID or disable with `--no-builtin-rules` / `"use_builtin_rules": false`),
+plus local `--pricing` / `CCHISTORY_PRICING_CONFIG` overrides (`cchistory-lite-pricing/v2`
+and legacy `v1`, see [pricing.example.json](pricing.example.json)) and never access the network at
+runtime. CLI `--multiplier` also accepts scoped expressions such as `antigravity:subagent=4`,
+`codex:gpt-6.2-*=2`, or `builtin:antigravity-agent-4x=2`. Generic name matching handles provider prefixes, separator spellings, dates and tool
 suffixes such as `Build` against the catalog, so `grok-4.6-build` and `grok-4.7-build` resolve
 without per-version aliases. Exact names and authored separator spellings take priority;
 numeric versions stay distinct. `Fast`, `Flex` and other rate qualifiers retain their own

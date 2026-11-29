@@ -1,6 +1,6 @@
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { normalizeLocalPathIdentity, type TokenUsageMetrics } from "@cchistory/domain";
+import { normalizeLocalPathIdentity, type SessionExecutionRole, type TokenUsageMetrics } from "@cchistory/domain";
 import type { ExtractedSessionSeed } from "../../core/conversation-seeds.js";
 import { readBudgetedSqliteRows, type SourceReadBudget } from "../../core/read-budget.js";
 import { indices, message, protobuf, scalar, string, timestamp, type ProtoField } from "./protobuf.js";
@@ -107,11 +107,26 @@ export function extractAntigravitySqliteSeeds(filePath: string, budget?: SourceR
     let cwd: string | undefined;
     let parent: string | undefined;
     let createdAt: string | undefined;
+    let executionRole: SessionExecutionRole | undefined;
+    let agentName: string | undefined;
     try {
       const meta = trajectory ? protobuf(bytes(trajectory)) : [];
       cwd = normalizeLocalPathIdentity(string(message(meta, 1), 1) ?? string(meta, 7));
       parent = string(meta, 5);
       createdAt = timestamp(meta, 2);
+      const nestingDepth = scalar(meta, 17) ?? 0;
+      const subagentSpec = message(meta, 8);
+      const subagentType = string(subagentSpec, 1);
+      const agentScript = message(meta, 4);
+      const scriptName = string(agentScript, 1);
+      const staticConfig = message(meta, 10);
+      // CustomAgentSpec oneof config: field 1 = custom_agent, field 18 = agent_config (declarative custom agent);
+      // fields 2 (coding_agent) and 3 (builtin_agent) represent the default built-in agent.
+      const hasCustomStaticConfig = staticConfig.some(field => field.number === 1 || field.number === 18);
+      const isSubagent = Boolean(parent) || nestingDepth > 0 || subagentSpec.length > 0;
+      const isCustomAgent = !isSubagent && (Boolean(scriptName) || hasCustomStaticConfig);
+      executionRole = isSubagent ? "subagent" : isCustomAgent ? "custom_agent" : undefined;
+      agentName = subagentType ?? scriptName;
     } catch {
       loss("invalid_trajectory_metadata", "Malformed trajectory metadata");
       records.push({ pointer: "sqlite:trajectory_metadata_blob:opaque", rawJson: JSON.stringify({
@@ -126,6 +141,7 @@ export function extractAntigravitySqliteSeeds(filePath: string, budget?: SourceR
     records.unshift({ pointer: "sqlite:trajectory_meta", observedAt: createdAt, rawJson: JSON.stringify({
       id: sessionId, title, cwd, createdAt, updatedAt,
       parentId: parent, isSidechain: parent ? true : undefined,
+      ...(agentName ? { agentId: agentName } : {}),
     }) });
     for (const step of steps) {
       if (!step.observedAt) loss("missing_step_timestamp", `Step ${step.index} has no recorded timestamp`);
@@ -147,7 +163,17 @@ export function extractAntigravitySqliteSeeds(filePath: string, budget?: SourceR
           ...(entry.coveredStepIndices ? { covered_step_indices: entry.coveredStepIndices } : {}),
           message: { role: "assistant", content: [], usage: entry.usage } }) });
     }
-    return [{ sessionId, title, createdAt, updatedAt, workingDirectory: cwd, records, diagnostics }];
+    return [{
+      sessionId,
+      title,
+      createdAt,
+      updatedAt,
+      workingDirectory: cwd,
+      ...(executionRole ? { executionRole } : {}),
+      ...(agentName ? { agentName } : {}),
+      records,
+      diagnostics,
+    }];
   } finally { db.close(); }
 }
 
@@ -187,7 +213,15 @@ export function extractAntigravitySummarySeeds(filePath: string, budget?: Source
   try {
     db.exec("BEGIN");
     const available = new Set(db.prepare("PRAGMA table_info(conversation_summaries)").all().map(row => row.name));
-    const columns = ["conversation_id", "title", "workspace_uris", "last_modified_time", "parent_conversation_id"]
+    const columns = [
+      "conversation_id",
+      "title",
+      "workspace_uris",
+      "last_modified_time",
+      "parent_conversation_id",
+      "nesting_depth",
+      "agent_name",
+    ]
       .filter(column => available.has(column));
     if (!columns.includes("conversation_id") || !columns.includes("title")) throw new Error("Unsupported Antigravity summary schema");
     return readBudgetedSqliteRows(db, `SELECT ${columns.join(", ")} FROM conversation_summaries`, columns, [], budget)
@@ -207,10 +241,29 @@ export function extractAntigravitySummarySeeds(filePath: string, budget?: Source
         const title = text(row.title);
         const updatedAt = text(row.last_modified_time);
         const parent = text(row.parent_conversation_id);
-        return [{ sessionId, title, updatedAt, workingDirectory: cwd, diagnostics,
+        const nestingDepth = typeof row.nesting_depth === "number" ? row.nesting_depth : 0;
+        const agentName = text(row.agent_name);
+        const executionRole: SessionExecutionRole | undefined =
+          parent || nestingDepth > 0 ? "subagent" : agentName ? "custom_agent" : undefined;
+        return [{
+          sessionId,
+          title,
+          updatedAt,
+          workingDirectory: cwd,
+          ...(executionRole ? { executionRole } : {}),
+          ...(agentName ? { agentName } : {}),
+          diagnostics,
           records: [{ pointer: `sqlite:conversation_summaries[${id}]`, observedAt: updatedAt,
-            rawJson: JSON.stringify({ id: sessionId, title, cwd, parentId: parent, isSidechain: parent ? true : undefined,
-              antigravitySqlite: { workspaceUris: row.workspace_uris } }) }] }];
+            rawJson: JSON.stringify({
+              id: sessionId,
+              title,
+              cwd,
+              parentId: parent,
+              isSidechain: parent ? true : undefined,
+              ...(agentName ? { agentId: agentName } : {}),
+              antigravitySqlite: { workspaceUris: row.workspace_uris },
+            }) }],
+        }];
       });
   } finally { db.close(); }
 }

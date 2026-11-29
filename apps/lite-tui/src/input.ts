@@ -131,7 +131,7 @@ function resolveStatsInputEffect(state: LiteBrowserState, key: LiteKey): LiteInp
       return action(key.shift ? { type: "stats-cycle-quadrant", reverse: true } : { type: "cycle-stats-dimension" });
     }
     if (stats.view === "multipliers") {
-      return action({ type: "stats-multiplier-col", delta: key.shift ? -1 : 1 });
+      return action({ type: "stats-calibrate-switch-section" });
     }
     if (stats.view === "anomalies") {
       return action({ type: "stats-cycle-anomalies-tab" });
@@ -171,31 +171,57 @@ function resolveStatsInputEffect(state: LiteBrowserState, key: LiteKey): LiteInp
   }
 
   if (stats.view === "multipliers") {
-    if (key.name === "left" || key.input === "h") return action({ type: "stats-multiplier-col", delta: -1 });
-    if (key.name === "right" || key.input === "l") return action({ type: "stats-multiplier-col", delta: 1 });
-    switch (key.input) {
-      case "+":
-      case "=":
-      case "]":
-        return action({ type: "stats-multiplier-step", delta: 0.1 });
-      case "-":
-      case "_":
-      case "[":
-        return action({ type: "stats-multiplier-step", delta: -0.1 });
-      case "0":
-        return action({ type: "stats-multiplier-set", value: 0 });
-      case "1":
-        return action({ type: "stats-multiplier-set", value: 1 });
-      case "u":
-        return action({ type: "stats-multiplier-toggle-zero" });
-      case "a":
-        return action({ type: "stats-start-edit", target: "alias" });
-      case "e":
-        return action({ type: "stats-start-edit", target: "multiplier" });
-      case "R":
-        return action({ type: "stats-reset-overrides" });
-      default:
-        break;
+    if (key.input === "x") return action({ type: "stats-calibrate-toggle-parts" });
+    if (key.input === "B") return action({ type: "stats-toggle-builtin-rules" });
+    if (key.input === "n") return action({ type: "stats-start-edit", target: "add_rule" });
+    if (key.input === "R") return action({ type: "stats-reset-overrides" });
+
+    if (stats.calibrateSection === "rules") {
+      if (key.input === " " || key.name === "return") return action({ type: "stats-rule-toggle" });
+      if (key.name === "backspace" || key.name === "delete" || key.input === "d") {
+        return action({ type: "stats-rule-remove" });
+      }
+      switch (key.input) {
+        case "+":
+        case "=":
+        case "]":
+          return action({ type: "stats-rule-step", delta: 0.1 });
+        case "-":
+        case "_":
+        case "[":
+          return action({ type: "stats-rule-step", delta: -0.1 });
+        case "e":
+          return action({ type: "stats-start-edit", target: "rule_value" });
+        case "a":
+          return action({ type: "stats-start-edit", target: "add_rule" });
+        default:
+          break;
+      }
+    } else {
+      if (key.name === "left" || key.input === "h") return action({ type: "stats-multiplier-col", delta: -1 });
+      if (key.name === "right" || key.input === "l") return action({ type: "stats-multiplier-col", delta: 1 });
+      switch (key.input) {
+        case "+":
+        case "=":
+        case "]":
+          return action({ type: "stats-multiplier-step", delta: 0.1 });
+        case "-":
+        case "_":
+        case "[":
+          return action({ type: "stats-multiplier-step", delta: -0.1 });
+        case "0":
+          return action({ type: "stats-multiplier-set", value: 0 });
+        case "1":
+          return action({ type: "stats-multiplier-set", value: 1 });
+        case "u":
+          return action({ type: "stats-multiplier-toggle-zero" });
+        case "a":
+          return action({ type: "stats-start-edit", target: "alias" });
+        case "e":
+          return action({ type: "stats-start-edit", target: "multiplier" });
+        default:
+          break;
+      }
     }
   } else if (stats.view !== "matrix" && stats.view !== "anomalies" && stats.view !== "trace") {
     if (key.name === "left" || key.input === "h") return action({ type: "stats-cycle-quadrant", reverse: true });
@@ -211,13 +237,13 @@ function resolveStatsInputEffect(state: LiteBrowserState, key: LiteKey): LiteInp
     }
     switch (key.input) {
       case "1":
-        return action({ type: "stats-focus-quadrant", quadrant: "project" });
-      case "2":
-        return action({ type: "stats-focus-quadrant", quadrant: "model" });
-      case "3":
         return action({ type: "stats-focus-quadrant", quadrant: "source" });
-      case "4":
+      case "2":
+        return action({ type: "stats-focus-quadrant", quadrant: "project" });
+      case "3":
         return action({ type: "stats-focus-quadrant", quadrant: "day" });
+      case "4":
+        return action({ type: "stats-focus-quadrant", quadrant: "model" });
       default:
         break;
     }
@@ -252,6 +278,8 @@ function resolveStatsInputEffect(state: LiteBrowserState, key: LiteKey): LiteInp
       return action({ type: "stats-cycle-week-mode" });
     case "o":
       return action({ type: "stats-cycle-sort" });
+    case "M":
+      return action({ type: "stats-toggle-bar-metric" });
     case "c":
       return action({ type: "stats-clear-filters" });
     case "$":

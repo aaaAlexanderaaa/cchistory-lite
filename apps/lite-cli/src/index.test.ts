@@ -1891,7 +1891,7 @@ test("Lite CLI agent contract flags match the parser in both directions", async 
     "--by", "--anomalies", "--include-subagents", "--only-anomalies",
     "--model", "--from", "--to", "--since", "--tz", "--week-mode", "--sort",
     "--pricing", "--alias", "--multiplier", "--cache-read-multiplier", "--cache-write-multiplier",
-    "--quota", "--export-pricing", "--explain-pricing",
+    "--no-builtin-rules", "--quota", "--export-pricing", "--explain-pricing",
     "--format", "--out", "--dir", "--home", "--agent", "--host-id", "--no-activity", "--envelope", "--with-git",
     "--request", "--safe", "--json", "--all", "--no-dir",
     "--help", "--version", "--sql", "--sql-file", "--params", "--complete", "--idle-timeout", "--diagnostics",

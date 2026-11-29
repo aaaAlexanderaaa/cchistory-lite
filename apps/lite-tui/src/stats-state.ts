@@ -5,9 +5,12 @@
  */
 
 import type {
+  EffectivePricingRuleSummary,
   FamilyUsageRow,
   ModelCostMultipliers,
+  PricingRule,
   SessionTraceReport,
+  TokenPartMultipliers,
   ToolPatternRow,
   UsageAnomaly,
   UsageBreakdownSnapshot,
@@ -17,17 +20,20 @@ import type {
   UsageTimePreset,
   UsageWeekMode,
 } from "@cchistory/domain";
+import { parseMultiplierRuleSpec } from "@cchistory/live-runtime";
 import type { LiteBrowserModel } from "./model.js";
 import { resolveStatsViewData, sortStatsRollupRows } from "./stats-query.js";
 export { resolveStatsViewData, sortStatsRollupRows };
 
 export type LiteStatsView = "quad" | "matrix" | "sessions" | "anomalies" | "trace" | "multipliers";
 export type LiteStatsAnomaliesTab = "anomalies" | "families" | "tools";
-export type LiteStatsQuadrant = "source" | "project" | "model" | "day";
+export type LiteStatsQuadrant = "source" | "project" | "day" | "model";
+export type LiteStatsBarMetric = "adjusted_cost" | "tokens";
 export type LiteStatsMatrixGroup = "project_model" | "model_time" | "project_time" | "all_4";
+export type LiteStatsCalibrateSection = "rules" | "models";
 export type LiteStatsMultiplierColumn = "model" | "input" | "cache_read" | "cache_write" | "output" | "reasoning";
 
-export const STATS_QUADRANTS: readonly LiteStatsQuadrant[] = ["source", "project", "model", "day"];
+export const STATS_QUADRANTS: readonly LiteStatsQuadrant[] = ["source", "project", "day", "model"];
 export const STATS_ANOMALIES_TABS: readonly LiteStatsAnomaliesTab[] = ["anomalies", "families", "tools"];
 export const STATS_MATRIX_GROUPS: readonly LiteStatsMatrixGroup[] = [
   "project_model",
@@ -72,12 +78,14 @@ export interface LiteStatsCursors {
   families: number;
   tools: number;
   trace: number;
+  rules: number;
   multipliers: number;
 }
 
 export interface LiteStatsTextEdit {
-  target: "alias" | "quota" | "multiplier" | "export_path";
+  target: "alias" | "quota" | "multiplier" | "rule_value" | "add_rule" | "export_path";
   rawModel?: string;
+  ruleId?: string;
   col?: LiteStatsMultiplierColumn;
   value: string;
   placeholder?: string;
@@ -92,6 +100,7 @@ export interface LiteStatsState {
   timeBucketPinned: boolean;
   weekMode: UsageWeekMode;
   sortBy: UsageMatrixSort;
+  barMetric: LiteStatsBarMetric;
   matrixGroup: LiteStatsMatrixGroup;
   matrixColPage: 0 | 1;
   anomaliesTab: LiteStatsAnomaliesTab;
@@ -103,7 +112,11 @@ export interface LiteStatsState {
   traceColPage: 0 | 1;
   filters: LiteStatsFilters;
   cursors: LiteStatsCursors;
+  calibrateSection: LiteStatsCalibrateSection;
+  multiplierPartsExpanded: boolean;
   multiplierColIndex: number;
+  useBuiltinRulesOverride?: boolean;
+  ruleOverrides: PricingRule[];
   customAliases: Record<string, string>;
   multiplierOverrides: Record<string, ModelCostMultipliers>;
   quotaUsdOverride?: number;
@@ -128,8 +141,15 @@ export type LiteStatsAction =
   | { type: "stats-cycle-time-bucket" }
   | { type: "stats-cycle-week-mode" }
   | { type: "stats-cycle-sort" }
+  | { type: "stats-toggle-bar-metric" }
   | { type: "stats-cycle-matrix-group" }
   | { type: "stats-matrix-col-page"; delta: number }
+  | { type: "stats-calibrate-switch-section" }
+  | { type: "stats-calibrate-toggle-parts" }
+  | { type: "stats-toggle-builtin-rules" }
+  | { type: "stats-rule-toggle" }
+  | { type: "stats-rule-step"; delta: number }
+  | { type: "stats-rule-remove" }
   | { type: "stats-multiplier-col"; delta: number }
   | { type: "stats-multiplier-step"; delta: number }
   | { type: "stats-multiplier-set"; value: number }
@@ -150,6 +170,7 @@ export interface LiteStatsResolvedViewData {
   families: readonly FamilyUsageRow[];
   toolPatterns: readonly ToolPatternRow[];
   traceReport?: SessionTraceReport;
+  appliedRules: readonly EffectivePricingRuleSummary[];
   modelResolutions: UsageBreakdownSnapshot["model_resolutions"];
 }
 
@@ -162,6 +183,7 @@ export function createLiteStatsState(model?: LiteBrowserModel): LiteStatsState {
     timeBucketPinned: false,
     weekMode: model?.pricingConfig?.quota?.week_mode ?? "rolling_7d",
     sortBy: "adjusted_cost",
+    barMetric: "adjusted_cost",
     matrixGroup: "project_model",
     matrixColPage: 0,
     anomaliesTab: "anomalies",
@@ -183,9 +205,14 @@ export function createLiteStatsState(model?: LiteBrowserModel): LiteStatsState {
       families: 0,
       tools: 0,
       trace: 0,
+      rules: 0,
       multipliers: 0,
     },
+    calibrateSection: "rules",
+    multiplierPartsExpanded: false,
     multiplierColIndex: 0,
+    useBuiltinRulesOverride: undefined,
+    ruleOverrides: [],
     customAliases: {},
     multiplierOverrides: {},
     quotaUsdOverride: undefined,
@@ -229,7 +256,9 @@ function activeListLength(data: LiteStatsResolvedViewData, stats: LiteStatsState
     return data.anomalies.length;
   }
   if (stats.view === "trace") return data.traceReport?.calls.length ?? 0;
-  if (stats.view === "multipliers") return data.modelResolutions.length;
+  if (stats.view === "multipliers") {
+    return stats.calibrateSection === "rules" ? data.appliedRules.length : data.modelResolutions.length;
+  }
   return data.quadrantRows[stats.activeQuadrant].length;
 }
 
@@ -238,7 +267,7 @@ function activeCursorKey(stats: LiteStatsState): keyof LiteStatsCursors {
   if (stats.view === "sessions") return "sessions";
   if (stats.view === "anomalies") return stats.anomaliesTab;
   if (stats.view === "trace") return "trace";
-  if (stats.view === "multipliers") return "multipliers";
+  if (stats.view === "multipliers") return stats.calibrateSection === "rules" ? "rules" : "multipliers";
   return stats.activeQuadrant;
 }
 
@@ -257,6 +286,7 @@ function clampStatsCursors(stats: LiteStatsState, data: LiteStatsResolvedViewDat
       families: clamp(stats.cursors.families, data.families.length),
       tools: clamp(stats.cursors.tools, data.toolPatterns.length),
       trace: clamp(stats.cursors.trace, data.traceReport?.calls.length ?? 0),
+      rules: clamp(stats.cursors.rules, data.appliedRules.length),
       multipliers: clamp(stats.cursors.multipliers, data.modelResolutions.length),
     },
   };
@@ -269,6 +299,40 @@ function roundMult(value: number): number {
 function getSelectedModelResolution(data: LiteStatsResolvedViewData, stats: LiteStatsState) {
   const idx = Math.min(stats.cursors.multipliers, Math.max(0, data.modelResolutions.length - 1));
   return data.modelResolutions[idx];
+}
+
+function getSelectedRule(data: LiteStatsResolvedViewData, stats: LiteStatsState): EffectivePricingRuleSummary | undefined {
+  const idx = Math.min(stats.cursors.rules, Math.max(0, data.appliedRules.length - 1));
+  return data.appliedRules[idx];
+}
+
+function upsertRuleOverride(existing: readonly PricingRule[], incoming: PricingRule): PricingRule[] {
+  const id = incoming.id?.trim();
+  if (!id) return [...existing, incoming];
+  const idx = existing.findIndex((rule) => rule.id === id);
+  if (idx === -1) return [...existing, incoming];
+  const prev = existing[idx]!;
+  const merged: PricingRule = {
+    ...prev,
+    ...incoming,
+    ...(prev.parts || incoming.parts ? { parts: { ...(prev.parts ?? {}), ...(incoming.parts ?? {}) } } : {}),
+  };
+  return existing.map((rule, i) => (i === idx ? merged : rule));
+}
+
+function primaryRulePartField(rule: EffectivePricingRuleSummary): keyof TokenPartMultipliers | undefined {
+  if (!rule.parts) return undefined;
+  for (const field of ["cache_read", "cache_write", "input", "output", "reasoning"] as const) {
+    if (typeof rule.parts[field] === "number") return field;
+  }
+  return undefined;
+}
+
+function primaryRuleFactor(rule: EffectivePricingRuleSummary): { field: "multiply" | keyof TokenPartMultipliers; value: number } {
+  if (typeof rule.multiply === "number") return { field: "multiply", value: rule.multiply };
+  const part = primaryRulePartField(rule);
+  if (part && typeof rule.parts?.[part] === "number") return { field: part, value: rule.parts[part]! };
+  return { field: "multiply", value: 1 };
 }
 
 export function reduceLiteStatsState(
@@ -403,8 +467,19 @@ export function reduceLiteStatsState(
     case "stats-cycle-sort": {
       const idx = STATS_SORT_OPTIONS.indexOf(clamped.sortBy);
       const nextSort = STATS_SORT_OPTIONS[(idx + 1) % STATS_SORT_OPTIONS.length] ?? "adjusted_cost";
-      return { ...clamped, sortBy: nextSort };
+      const nextBarMetric: LiteStatsBarMetric =
+        nextSort === "tokens"
+          ? "tokens"
+          : nextSort === "adjusted_cost" || nextSort === "list_cost"
+            ? "adjusted_cost"
+            : clamped.barMetric;
+      return { ...clamped, sortBy: nextSort, barMetric: nextBarMetric };
     }
+    case "stats-toggle-bar-metric":
+      return {
+        ...clamped,
+        barMetric: clamped.barMetric === "adjusted_cost" ? "tokens" : "adjusted_cost",
+      };
     case "stats-cycle-matrix-group": {
       const idx = STATS_MATRIX_GROUPS.indexOf(clamped.matrixGroup);
       const nextGroup = STATS_MATRIX_GROUPS[(idx + 1) % STATS_MATRIX_GROUPS.length] ?? "project_model";
@@ -419,14 +494,87 @@ export function reduceLiteStatsState(
       const nextPage: 0 | 1 = ((clamped.matrixColPage + action.delta + 2) % 2) as 0 | 1;
       return { ...clamped, matrixColPage: nextPage };
     }
+    case "stats-calibrate-switch-section":
+      return {
+        ...clamped,
+        calibrateSection: clamped.calibrateSection === "rules" ? "models" : "rules",
+      };
+    case "stats-calibrate-toggle-parts": {
+      const nextExpanded = !clamped.multiplierPartsExpanded;
+      return {
+        ...clamped,
+        multiplierPartsExpanded: nextExpanded,
+        multiplierColIndex: nextExpanded ? clamped.multiplierColIndex : 0,
+      };
+    }
+    case "stats-toggle-builtin-rules": {
+      const currentEnabled = clamped.useBuiltinRulesOverride ?? (model.pricingConfig?.use_builtin_rules !== false);
+      const nextEnabled = !currentEnabled;
+      // Clear individual builtin enabled toggles when flipping the global builtin switch so all builtins follow.
+      const cleanedRules = clamped.ruleOverrides.map((rule) =>
+        rule.id?.startsWith("builtin:") ? { ...rule, enabled: nextEnabled } : rule,
+      );
+      return {
+        ...clamped,
+        useBuiltinRulesOverride: nextEnabled,
+        ruleOverrides: cleanedRules,
+      };
+    }
+    case "stats-rule-toggle": {
+      const rule = getSelectedRule(data, clamped);
+      if (!rule) return clamped;
+      return {
+        ...clamped,
+        ruleOverrides: upsertRuleOverride(clamped.ruleOverrides, {
+          id: rule.id,
+          enabled: !rule.enabled,
+        }),
+      };
+    }
+    case "stats-rule-step": {
+      const rule = getSelectedRule(data, clamped);
+      if (!rule) return clamped;
+      const primary = primaryRuleFactor(rule);
+      const step = primary.value >= 2 && action.delta > 0 ? 0.25 : action.delta;
+      const nextVal = roundMult(primary.value + step);
+      const patch: PricingRule =
+        primary.field === "multiply"
+          ? { id: rule.id, multiply: nextVal }
+          : { id: rule.id, parts: { [primary.field]: nextVal } };
+      return {
+        ...clamped,
+        ruleOverrides: upsertRuleOverride(clamped.ruleOverrides, patch),
+      };
+    }
+    case "stats-rule-remove": {
+      const rule = getSelectedRule(data, clamped);
+      if (!rule) return clamped;
+      if (rule.id.startsWith("tui:")) {
+        const updated: LiteStatsState = {
+          ...clamped,
+          ruleOverrides: clamped.ruleOverrides.filter((item) => item.id !== rule.id),
+        };
+        return clampStatsCursors(updated, resolveStatsViewData(model, updated));
+      }
+      return {
+        ...clamped,
+        ruleOverrides: upsertRuleOverride(clamped.ruleOverrides, {
+          id: rule.id,
+          enabled: false,
+        }),
+      };
+    }
     case "stats-multiplier-col": {
+      if (!clamped.multiplierPartsExpanded) return clamped;
       const nextCol = (clamped.multiplierColIndex + action.delta + STATS_MULTIPLIER_COLUMNS.length) % STATS_MULTIPLIER_COLUMNS.length;
       return { ...clamped, multiplierColIndex: nextCol };
     }
     case "stats-multiplier-step": {
       const targetModel = getSelectedModelResolution(data, clamped);
       if (!targetModel) return clamped;
-      const col = STATS_MULTIPLIER_COLUMNS[clamped.multiplierColIndex] ?? "model";
+      const col = clamped.multiplierPartsExpanded
+        ? (STATS_MULTIPLIER_COLUMNS[clamped.multiplierColIndex] ?? "model")
+        : "model";
       const currentVal = targetModel.multipliers[col];
       const step = currentVal >= 2 && action.delta > 0 ? 0.25 : action.delta;
       const nextVal = roundMult(currentVal + step);
@@ -442,7 +590,9 @@ export function reduceLiteStatsState(
     case "stats-multiplier-set": {
       const targetModel = getSelectedModelResolution(data, clamped);
       if (!targetModel) return clamped;
-      const col = STATS_MULTIPLIER_COLUMNS[clamped.multiplierColIndex] ?? "model";
+      const col = clamped.multiplierPartsExpanded
+        ? (STATS_MULTIPLIER_COLUMNS[clamped.multiplierColIndex] ?? "model")
+        : "model";
       const rawKey = targetModel.raw_model;
       return {
         ...clamped,
@@ -455,7 +605,9 @@ export function reduceLiteStatsState(
     case "stats-multiplier-toggle-zero": {
       const targetModel = getSelectedModelResolution(data, clamped);
       if (!targetModel) return clamped;
-      const col = STATS_MULTIPLIER_COLUMNS[clamped.multiplierColIndex] ?? "model";
+      const col = clamped.multiplierPartsExpanded
+        ? (STATS_MULTIPLIER_COLUMNS[clamped.multiplierColIndex] ?? "model")
+        : "model";
       const currentVal = targetModel.multipliers[col];
       const nextVal = currentVal === 0 ? 1 : 0;
       const rawKey = targetModel.raw_model;
@@ -489,6 +641,30 @@ export function reduceLiteStatsState(
           },
         };
       }
+      if (action.target === "add_rule") {
+        return {
+          ...clamped,
+          editing: {
+            target: "add_rule",
+            value: "",
+            placeholder: "antigravity:subagent=4 or codex:gpt-6.2-*=cr:2",
+          },
+        };
+      }
+      if (action.target === "rule_value") {
+        const rule = getSelectedRule(data, clamped);
+        if (!rule) return clamped;
+        const primary = primaryRuleFactor(rule);
+        return {
+          ...clamped,
+          editing: {
+            target: "rule_value",
+            ruleId: rule.id,
+            value: "",
+            placeholder: primary.field === "multiply" ? String(primary.value) : `${primary.field}=${primary.value}`,
+          },
+        };
+      }
       const targetModel = getSelectedModelResolution(data, clamped);
       if (!targetModel) return clamped;
       if (action.target === "alias") {
@@ -502,7 +678,9 @@ export function reduceLiteStatsState(
           },
         };
       }
-      const col = STATS_MULTIPLIER_COLUMNS[clamped.multiplierColIndex] ?? "model";
+      const col = clamped.multiplierPartsExpanded
+        ? (STATS_MULTIPLIER_COLUMNS[clamped.multiplierColIndex] ?? "model")
+        : "model";
       return {
         ...clamped,
         editing: {
@@ -548,6 +726,27 @@ export function reduceLiteStatsState(
         }
         return { ...clamped, customAliases: nextAliases, editing: undefined };
       }
+      if (edit.target === "add_rule") {
+        const parsedRule = parseTuiRuleInput(trimmed, clamped.ruleOverrides.length + 1);
+        if (!parsedRule) return { ...clamped, editing: undefined };
+        const updated: LiteStatsState = {
+          ...clamped,
+          ruleOverrides: upsertRuleOverride(clamped.ruleOverrides, parsedRule),
+          editing: undefined,
+        };
+        return clampStatsCursors(updated, resolveStatsViewData(model, updated));
+      }
+      if (edit.target === "rule_value" && edit.ruleId) {
+        const rule = data.appliedRules.find((item) => item.id === edit.ruleId);
+        if (!rule) return { ...clamped, editing: undefined };
+        const patch = parseRuleValueEdit(rule, trimmed);
+        if (!patch) return { ...clamped, editing: undefined };
+        return {
+          ...clamped,
+          ruleOverrides: upsertRuleOverride(clamped.ruleOverrides, patch),
+          editing: undefined,
+        };
+      }
       if (edit.target === "multiplier" && edit.rawModel && edit.col) {
         const parsed = Number(trimmed);
         if (!Number.isFinite(parsed) || parsed < 0) return { ...clamped, editing: undefined };
@@ -565,10 +764,72 @@ export function reduceLiteStatsState(
     case "stats-reset-overrides":
       return {
         ...clamped,
+        useBuiltinRulesOverride: undefined,
+        ruleOverrides: [],
         customAliases: {},
         multiplierOverrides: {},
         quotaUsdOverride: undefined,
         editing: undefined,
       };
   }
+}
+
+function parseTuiRuleInput(raw: string, seq: number): PricingRule | undefined {
+  // Support compact part prefix after "=" such as `codex:gpt-6.2-*=cr:2` or `codex:gpt-6.2-*=cw:1.5`
+  const eqIdx = raw.lastIndexOf("=");
+  let field: "multiply" | "cache_read" | "cache_write" = "multiply";
+  let spec = raw;
+  if (eqIdx > 0) {
+    const rhs = raw.slice(eqIdx + 1).trim();
+    const partMatch = /^(cr|cache_read|cw|cache_write):(.+)$/iu.exec(rhs);
+    if (partMatch) {
+      field = partMatch[1]!.toLowerCase().startsWith("cr") || partMatch[1]!.toLowerCase() === "cache_read"
+        ? "cache_read"
+        : "cache_write";
+      spec = `${raw.slice(0, eqIdx)}=${partMatch[2]!.trim()}`;
+    }
+  }
+  try {
+    const rule = parseMultiplierRuleSpec(spec, field, "config");
+    return {
+      ...rule,
+      id: `tui:rule-${seq}`,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function parseRuleValueEdit(rule: EffectivePricingRuleSummary, raw: string): PricingRule | undefined {
+  const eqIdx = raw.indexOf("=");
+  if (eqIdx > 0) {
+    const key = raw.slice(0, eqIdx).trim().toLowerCase();
+    const val = Number(raw.slice(eqIdx + 1).trim());
+    if (!Number.isFinite(val) || val < 0) return undefined;
+    const rounded = roundMult(val);
+    if (key === "all" || key === "m" || key === "model" || key === "multiply") {
+      return { id: rule.id, multiply: rounded };
+    }
+    const partKey: keyof TokenPartMultipliers | undefined =
+      key === "in" || key === "input"
+        ? "input"
+        : key === "cr" || key === "cache_read"
+          ? "cache_read"
+          : key === "cw" || key === "cache_write"
+            ? "cache_write"
+            : key === "out" || key === "output"
+              ? "output"
+              : key === "r" || key === "reasoning"
+                ? "reasoning"
+                : undefined;
+    if (!partKey) return undefined;
+    return { id: rule.id, parts: { [partKey]: rounded } };
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 0) return undefined;
+  const primary = primaryRuleFactor(rule);
+  const rounded = roundMult(num);
+  return primary.field === "multiply"
+    ? { id: rule.id, multiply: rounded }
+    : { id: rule.id, parts: { [primary.field]: rounded } };
 }

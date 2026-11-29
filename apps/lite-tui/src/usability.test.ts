@@ -208,8 +208,13 @@ test("TUI E exports calibrated pricing JSON safely, y copies resume, R exits and
     });
 
     assert.equal(code, 0);
-    const exported = JSON.parse(await readFile(exportPath, "utf8")) as { schema: string; quota?: { custom_usd?: number } };
-    assert.equal(exported.schema, "cchistory-lite-pricing/v1");
+    const exported = JSON.parse(await readFile(exportPath, "utf8")) as {
+      schema: string;
+      quota?: { custom_usd?: number };
+      rules?: unknown[];
+    };
+    assert.equal(exported.schema, "cchistory-lite-pricing/v2");
+    assert.ok(Array.isArray(exported.rules));
     assert.equal(exported.quota?.custom_usd, 80);
     assert.equal(copied.length, 1);
     assert.ok(copied[0]!.length > 0);

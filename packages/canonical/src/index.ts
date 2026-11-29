@@ -45,13 +45,31 @@ export {
 } from "./model-pricing-catalog.js";
 export {
   addModelUsageToCostBreakdown,
+  buildAppliedPricingRuleSummaries,
   buildModelPricingResolutions,
   createEmptyCostBreakdown,
   normalizeMultipliers,
   resolveModelPricing,
+  type PricingCallRowInput,
   type ResolvedModelPricing,
   type UsageTokenQuantities,
 } from "./usage-pricing.js";
+export {
+  BUILTIN_PRICING_RULES,
+  applyPricingRules,
+  formatPricingRuleEffect,
+  formatPricingRuleMatch,
+  getBuiltinRuleById,
+  isBuiltinRuleModified,
+  normalizeRoleToken,
+  normalizeSourcePlatformToken,
+  parseMultiplierRuleSpec,
+  parseRuleScopeToken,
+  resolveEffectivePricingRules,
+  ruleMatches,
+  type NormalizedPricingRule,
+  type PricingEvaluationContext,
+} from "./usage-pricing-rules.js";
 export {
   buildPricingConfigTemplate,
   mergeUsagePricingConfigs,

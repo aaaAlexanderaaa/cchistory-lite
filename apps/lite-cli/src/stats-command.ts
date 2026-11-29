@@ -24,9 +24,11 @@ import type {
 import {
   UNASSIGNED_PROJECT_KEY,
   buildPricingConfigTemplate,
+  getBuiltinRuleById,
   mergeUsagePricingConfigs,
   parseDateEnd,
   parseDateOrRelativeStart,
+  parseMultiplierRuleSpec,
   parseUsagePricingInput,
   resolveDefaultTimeBucket,
   resolveEffectiveQuotaLimitUsd,
@@ -138,27 +140,6 @@ export function parseStatsDimensions(
   return parseStatsByOption(rawValues, UsageError).dimensions;
 }
 
-function parseModelMultiplierArg(
-  raw: string,
-  flagName: string,
-  UsageError: StatsCommandDeps["UsageError"],
-): { model?: string; value: number } {
-  const eqIndex = raw.indexOf("=");
-  if (eqIndex === -1) {
-    const parsed = Number(raw.trim());
-    if (!Number.isFinite(parsed) || parsed < 0) {
-      throw new UsageError(`${flagName} expects <number> or <model>=<number> (>= 0); received ${JSON.stringify(raw)}.`);
-    }
-    return { value: parsed };
-  }
-  const model = raw.slice(0, eqIndex).trim();
-  const num = Number(raw.slice(eqIndex + 1).trim());
-  if (!model || !Number.isFinite(num) || num < 0) {
-    throw new UsageError(`${flagName} expects <model>=<number> (>= 0); received ${JSON.stringify(raw)}.`);
-  }
-  return { model: model.toLowerCase() === "default" ? undefined : model, value: num };
-}
-
 function parseAliasArg(raw: string, UsageError: StatsCommandDeps["UsageError"]): { rawModel: string; targetModel: string } {
   const eqIndex = raw.indexOf("=");
   const rawModel = eqIndex > 0 ? raw.slice(0, eqIndex).trim() : "";
@@ -209,9 +190,11 @@ export async function loadCliPricingConfig(options: {
   }
 
   const inline: UsagePricingConfig = {
-    schema: "cchistory-lite-pricing/v1",
+    schema: "cchistory-lite-pricing/v2",
+    ...(parsed.booleans.has("no-builtin-rules") ? { use_builtin_rules: false } : {}),
     aliases: {},
     multipliers: {},
+    rules: [],
   };
 
   const tzFlag = parseSingleValue(parsed, "tz", UsageError);
@@ -248,12 +231,49 @@ export async function loadCliPricingConfig(options: {
   }
 
   const applyMultiplier = (raw: string, flagName: string, field: "model" | "cache_read" | "cache_write") => {
-    const { model, value } = parseModelMultiplierArg(raw, flagName, UsageError);
-    if (!model) {
-      inline.default_multipliers = { ...(inline.default_multipliers ?? {}), [field]: value };
-    } else {
-      inline.multipliers![model] = { ...(inline.multipliers![model] ?? {}), [field]: value };
+    const eqIndex = raw.lastIndexOf("=");
+    if (eqIndex > 0) {
+      const candidateId = raw.slice(0, eqIndex).trim();
+      const builtinTarget = getBuiltinRuleById(candidateId);
+      if (builtinTarget) {
+        const value = Number(raw.slice(eqIndex + 1).trim());
+        if (!Number.isFinite(value) || value < 0) {
+          throw new UsageError(`${flagName} expects <rule-id>=<number> (>= 0); received ${JSON.stringify(raw)}.`);
+        }
+        inline.rules!.push({
+          id: builtinTarget.id,
+          ...(field === "model" ? { multiply: value } : { parts: { [field]: value } }),
+        });
+        return;
+      }
     }
+
+    const ruleField = field === "model" ? "multiply" : field;
+    let parsedRule;
+    try {
+      parsedRule = parseMultiplierRuleSpec(raw, ruleField, "cli");
+    } catch (error) {
+      throw new UsageError(`${flagName}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+
+    const value = field === "model" ? parsedRule.multiply! : parsedRule.parts![field]!;
+    const match = parsedRule.match;
+    if (!match) {
+      inline.default_multipliers = { ...(inline.default_multipliers ?? {}), [field]: value };
+      return;
+    }
+    const singlePlainModel =
+      match.source === undefined &&
+      match.role === undefined &&
+      match.agent === undefined &&
+      typeof match.model === "string" &&
+      !match.model.includes("*");
+    if (singlePlainModel) {
+      const modelKey = match.model as string;
+      inline.multipliers![modelKey] = { ...(inline.multipliers![modelKey] ?? {}), [field]: value };
+      return;
+    }
+    inline.rules!.push(parsedRule);
   };
   for (const raw of parsed.values.get("multiplier") ?? []) applyMultiplier(raw, "--multiplier", "model");
   for (const raw of parsed.values.get("cache-read-multiplier") ?? []) applyMultiplier(raw, "--cache-read-multiplier", "cache_read");
@@ -444,7 +464,13 @@ export async function runStatsCommand(options: {
     ...(anomaliesOnly && breakdown.diagnostics ? { anomalies: breakdown.diagnostics.anomalies } : {}),
     ...(matrix ? { matrix } : {}),
     ...(dimensions.length === 0 && !diagnosticView && !anomaliesOnly ? { breakdown } : {}),
-    ...(explainPricing ? { model_resolutions: breakdown.model_resolutions } : {}),
+    ...(explainPricing
+      ? {
+          model_resolutions: breakdown.model_resolutions,
+          applied_rules: breakdown.applied_rules ?? [],
+          builtin_rules_enabled: breakdown.builtin_rules_enabled ?? true,
+        }
+      : {}),
   };
 
   const useColor =

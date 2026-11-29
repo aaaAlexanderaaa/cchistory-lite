@@ -77,6 +77,8 @@ export function resolveStatsViewData(
     weekMode: stats.weekMode,
     nowMs,
     sortBy: stats.sortBy,
+    useBuiltinRulesOverride: stats.useBuiltinRulesOverride,
+    ruleOverrides: stats.ruleOverrides,
     customAliases: stats.customAliases,
     multiplierOverrides: stats.multiplierOverrides,
     quotaUsdOverride: stats.quotaUsdOverride,
@@ -150,6 +152,8 @@ export function resolveStatsViewData(
           includeSubagents: stats.traceIncludeSubagents,
           onlyAnomalies: stats.traceOnlyAnomalies,
           weekMode: stats.weekMode,
+          useBuiltinRulesOverride: stats.useBuiltinRulesOverride,
+          ruleOverrides: stats.ruleOverrides,
           customAliases: stats.customAliases,
           multiplierOverrides: stats.multiplierOverrides,
           quotaUsdOverride: stats.quotaUsdOverride,
@@ -170,6 +174,7 @@ export function resolveStatsViewData(
     families: diagnostics?.families ?? [],
     toolPatterns: diagnostics?.tool_patterns ?? [],
     traceReport,
+    appliedRules: breakdown.applied_rules ?? [],
     modelResolutions: breakdown.model_resolutions,
   };
 }

@@ -464,6 +464,14 @@ export function buildTurnsAndContext(
     resume_command: draft.resume_command,
     resume_working_directory: draft.resume_working_directory,
     resume_command_confidence: draft.resume_command_confidence,
+    ...(draft.execution_role
+      ? { execution_role: draft.execution_role }
+      : draft.delegated_parent_session_id
+        ? { execution_role: "subagent" as const }
+        : {}),
+    ...(draft.agent_name ?? draft.delegated_agent_key
+      ? { agent_name: draft.agent_name ?? draft.delegated_agent_key }
+      : {}),
     turn_count: turns.length,
     sync_axis: "current",
   };

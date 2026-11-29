@@ -110,6 +110,62 @@ export function renderTuiFractionalBar(
   return `${barChars ? fillStyle(barChars) : ""}${" ".repeat(padCols)}`;
 }
 
+/**
+ * Two-segment max-normalized horizontal bar: base (1x) portion in `baseStyle` followed by
+ * rule-adjusted portion in `adjustedStyle`. Falls back to distinct block glyphs (`█` vs `▓`/`▒`)
+ * when terminal color is disabled, and always pads to exact `width` columns.
+ */
+export function renderTuiStackedFractionalBar(
+  totalValue: number,
+  adjustedValue: number,
+  maxValue: number,
+  width: number,
+  baseStyle: (text: string) => string = cyan,
+  adjustedStyle: (text: string) => string = yellow,
+): string {
+  const w = Math.max(2, Math.floor(width));
+  if (!Number.isFinite(totalValue) || totalValue <= 0 || !Number.isFinite(maxValue) || maxValue <= 0) {
+    return " ".repeat(w);
+  }
+  const safeAdj = Number.isFinite(adjustedValue) ? Math.min(totalValue, Math.max(0, adjustedValue)) : 0;
+  const totalRatio = Math.min(1, Math.max(0, totalValue / maxValue));
+  if (safeAdj <= 1e-12) {
+    return renderTuiFractionalBar(totalRatio, w, baseStyle);
+  }
+
+  const colorOn = isColorEnabled();
+  let totalEighths = Math.round(totalRatio * w * 8);
+  if (totalRatio > 0 && totalEighths === 0) totalEighths = 1;
+  totalEighths = Math.min(w * 8, totalEighths);
+  const full = Math.floor(totalEighths / 8);
+  const rem = totalEighths % 8;
+  const usedCols = full + (rem > 0 ? 1 : 0);
+  const padCols = Math.max(0, w - usedCols);
+
+  const baseValue = totalValue - safeAdj;
+  if (baseValue <= 1e-12) {
+    const adjChars = colorOn
+      ? `${"█".repeat(full)}${rem > 0 ? EIGHTH_BLOCKS[rem]! : ""}`
+      : `${"▓".repeat(full)}${rem > 0 ? "▒" : ""}`;
+    return `${adjChars ? adjustedStyle(adjChars) : ""}${" ".repeat(padCols)}`;
+  }
+
+  if (usedCols <= 1) {
+    const useAdj = safeAdj >= baseValue;
+    const ch = rem > 0 ? (colorOn ? EIGHTH_BLOCKS[rem]! : useAdj ? "▒" : EIGHTH_BLOCKS[rem]!) : colorOn ? "█" : useAdj ? "▓" : "█";
+    return `${useAdj ? adjustedStyle(ch) : baseStyle(ch)}${" ".repeat(padCols)}`;
+  }
+
+  const baseCols = Math.max(1, Math.min(usedCols - 1, Math.round((baseValue / totalValue) * usedCols)));
+  const adjCols = usedCols - baseCols;
+  const baseChars = "█".repeat(baseCols);
+  const adjChars =
+    rem > 0
+      ? `${(colorOn ? "█" : "▓").repeat(adjCols - 1)}${colorOn ? EIGHTH_BLOCKS[rem]! : "▒"}`
+      : (colorOn ? "█" : "▓").repeat(adjCols);
+  return `${baseStyle(baseChars)}${adjustedStyle(adjChars)}${" ".repeat(padCols)}`;
+}
+
 export function renderTuiSparkline(
   values: readonly number[],
   options: { zeroChar?: string; activeStyle?: (text: string) => string; zeroStyle?: (text: string) => string } = {},
@@ -282,19 +338,29 @@ export function renderTopSessionsView(
   budget: number,
 ): string[] {
   const rows: readonly UsageStatsRollupRow[] = data.sessionRows;
+  const totalCost = rows.reduce((sum, r) => sum + (r.cost?.adjusted_cost_usd ?? 0), 0);
+  const totalTokens = rows.reduce((sum, r) => sum + r.total_tokens, 0);
+  const useCost = stats.barMetric === "adjusted_cost" && totalCost > 0;
+  const barLabel = useCost ? "Adj$" : "Tok";
+
   const lines: string[] = [
     clipLine(
       `${activeSectionTitle(`▸ Top Sessions (${rows.length})`)}  ${dim(
-        `o sort (${stats.sortBy}) · Enter open · T trace · S/Esc back`,
+        `o sort (${stats.sortBy}) · M bar (${barLabel}) · Enter open · T trace · S/Esc back`,
       )}`,
       width,
     ),
   ];
 
   const wide = width >= 112;
+  const sessHdr = stats.sortBy === "label" ? "Session▼" : "Session";
+  const tokHdr = stats.sortBy === "tokens" ? (wide ? "Tokens▼" : "Tok▼") : wide ? "Tokens" : "Tok";
+  const adjHdr = stats.sortBy === "adjusted_cost" ? "Adj$▼" : "Adj$";
+  const barHdrWide = useCost ? "Bar(Adj$) %" : "Bar(Tok)  %";
+  const barHdrNarrow = useCost ? "Bar($)  %" : "Bar(Tok)%";
   const headerLine = wide
-    ? `  ${"Session".padEnd(26)} ${"Project".padEnd(14)} ${"Bar & Share".padEnd(15)} ${"Hit".padStart(5)} ${"Signals".padEnd(12)} ${"Tokens".padStart(7)} ${"Adj$".padStart(8)}`
-    : `  ${"Session".padEnd(20)} ${"Bar & Share".padEnd(13)} ${"Hit".padStart(5)} ${"Tok".padStart(6)} ${"Adj$".padStart(8)}`;
+    ? `  ${sessHdr.padEnd(26)} ${"Project".padEnd(14)} ${barHdrWide.padEnd(15)} ${"Hit".padStart(5)} ${"Signals".padEnd(12)} ${tokHdr.padStart(7)} ${adjHdr.padStart(8)}`
+    : `  ${sessHdr.padEnd(20)} ${barHdrNarrow.padEnd(13)} ${"Hit".padStart(5)} ${tokHdr.padStart(6)} ${adjHdr.padStart(8)}`;
   lines.push(dim(clipLine(headerLine, width)));
 
   if (rows.length === 0) {
@@ -302,9 +368,6 @@ export function renderTopSessionsView(
     return lines;
   }
 
-  const totalCost = rows.reduce((sum, r) => sum + (r.cost?.adjusted_cost_usd ?? 0), 0);
-  const totalTokens = rows.reduce((sum, r) => sum + r.total_tokens, 0);
-  const useCost = totalCost > 0;
   const denom = useCost ? totalCost : totalTokens;
   const maxVal = rows.reduce((best, r) => Math.max(best, useCost ? (r.cost?.adjusted_cost_usd ?? 0) : r.total_tokens), 0);
 
@@ -317,14 +380,14 @@ export function renderTopSessionsView(
     const prefix = isCursor ? cursorColor("❯") : dim("·");
     const meta = r.session_meta;
     const val = useCost ? (r.cost?.adjusted_cost_usd ?? 0) : r.total_tokens;
-    const barRatio = maxVal > 0 ? val / maxVal : 0;
+    const adjVal = useCost ? (r.cost?.rule_adjusted_cost_usd ?? 0) : (r.cost?.rule_adjusted_tokens ?? 0);
     const shareRatio = denom > 0 ? val / denom : 0;
     const hitText = renderTuiCacheHit(r.efficiency?.cache_hit_ratio ?? null, true);
     const tokText = formatCompactCount(r.total_tokens) || "0";
     const adjText = formatTuiUsd(r.cost?.adjusted_cost_usd ?? 0);
 
     if (wide) {
-      const shareStr = `${renderTuiFractionalBar(barRatio, 10, cyan)} ${String(Math.round(shareRatio * 100)).padStart(3)}%`;
+      const shareStr = `${renderTuiStackedFractionalBar(val, adjVal, maxVal, 10, cyan, yellow)} ${String(Math.round(shareRatio * 100)).padStart(3)}%`;
       const signals: string[] = [];
       if (meta && meta.role === "subagent") signals.push(cyan("sub"));
       else if (meta && meta.delegated_child_count > 0) signals.push(`${meta.delegated_child_count}sub`);
@@ -344,7 +407,7 @@ export function renderTopSessionsView(
       ];
       lines.push(clipLine(`${prefix} ${cells.join(" ")}`, width));
     } else {
-      const shareStr = `${renderTuiFractionalBar(barRatio, 8, cyan)} ${String(Math.round(shareRatio * 100)).padStart(3)}%`;
+      const shareStr = `${renderTuiStackedFractionalBar(val, adjVal, maxVal, 8, cyan, yellow)} ${String(Math.round(shareRatio * 100)).padStart(3)}%`;
       const titleCell = padLine(compact(meta?.title ?? r.label, 20), 20);
       const cells = [
         isCursor ? activeItem(titleCell) : titleCell,

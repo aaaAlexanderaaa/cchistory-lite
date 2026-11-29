@@ -134,6 +134,8 @@ export function compactPayload(
         ...(payload.matrix !== undefined ? { matrix: payload.matrix } : {}),
         ...(payload.breakdown !== undefined ? { breakdown: payload.breakdown } : {}),
         ...(payload.model_resolutions !== undefined ? { model_resolutions: payload.model_resolutions } : {}),
+        ...(payload.applied_rules !== undefined ? { applied_rules: payload.applied_rules } : {}),
+        ...(payload.builtin_rules_enabled !== undefined ? { builtin_rules_enabled: payload.builtin_rules_enabled } : {}),
       };
     case "trace":
       return {

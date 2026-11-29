@@ -303,7 +303,7 @@ function projectCallQueryRows(data: QuerySnapshotData, directoryScope?: string):
       source_id: r.source_id,
       source_platform: sessionsById.get(r.session_id)?.source_platform ?? r.source_label,
       project_id: r.project_id === "__unassigned__" ? null : (r.project_id ?? null),
-      role: item.isSubagent ? "subagent" : "main",
+      role: item.isSubagent ? "subagent" : r.execution_role === "custom_agent" ? "custom_agent" : "main",
       subagent_key: r.subagent_key ?? null,
       granularity: r.usage_scope === "session" ? "session" : r.is_call_event ? "call" : "turn",
       seq,

@@ -27,6 +27,8 @@ export type SourcePlatform =
   | "oh_my_pi"
   | "other";
 
+export type SessionExecutionRole = "main" | "subagent" | "custom_agent";
+
 export type LinkState = "committed" | "candidate" | "unlinked";
 export type SyncAxis = "current" | "superseded" | "source_absent" | "import_snapshot";
 export type ValueAxis = "active" | "covered" | "archived" | "suppressed";
@@ -653,6 +655,10 @@ export interface SessionProjection {
   resume_command_confidence?: number;
   primary_project_id?: string;
   sync_axis: SyncAxis;
+  /** Canonical execution role when native source metadata declares a subagent or custom agent. */
+  execution_role?: SessionExecutionRole;
+  /** Native agent or subagent type/name when recorded by the source tool (e.g. "research", "browser"). */
+  agent_name?: string;
   /** Independent native model calls, including work without a user turn. */
   usage_events?: SessionUsageEvent[];
   /** Compact per-session tool-call counts retained across all adapters for activity correlation. */

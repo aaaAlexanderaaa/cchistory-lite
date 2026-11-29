@@ -1,4 +1,4 @@
-import type { SourcePlatform } from "@cchistory/domain";
+import type { SessionExecutionRole, SourcePlatform } from "@cchistory/domain";
 import { minIso, maxIso } from "@cchistory/domain";
 
 export interface ExtractedSessionSeed {
@@ -8,6 +8,8 @@ export interface ExtractedSessionSeed {
   updatedAt?: string;
   model?: string;
   workingDirectory?: string;
+  executionRole?: SessionExecutionRole;
+  agentName?: string;
   /** Raw native parent reference when it names a session file (Pi/OMP forks). */
   parent_session_path?: string;
   diagnostics?: Array<{ code: string; detail: string; severity?: "info" | "warning" | "error" }>;
@@ -336,6 +338,8 @@ function upsertExtractedSeed(target: Map<string, ExtractedSessionSeed>, seed: Ex
     updatedAt: maxIso(existing.updatedAt, seed.updatedAt),
     model: existing.model ?? seed.model,
     workingDirectory: existing.workingDirectory ?? seed.workingDirectory,
+    executionRole: existing.executionRole ?? seed.executionRole,
+    agentName: existing.agentName ?? seed.agentName,
     records: [...existing.records, ...seed.records].sort((left, right) =>
       (left.observedAt ?? "").localeCompare(right.observedAt ?? ""),
     ),

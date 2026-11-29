@@ -1,6 +1,35 @@
 # Project work
 
-## Current work — 2026-11-25 Read-only agent inventory & multi-host project Git metadata
+## Current work — 2026-11-29 Rule-based usage multipliers and built-in platform/model quota rules
+
+Status: **implemented and verified in working tree**.
+
+Owner decisions (verbatim, 2026-11-29):
+> 我刚刚得知一个特别的差异：有些agent工具在subagent下的开销有独特倍率，比如antigravity的所有subagent和自定义agent 都是4倍额度开销，现在的统计支持这种差异处理吗？我看现在支持模型倍率计算
+>
+> 思考一下现在的倍率设置方式，再想想新的倍率设置应该怎么调整？我觉得现在的倍率设置有点复杂了，不是很容易理解
+>
+> 方案1；选项B；另外，codex的gpt-6.1 sol 的cache read 计价倍率 是1.5 gpt-6-astra和gpt-6.2-*的cache read 计价倍率是2
+>
+> (Visual direction approved) 方案 A：TUI 上下双区（上区逐条开关/改倍率，下区模型默认单列总倍率、按 x 展开 5 个分项列）
+>
+> (Follow-up visual refinement approved) 方案 1：拆成 `Base×` + `Avg×` 两列 + 规则后标命中占比（如 `antigravity-agent-4x 33%`），并修复 `×2x` 符号重复
+>
+> (Follow-up TUI dashboard refinement approved) 四象限重排为 `source | project` / `day | model` 并按 `source → project → day → model → source` 左右切换；`Bar` 标明并可切换 `Adj$` / `Tok`（`o` 排序联动 + `M` 手动切换），按有效倍率 ≠ 1 的 token 分项独立着色；强化统计面板 `o` 排序常显与列头 `▼` 标记
+
+Implemented slices:
+1. **Domain & Antigravity execution-role attribution**:
+   - `packages/domain/src/{index,parsed-session,usage-pricing}.ts`: added `SessionExecutionRole` (`"main" | "subagent" | "custom_agent"`), optional `execution_role` and `agent_name` on `ParsedSessionMetadata` / `SessionProjection`, `rule_adjusted_cost_usd` / `rule_adjusted_tokens` on `UsageCostBreakdown`, and `cchistory-lite-pricing/v2` rule contracts (`PricingRule`, `PricingRuleMatch`, `TokenPartMultipliers`, `EffectivePricingRuleSummary`, `ModelMatchedRuleSummary`, `use_builtin_rules`, `applied_rules`, `matched_rule_details`).
+   - `packages/source-adapters/src/platforms/antigravity/sqlite.ts` & `packages/source-adapters/src/core/{conversation-seeds,parser,probe}.ts` & `packages/canonical/src/session-interpreter.ts`: extracted Antigravity `trajectory_metadata_blob` (`parent_conversation_id` field 5, `nesting_depth` field 17, `subagent_spec` field 8, `agent_script` field 4, `static_config` field 10.1/10.18) and `conversation_summaries` (`agent_name`, `nesting_depth`) into `execution_role` and `agent_name` so subagents and top-level custom agents resolve reliably even without their parent session in scope.
+2. **Canonical rule engine & built-in defaults**:
+   - `packages/canonical/src/usage-pricing-rules.ts`: single owner for `BUILTIN_PRICING_RULES` (`builtin:antigravity-agent-4x`, `builtin:codex-gpt-6.1-sol-cache-read`, `builtin:codex-gpt-6-cache-read`), conditional matching (`source`, `role`, `model`, `agent`), multiplicative composition with optional `"mode": "override"`, in-place ID overrides, shorthand scope parsing, and rule formatting.
+   - `packages/canonical/src/{usage,usage-pricing,usage-pricing-config,usage-breakdown,usage-call-evaluation,usage-diagnostics,query}.ts`: attached `source_platform`, `execution_role`, and `agent_name` to every `UsageAggregationRow` so `stats`, rollups, matrix, hourly profile, diagnostics, `trace`, and SQL `calls` share one pricing path; accumulated per-component `rule_adjusted_cost_usd` and `rule_adjusted_tokens` (effective factor `≠ 1`) and per-model `matched_rule_details` (`matched_call_count` + list-cost `cost_share`); added compact `cchistory-lite-pricing/v2` export with full `v1` input compatibility.
+3. **CLI & TUI surfaces (Direction A + `Base×`/`Avg×` + Quad/Bar/Sort refinements) + docs**:
+   - `apps/lite-cli/src/{index,stats-command,stats-render,json-v2,agent-contract}.ts`: added `--no-builtin-rules` (`stats`, `trace`, `tui`), scoped `--multiplier` (`<source>:<role>=<factor>`, `<rule-id>=<factor>`), concise `- Pricing rules:` summary line in `stats`, and readable `Rules` + `Base×` / `Avg×` / `Matched Rules` (with cost share %) tables in `--explain-pricing`.
+   - `apps/lite-tui/src/{index,input,model,render,stats-query,stats-state,stats-render,stats-visuals}.ts`: redesigned `m:Calibrate` into a two-pane `Rules` + `Models` view (`Base×`, blended `Avg×`, per-rule cost shares, `x` expands 5 parts, `E` exports `v2` JSON); rearranged the 2×2 quad layout to `source | project` / `day | model` with matching `←/→/Tab/1-4` order; added `Bar(Adj$)`/`Bar(Tok)` toggle (`M` manual + `o` sort auto-sync) with two-color stacked 1× vs rule-adjusted bars; made `o` sort always visible in the stats header, column `▼` markers, status bar, and `?` help; added `--no-builtin-rules`.
+   - Updated `docs/guide/pricing.example.json`, `docs/guide/lite.md`, and `docs/contracts/empirical-constants.md`.
+
+## Previous work — 2026-11-25 Read-only agent inventory & multi-host project Git metadata
 
 Status: **implemented, verified, and merged into `main`** (from `feat/agent-inventory-and-project-git-meta` onto `v0.9.0` / `45f1d54`; ready for `0.9.1` release).
 

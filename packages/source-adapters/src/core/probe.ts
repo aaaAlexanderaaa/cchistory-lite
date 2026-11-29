@@ -1290,6 +1290,11 @@ function mergeSessionBuildInput(
       current.draft.resume_working_directory ?? sessionInput.draft.resume_working_directory;
     current.draft.resume_command_confidence =
       current.draft.resume_command_confidence ?? sessionInput.draft.resume_command_confidence;
+    current.draft.execution_role =
+      current.draft.execution_role === "subagent" || sessionInput.draft.execution_role === "subagent"
+        ? "subagent"
+        : current.draft.execution_role ?? sessionInput.draft.execution_role;
+    current.draft.agent_name = current.draft.agent_name ?? sessionInput.draft.agent_name;
     current.draft.created_at = minIso(current.draft.created_at, sessionInput.draft.created_at);
     current.draft.updated_at = maxIso(current.draft.updated_at, sessionInput.draft.updated_at);
     suppressOverlappingCursorConversation(current);
@@ -1744,6 +1749,8 @@ function hydrateDelegatedDraftFromFragments(
       (typeof relation?.payload.agent_id === "string" ? relation.payload.agent_id : undefined) ??
       agentKey ??
       draft.delegated_agent_key,
+    execution_role: "subagent",
+    agent_name: draft.agent_name ?? agentKey,
     title: draft.title ?? agentNickname,
     resume_command: undefined,
     resume_working_directory: undefined,
@@ -1846,6 +1853,8 @@ function buildPreviousSourceIndex(
           resume_command: session?.resume_command,
           resume_working_directory: session?.resume_working_directory,
           resume_command_confidence: session?.resume_command_confidence,
+          execution_role: session?.execution_role,
+          agent_name: session?.agent_name,
         }, fragments),
       );
       sessionInputs.push({
@@ -2324,6 +2333,8 @@ async function tryProcessPathOpenedContainer(
             updated_at: chatStoreSeed.seed.updatedAt,
             model: chatStoreSeed.seed.model,
             working_directory: chatStoreSeed.seed.workingDirectory,
+            execution_role: chatStoreSeed.seed.executionRole,
+            agent_name: chatStoreSeed.seed.agentName,
           },
           initialLossAudits,
         ),
@@ -2376,6 +2387,8 @@ async function tryProcessPathOpenedContainer(
           updated_at: seed.updatedAt,
           model: seed.model,
           working_directory: seed.workingDirectory,
+          execution_role: seed.executionRole,
+          agent_name: seed.agentName,
         },
         (seed.diagnostics ?? []).map(diagnostic => createLossAudit(source.id, blobId, "unknown_fragment", diagnostic.detail, {
           stageKind: "extract_records", diagnosticCode: diagnostic.code, severity: diagnostic.severity ?? "warning",
@@ -2636,6 +2649,8 @@ function buildSyntheticSeedAdapterResult(
       updated_at: seed.updatedAt,
       model: seed.model,
       working_directory: seed.workingDirectory,
+      execution_role: seed.executionRole,
+      agent_name: seed.agentName,
     },
   );
 }

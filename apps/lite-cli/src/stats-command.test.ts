@@ -130,11 +130,10 @@ test("CLI stats --export-pricing emits valid template and blocks unsafe destinat
     assert.equal(await runLiteCli(["stats", "--no-dir", "--export-pricing", "-"], stdoutExport.io), 0);
     const template = JSON.parse(stdoutExport.stdout.join("")) as {
       schema: string;
-      aliases: Record<string, string>;
-      multipliers: Record<string, { model?: number }>;
+      rules: unknown[];
     };
-    assert.equal(template.schema, "cchistory-lite-pricing/v1");
-    assert.ok(Object.keys(template.multipliers).length > 0);
+    assert.equal(template.schema, "cchistory-lite-pricing/v2");
+    assert.ok(Array.isArray(template.rules));
 
     const fileExportPath = path.join(tempDir, "exported-pricing.json");
     const fileExport = captureCliIo(tempDir, { scan: async () => snapshot });
@@ -142,8 +141,10 @@ test("CLI stats --export-pricing emits valid template and blocks unsafe destinat
     const written = JSON.parse(await readFile(fileExportPath, "utf8")) as {
       schema: string;
       quota?: { custom_usd?: number };
+      rules?: unknown[];
     };
-    assert.equal(written.schema, "cchistory-lite-pricing/v1");
+    assert.equal(written.schema, "cchistory-lite-pricing/v2");
+    assert.ok(Array.isArray(written.rules));
     assert.equal(written.quota?.custom_usd, 120);
 
     const unsafeStore = captureCliIo(tempDir, { scan: async () => snapshot });
@@ -242,12 +243,118 @@ test("CLI stats defaults to machine-wide scope, honors explicit --dir, supports 
     });
     assert.equal(
       await runLiteCli(
-        ["tui", "--pricing", "./my-pricing.json", "--quota", "125"],
+        ["tui", "--pricing", "./my-pricing.json", "--no-builtin-rules", "--quota", "125"],
         tuiRun.io,
       ),
       0,
     );
-    assert.deepEqual(spawnedArgs, [["--pricing", path.resolve(tempDir, "./my-pricing.json"), "--quota", "125"]]);
+    assert.deepEqual(spawnedArgs, [
+      ["--pricing", path.resolve(tempDir, "./my-pricing.json"), "--no-builtin-rules", "--quota", "125"],
+    ]);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("CLI stats supports built-in rules, --no-builtin-rules, scoped --multiplier, and readable --explain-pricing", async () => {
+  const snapshot = await scanLiteHistory({
+    homeDir: path.join(repoRoot, "mock_data", "empty-home"),
+    sourceRefs: ["antigravity"],
+    sourceRoots: [{ sourceRef: "antigravity", baseDir: antigravityRoot }],
+    contextMode: "none",
+    safeMode: true,
+  });
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), "cchistory-stats-rules-"));
+  try {
+    // Give the Antigravity fixture a known priced model via --alias so list$ and adj$ are non-zero
+    const withBuiltin = captureCliIo(tempDir, { scan: async () => snapshot });
+    assert.equal(
+      await runLiteCli(
+        ["stats", "--no-dir", "--alias", "gemini-fixture=gemini-4-neon", "--explain-pricing", "--json"],
+        withBuiltin.io,
+      ),
+      0,
+    );
+    const builtinJson = JSON.parse(withBuiltin.stdout.join("")) as {
+      builtin_rules_enabled?: boolean;
+      applied_rules?: Array<{ id: string; matched_call_count: number; list_cost_usd: number; adjusted_cost_usd: number }>;
+      overview: { cost?: { list_cost_usd: number; adjusted_cost_usd: number } };
+    };
+    assert.equal(builtinJson.builtin_rules_enabled, true);
+    const agyRule = builtinJson.applied_rules?.find((r) => r.id === "builtin:antigravity-agent-4x");
+    assert.ok(agyRule && agyRule.matched_call_count >= 1);
+    assert.ok(Math.abs(agyRule.adjusted_cost_usd - agyRule.list_cost_usd * 4) < 1e-12);
+    assert.ok((builtinJson.overview.cost?.adjusted_cost_usd ?? 0) > (builtinJson.overview.cost?.list_cost_usd ?? 0));
+
+    // --no-builtin-rules disables built-in 4x and matches list cost
+    const withoutBuiltin = captureCliIo(tempDir, { scan: async () => snapshot });
+    assert.equal(
+      await runLiteCli(
+        ["stats", "--no-dir", "--alias", "gemini-fixture=gemini-4-neon", "--no-builtin-rules", "--explain-pricing", "--json"],
+        withoutBuiltin.io,
+      ),
+      0,
+    );
+    const noBuiltinJson = JSON.parse(withoutBuiltin.stdout.join("")) as {
+      builtin_rules_enabled?: boolean;
+      overview: { cost?: { list_cost_usd: number; adjusted_cost_usd: number } };
+    };
+    assert.equal(noBuiltinJson.builtin_rules_enabled, false);
+    assert.ok(
+      Math.abs((noBuiltinJson.overview.cost?.adjusted_cost_usd ?? 0) - (noBuiltinJson.overview.cost?.list_cost_usd ?? 0)) < 1e-12,
+    );
+
+    // Human output shows concise Pricing rules summary and readable --explain-pricing tables
+    const humanExplain = captureCliIo(tempDir, { scan: async () => snapshot });
+    assert.equal(
+      await runLiteCli(
+        [
+          "stats",
+          "--no-dir",
+          "--alias",
+          "gemini-fixture=gemini-4-neon",
+          "--multiplier",
+          "builtin:antigravity-agent-4x=2",
+          "--explain-pricing",
+        ],
+        humanExplain.io,
+      ),
+      0,
+    );
+    const text = humanExplain.stdout.join("");
+    assert.match(text, /- Pricing rules:.*antigravity-agent-4x \(×2/);
+    assert.match(text, /Rules \(built-in on\):/);
+    assert.match(text, /Base×/);
+    assert.match(text, /Avg×/);
+    assert.match(text, /Matched Rules/);
+    assert.match(text, /antigravity-agent-4x \(\d+%\)/);
+    assert.doesNotMatch(text, /×\d+(?:\.\d+)?x/);
+
+    // Scoped shorthand --multiplier antigravity:subagent=3 with --no-builtin-rules
+    const scopedCli = captureCliIo(tempDir, { scan: async () => snapshot });
+    assert.equal(
+      await runLiteCli(
+        [
+          "stats",
+          "--no-dir",
+          "--no-builtin-rules",
+          "--alias",
+          "gemini-fixture=gemini-4-neon",
+          "--multiplier",
+          "antigravity:subagent=3",
+          "--explain-pricing",
+          "--json",
+        ],
+        scopedCli.io,
+      ),
+      0,
+    );
+    const scopedJson = JSON.parse(scopedCli.stdout.join("")) as {
+      applied_rules?: Array<{ origin: string; matched_call_count: number; list_cost_usd: number; adjusted_cost_usd: number }>;
+    };
+    const cliRule = scopedJson.applied_rules?.find((r) => r.origin === "cli");
+    assert.ok(cliRule && cliRule.matched_call_count >= 1);
+    assert.ok(Math.abs(cliRule.adjusted_cost_usd - cliRule.list_cost_usd * 3) < 1e-12);
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }

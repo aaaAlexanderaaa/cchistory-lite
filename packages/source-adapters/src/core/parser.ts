@@ -801,6 +801,8 @@ export function createAdapterBlobBuilder(
     delegated_parent_session_id: draftPatch.delegated_parent_session_id,
     delegated_history_start_ordinal: draftPatch.delegated_history_start_ordinal,
     delegated_agent_key: draftPatch.delegated_agent_key,
+    execution_role: draftPatch.execution_role,
+    agent_name: draftPatch.agent_name,
   };
 
   const append = (record: AdapterRecordInput): RawRecord => {

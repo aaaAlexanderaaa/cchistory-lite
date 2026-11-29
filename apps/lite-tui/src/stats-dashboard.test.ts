@@ -13,7 +13,7 @@ import { LiteBrowserModel } from "./model.js";
 import { renderLiteFrame } from "./render.js";
 import { createLiteBrowserState, reduceLiteBrowserState, type LiteBrowserAction, type LiteBrowserState } from "./state.js";
 import { displayWidth } from "./text.js";
-import { renderTuiFractionalBar } from "./stats-visuals.js";
+import { renderTuiFractionalBar, renderTuiStackedFractionalBar } from "./stats-visuals.js";
 import { runLiteTui } from "./index.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -67,21 +67,48 @@ test("Plan A 2x2 dashboard displays all four dimensions and cross-filters via Sp
   const initialFrame = renderLiteFrame(model, state, { width: 120, height: 36 });
   assert.match(initialFrame, /▸ By source/);
   assert.match(initialFrame, /By project/);
-  assert.match(initialFrame, /By model/);
   assert.match(initialFrame, /By day/);
+  assert.match(initialFrame, /By model/);
   assert.match(initialFrame, /List \$/);
   assert.match(initialFrame, /Adj \$/);
+  assert.match(initialFrame, /o:adj\$/);
+  assert.match(initialFrame, /M:bar\(\$\)/);
+  assert.match(initialFrame, /Bar\(Adj\$\)/);
+  assert.match(initialFrame, /Adj\$▼/);
 
-  // Tab advances active quadrant focus through all 4 boxes
+  // Verify exact 2x2 visual layout: top row = source | project, bottom row = day | model
+  const frameLines = initialFrame.split("\n");
+  const topRowHeading = frameLines.find((line) => line.includes("By source") && line.includes("By project"));
+  const bottomRowHeading = frameLines.find((line) => line.includes("By day") && line.includes("By model"));
+  assert.ok(topRowHeading && topRowHeading.indexOf("By source") < topRowHeading.indexOf("By project"));
+  assert.ok(bottomRowHeading && bottomRowHeading.indexOf("By day") < bottomRowHeading.indexOf("By model"));
+  assert.ok(frameLines.indexOf(topRowHeading) < frameLines.indexOf(bottomRowHeading));
+
+  // Tab and right-arrow advance focus in visual reading order: source -> project -> day -> model -> source
   state = pressKeys(model, state, "\t");
   assert.match(renderLiteFrame(model, state, { width: 120, height: 36 }), /▸ By project/);
+  state = pressKeys(model, state, "\x1b[C");
+  assert.match(renderLiteFrame(model, state, { width: 120, height: 36 }), /▸ By day/);
   state = pressKeys(model, state, "\t");
   assert.match(renderLiteFrame(model, state, { width: 120, height: 36 }), /▸ By model/);
-  state = pressKeys(model, state, "\t");
+  state = pressKeys(model, state, "\x1b[C");
+  assert.match(renderLiteFrame(model, state, { width: 120, height: 36 }), /▸ By source/);
+  // Left-arrow reverses: source -> model -> day
+  state = pressKeys(model, state, "\x1b[D");
+  assert.match(renderLiteFrame(model, state, { width: 120, height: 36 }), /▸ By model/);
+  state = pressKeys(model, state, "\x1b[D");
   assert.match(renderLiteFrame(model, state, { width: 120, height: 36 }), /▸ By day/);
 
-  // Focus source with "3", toggle first source row with Space, verify active filter chip & clear with "c"
-  state = pressKeys(model, state, "3 ");
+  // Keys 1-4 jump directly to source, project, day, model
+  state = pressKeys(model, state, "2");
+  assert.equal(state.stats.activeQuadrant, "project");
+  state = pressKeys(model, state, "3");
+  assert.equal(state.stats.activeQuadrant, "day");
+  state = pressKeys(model, state, "4");
+  assert.equal(state.stats.activeQuadrant, "model");
+
+  // Focus source with "1", toggle first source row with Space, verify active filter chip & clear with "c"
+  state = pressKeys(model, state, "1 ");
   assert.equal(state.stats.filters.sourceIds.length, 1);
   const filteredFrame = renderLiteFrame(model, state, { width: 120, height: 36 });
   assert.match(filteredFrame, /Filters: S:1/);
@@ -90,6 +117,26 @@ test("Plan A 2x2 dashboard displays all four dimensions and cross-filters via Sp
   state = pressKeys(model, state, "c");
   assert.equal(state.stats.filters.sourceIds.length, 0);
   assert.doesNotMatch(renderLiteFrame(model, state, { width: 120, height: 36 }), /Filters:/);
+
+  // M manually toggles Bar metric between Adj$ and Tok without changing sortBy; o auto-syncs on tokens / adjusted_cost
+  state = pressKeys(model, state, "M");
+  assert.equal(state.stats.sortBy, "adjusted_cost");
+  assert.equal(state.stats.barMetric, "tokens");
+  const tokBarFrame = renderLiteFrame(model, state, { width: 120, height: 36 });
+  assert.match(tokBarFrame, /M:bar\(tok\)/);
+  assert.match(tokBarFrame, /Bar\(Tok\)/);
+
+  // o: adjusted_cost -> list_cost (syncs back to adjusted_cost bar) -> tokens (syncs to tokens bar)
+  state = pressKeys(model, state, "o");
+  assert.equal(state.stats.sortBy, "list_cost");
+  assert.equal(state.stats.barMetric, "adjusted_cost");
+  state = pressKeys(model, state, "o");
+  assert.equal(state.stats.sortBy, "tokens");
+  assert.equal(state.stats.barMetric, "tokens");
+  const tokSortFrame = renderLiteFrame(model, state, { width: 120, height: 36 });
+  assert.match(tokSortFrame, /o:tok/);
+  assert.match(tokSortFrame, /Tok▼/);
+  assert.match(tokSortFrame, /Bar\(Tok\)/);
 });
 
 test("v switches to Matrix view with g grouping, ←/→ narrow columns, full time/Hit/Mult, and Selected inspector", async () => {
@@ -152,7 +199,7 @@ test("v switches to Matrix view with g grouping, ←/→ narrow columns, full ti
   assert.equal(state.overlay, "none");
 });
 
-test("m calibration view edits multipliers, aliases, and quota USD live in memory", async () => {
+test("m calibration view manages rules pane, collapsible parts, aliases, and quota USD live in memory", async () => {
   configureColorPolicy({ color: false });
   const model = await getMultiModel();
   let state = applyAll(model, createLiteBrowserState(model), { type: "toggle-stats" });
@@ -160,17 +207,45 @@ test("m calibration view edits multipliers, aliases, and quota USD live in memor
 
   state = pressKeys(model, state, "m");
   assert.equal(state.stats.view, "multipliers");
-  assert.match(renderLiteFrame(model, state, { width: 120, height: 36 }), /▸ Calibrate Multipliers & Aliases/);
+  assert.equal(state.stats.calibrateSection, "rules");
+  assert.equal(state.stats.multiplierPartsExpanded, false);
+  const initialFrame = renderLiteFrame(model, state, { width: 120, height: 36 });
+  assert.match(initialFrame, /▸ Calibrate Multipliers & Aliases/);
+  assert.match(initialFrame, /Builtin:ON/);
+  assert.match(initialFrame, /antigravity-agent-4x/);
+  assert.match(initialFrame, /codex-gpt-6-cache-read/);
+  assert.match(initialFrame, /Base×/);
+  assert.match(initialFrame, /Avg×/);
+  assert.match(initialFrame, /antigravity-agent-4x \d+%/);
+  assert.doesNotMatch(initialFrame, /×\d+(?:\.\d+)?x/);
 
-  // Increase overall model multiplier (+), verify cell updates and reset with 0/1/R
+  // Toggle first built-in rule off via Space, step multiplier with +, toggle all built-ins with B, add custom rule with n
+  state = pressKeys(model, state, " ");
+  assert.equal(state.stats.ruleOverrides.some((r) => r.id === "builtin:antigravity-agent-4x" && r.enabled === false), true);
+  state = pressKeys(model, state, "B");
+  assert.equal(state.stats.useBuiltinRulesOverride, false);
+  assert.match(renderLiteFrame(model, state, { width: 120, height: 36 }), /Builtin:OFF/);
+  state = pressKeys(model, state, "B");
+  assert.equal(state.stats.useBuiltinRulesOverride, true);
+  state = pressKeys(model, state, "nantigravity:subagent=2\r");
+  assert.ok(state.stats.ruleOverrides.some((r) => r.id?.startsWith("tui:") && r.multiply === 2));
+
+  // Switch to Models pane with Tab; compact mode edits single overall multiplier (+)
+  state = pressKeys(model, state, "\t");
+  assert.equal(state.stats.calibrateSection, "models");
   state = pressKeys(model, state, "+");
   const modifiedModels = Object.keys(state.stats.multiplierOverrides);
   assert.equal(modifiedModels.length, 1);
-  const afterBoost = model.getUsageBreakdown({ multiplierOverrides: state.stats.multiplierOverrides }).overview.cost?.adjusted_cost_usd ?? 0;
+  const afterBoost = model.getUsageBreakdown({
+    useBuiltinRulesOverride: state.stats.useBuiltinRulesOverride,
+    ruleOverrides: state.stats.ruleOverrides,
+    multiplierOverrides: state.stats.multiplierOverrides,
+  }).overview.cost?.adjusted_cost_usd ?? 0;
   assert.ok(afterBoost >= beforeAdj);
 
-  // Move right to input column, set 0, then inline quota "$50\r", inline alias "a"
-  state = pressKeys(model, state, "\x1b[C0");
+  // Expand 5 component columns via x, move right to input column, set 0, then inline quota "$50\r", inline alias "a"
+  state = pressKeys(model, state, "x\x1b[C0");
+  assert.equal(state.stats.multiplierPartsExpanded, true);
   assert.equal(state.stats.multiplierColIndex, 1);
   state = pressKeys(model, state, "$50\r");
   assert.equal(state.stats.quotaUsdOverride, 50);
@@ -178,9 +253,11 @@ test("m calibration view edits multipliers, aliases, and quota USD live in memor
   state = pressKeys(model, state, "agemini-4-carbon\r");
   assert.ok(Object.values(state.stats.customAliases).includes("gemini-4-carbon"));
 
-  // R resets all in-memory overrides
+  // R resets all in-memory overrides including rules and built-in toggle
   state = pressKeys(model, state, "R");
   assert.deepEqual(state.stats.multiplierOverrides, {});
+  assert.deepEqual(state.stats.ruleOverrides, []);
+  assert.equal(state.stats.useBuiltinRulesOverride, undefined);
   assert.deepEqual(state.stats.customAliases, {});
   assert.equal(state.stats.quotaUsdOverride, undefined);
 });
@@ -253,7 +330,7 @@ test("runLiteTui accepts --pricing and --quota options cleanly", async () => {
   }
 });
 
-test("fractional bars separate $200 vs $3 cleanly and quad columns align every row to identical column offsets", async () => {
+test("fractional bars separate $200 vs $3 cleanly, split 1x vs rule-adjusted segments, and quad columns align every row", async () => {
   configureColorPolicy({ color: false });
   const bar200 = renderTuiFractionalBar(1, 10);
   const bar3 = renderTuiFractionalBar(3 / 200, 10);
@@ -265,19 +342,46 @@ test("fractional bars separate $200 vs $3 cleanly and quad columns align every r
   assert.equal(bar3, "▏         ");
   assert.equal(bar0, "          ");
 
+  // Stacked 2-segment bar splits base (1x) vs rule-adjusted portion in both cost ($50 + $400) and tokens (150M + 50M)
+  const costSplit = renderTuiStackedFractionalBar(450, 400, 450, 10);
+  assert.equal(displayWidth(costSplit), 10);
+  assert.equal(costSplit, "█▓▓▓▓▓▓▓▓▓");
+  const tokSplit = renderTuiStackedFractionalBar(200, 50, 200, 12);
+  assert.equal(displayWidth(tokSplit), 12);
+  assert.equal(tokSplit, "█████████▓▓▓");
+  const allAdj = renderTuiStackedFractionalBar(50, 50, 100, 10);
+  assert.equal(displayWidth(allAdj), 10);
+  assert.equal(allAdj, "▓▓▓▓▓     ");
+  const noAdj = renderTuiStackedFractionalBar(50, 0, 100, 10);
+  assert.equal(noAdj, "█████     ");
+  assert.equal(renderTuiStackedFractionalBar(0, 0, 100, 10), "          ");
+
+  const prevForceColor = process.env["FORCE_COLOR"];
+  try {
+    process.env["FORCE_COLOR"] = "1";
+    configureColorPolicy({ color: true });
+    const coloredSplit = renderTuiStackedFractionalBar(450, 400, 450, 10);
+    assert.equal(displayWidth(coloredSplit), 10);
+    assert.match(coloredSplit, /\u001b\[36m█\u001b\[39m\u001b\[33m█████████\u001b\[39m/);
+  } finally {
+    if (prevForceColor === undefined) delete process.env["FORCE_COLOR"];
+    else process.env["FORCE_COLOR"] = prevForceColor;
+    configureColorPolicy({ color: false });
+  }
+
   const model = await getMultiModel();
   const state = applyAll(model, createLiteBrowserState(model), { type: "toggle-stats" });
   const frame = renderLiteFrame(model, state, { width: 130, height: 34 });
   const lines = frame.split("\n");
-  // Every data row in the top-right By model quadrant shares identical column width before │ and aligned Adj$ / Hit columns
-  const modelHeaderLine = lines.find((line) => line.includes("Name") && line.includes("Bar (max)"));
-  assert.ok(modelHeaderLine, "Quad panels should display aligned column headers");
-  const rightDividerIdx = modelHeaderLine.indexOf("│");
+  // Every data row in the top quadrants shares identical column width before │ and aligned Adj$ / Hit columns
+  const topHeaderLine = lines.find((line) => line.includes("Name") && line.includes("Bar(Adj$)"));
+  assert.ok(topHeaderLine, "Quad panels should display aligned Bar(Adj$) column headers");
+  const rightDividerIdx = topHeaderLine.indexOf("│");
   assert.ok(rightDividerIdx > 0);
   const topQuadLines = lines.filter((line) => line.includes("│") && line.includes("$") && !line.includes("Tot "));
   assert.ok(topQuadLines.length >= 2);
   for (const line of topQuadLines) {
-    assert.equal(displayWidth(line.slice(0, line.indexOf("│"))), displayWidth(modelHeaderLine.slice(0, rightDividerIdx)));
+    assert.equal(displayWidth(line.slice(0, line.indexOf("│"))), displayWidth(topHeaderLine.slice(0, rightDividerIdx)));
   }
 });
 
@@ -400,13 +504,13 @@ test("TUI a:Anomalies cycles Anomalies/Families/Tools, drills into interactive T
   const traceSt = press(anomSt, { input: "", name: "return", ctrl: false, shift: false });
 
   const quadBaseFrame = renderLiteFrame(model, quadBase, dims);
-  assert.match(quadBaseFrame, /Time\s+Bar \(max\)\s+Tok\s+Adj\$\s+Hit/, "By day quadrant should include Hit column");
+  assert.match(quadBaseFrame, /Time▼\s+Bar\(Adj\$\)\s+Tok\s+Adj\$\s+Hit/, "By day quadrant should include Hit column");
   assert.match(quadBaseFrame, /\bReas \d/);
   assert.doesNotMatch(quadBaseFrame, /· R \d/);
 
   const legendLineIndex = (st: LiteBrowserState): number => {
     const lines = renderLiteFrame(model, st, dims).split("\n");
-    return lines.findIndex((line) => line.includes("Legend: In=Input") && line.includes("Reas=Reasoning"));
+    return lines.findIndex((line) => line.includes("Bar ") && line.includes("In=Input") && line.includes("Reas=Reasoning"));
   };
   const expectedIdx = legendLineIndex(quadBase);
   assert.ok(expectedIdx > 0, "Expected pinned Legend line in stats dashboard");

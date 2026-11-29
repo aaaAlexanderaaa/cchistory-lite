@@ -1,6 +1,6 @@
 import type {
   AtomEdge, CapturedBlob, ConversationAtom, DerivedCandidate, RawRecord,
-  SessionProjection, SourceFragment, SourcePlatform, TurnContextProjection, UserTurnProjection,
+  SessionExecutionRole, SessionProjection, SourceFragment, SourcePlatform, TurnContextProjection, UserTurnProjection,
 } from "./index.js";
 
 /** Source metadata after native fragments have been reconciled. No snapshot or I/O owner. */
@@ -23,6 +23,8 @@ export interface ParsedSessionMetadata {
   delegated_parent_session_id?: string;
   delegated_history_start_ordinal?: number;
   delegated_agent_key?: string;
+  execution_role?: SessionExecutionRole;
+  agent_name?: string;
 }
 
 export interface GitProjectEvidence {

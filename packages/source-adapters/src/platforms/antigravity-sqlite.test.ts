@@ -127,3 +127,62 @@ test("Antigravity malformed workspace metadata retains the remaining history", a
     assert.ok(payload?.loss_audits.some(audit => audit.diagnostic_code === "antigravity_invalid_summary_workspace"));
   });
 });
+
+test("Antigravity SQLite extracts subagent and top-level custom_agent execution_role and agent_name", async () => {
+  const encodeVarint = (n: number): Buffer => {
+    const out: number[] = [];
+    let v = n;
+    while (v >= 0x80) {
+      out.push((v & 0x7f) | 0x80);
+      v >>>= 7;
+    }
+    out.push(v);
+    return Buffer.from(out);
+  };
+  const lenField = (num: number, payload: Buffer | string): Buffer => {
+    const body = typeof payload === "string" ? Buffer.from(payload, "utf8") : payload;
+    return Buffer.concat([encodeVarint((num << 3) | 2), encodeVarint(body.length), body]);
+  };
+  const varintField = (num: number, val: number): Buffer =>
+    Buffer.concat([encodeVarint((num << 3) | 0), encodeVarint(val)]);
+
+  await scratch(async root => {
+    // 1. Add subagent_spec (field 8.1 = "research") and nesting_depth (field 17 = 1) to child DB
+    const childDbPath = path.join(root, "conversations", `${cases.child_id}.db`);
+    const childDb = new DatabaseSync(childDbPath);
+    try {
+      const subMeta = Buffer.concat([
+        lenField(5, cases.parent_id),
+        lenField(8, lenField(1, "research")),
+        varintField(17, 1),
+      ]);
+      childDb.prepare("UPDATE trajectory_metadata_blob SET data = ? WHERE id = 'main'").run(subMeta);
+    } finally {
+      childDb.close();
+    }
+
+    // 2. Mark assistant_only DB as a top-level custom agent (no parent, static_config.agent_config field 10.18 + agent_script.name field 4.1)
+    const customDbPath = path.join(root, "conversations", `${cases.assistant_only_id}.db`);
+    const customDb = new DatabaseSync(customDbPath);
+    try {
+      const customMeta = Buffer.concat([
+        lenField(4, lenField(1, "custom-reviewer")),
+        lenField(10, lenField(18, Buffer.alloc(0))),
+      ]);
+      customDb.prepare("INSERT OR REPLACE INTO trajectory_metadata_blob (id, data) VALUES ('main', ?)").run(customMeta);
+    } finally {
+      customDb.close();
+    }
+
+    const [payload] = (await runSourceProbe({ safe_mode: true }, [source(root)])).sources;
+    assert.ok(payload);
+    const parentSess = payload.sessions.find(s => s.id.endsWith(cases.parent_id));
+    const childSess = payload.sessions.find(s => s.id.endsWith(cases.child_id));
+    const customSess = payload.sessions.find(s => s.id.endsWith(cases.assistant_only_id));
+    assert.equal(parentSess?.execution_role, undefined);
+    assert.equal(childSess?.execution_role, "subagent");
+    assert.equal(childSess?.agent_name, "research");
+    assert.equal(customSess?.execution_role, "custom_agent");
+    assert.equal(customSess?.agent_name, "custom-reviewer");
+  });
+});

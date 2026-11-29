@@ -24,6 +24,7 @@ import {
   resolveModelPricing,
   type ResolvedModelPricing,
 } from "./usage-pricing.js";
+import { resolveEffectivePricingRules } from "./usage-pricing-rules.js";
 
 /** Per-call warm cache hit ratio buckets. */
 export const CALL_CACHE_HIT_HEALTHY_RATIO = 0.9;
@@ -139,20 +140,33 @@ export function evaluateUsageRowsForDiagnostics(
   filters: UsageFilters,
   delegation: DelegationIndex,
 ): EvaluatedUsageRow[] {
+  const rules = resolveEffectivePricingRules(filters.pricing);
   const pricingCache = new Map<string, ResolvedModelPricing>();
   const evaluated: EvaluatedUsageRow[] = rows.map((row, rowIndex) => {
-    let resolved = pricingCache.get(row.model);
+    const parentSessionId = delegation.parentByChild.get(row.session_id);
+    const isSubagent = row.execution_role === "subagent" || Boolean(row.subagent_key || parentSessionId);
+    const effectiveRole = isSubagent ? "subagent" : row.execution_role;
+    const effectiveAgent = row.agent_name ?? row.subagent_key ?? delegation.agentKeyByChild.get(row.session_id);
+    const cacheKey = `${row.model}\0${row.source_platform}\0${effectiveRole}\0${effectiveAgent ?? ""}`;
+    let resolved = pricingCache.get(cacheKey);
     if (!resolved) {
-      resolved = resolveModelPricing(row.model, filters.pricing);
-      pricingCache.set(row.model, resolved);
+      resolved = resolveModelPricing(
+        row.model,
+        filters.pricing,
+        {
+          source_platform: row.source_platform,
+          execution_role: effectiveRole,
+          agent_name: effectiveAgent,
+        },
+        rules,
+      );
+      pricingCache.set(cacheKey, resolved);
     }
     const cost = createEmptyCostBreakdown();
     addResolvedModelUsageToCostBreakdown(cost, resolved, row);
     const totalInput = row.input_tokens + row.cache_read_input_tokens + row.cache_creation_input_tokens;
     const contextInput = row.context_input_tokens ?? totalInput;
     const cacheHitRatio = totalInput > 0 ? row.cache_read_input_tokens / totalInput : null;
-    const parentSessionId = delegation.parentByChild.get(row.session_id);
-    const isSubagent = Boolean(row.subagent_key || parentSessionId);
     return {
       rowIndex,
       row,
@@ -167,7 +181,7 @@ export function evaluateUsageRowsForDiagnostics(
       threadKey: `${row.session_id}::${row.subagent_key ?? "__main__"}`,
       parentSessionId: row.subagent_key ? row.session_id : parentSessionId,
       isSubagent,
-      agentKey: row.subagent_key ?? delegation.agentKeyByChild.get(row.session_id),
+      agentKey: effectiveAgent,
       gapMs: null,
       contextDeltaTokens: null,
       cacheStatus: totalInput > 0 ? "hit" : "no_input",
@@ -239,7 +253,11 @@ function classifyCacheMissCause(prev: EvaluatedUsageRow, cur: EvaluatedUsageRow)
 }
 
 function estimateMissExtraCostUsd(item: EvaluatedUsageRow, filters: UsageFilters): number {
-  const resolved = resolveModelPricing(item.row.model, filters.pricing);
+  const resolved = resolveModelPricing(item.row.model, filters.pricing, {
+    source_platform: item.row.source_platform,
+    execution_role: item.isSubagent ? "subagent" : item.row.execution_role,
+    agent_name: item.agentKey ?? item.row.agent_name,
+  });
   const prices = resolved.unit_prices;
   if (!prices) return 0;
   const mult = resolved.multipliers;

@@ -228,7 +228,7 @@ test("stats dimension cycles through the four canonical rollups", async () => {
     state = apply(model, state, { type: "cycle-stats-dimension" });
     seen.push(state.statsDimension);
   }
-  assert.deepEqual(seen, ["source", "project", "model", "day", "source"]);
+  assert.deepEqual(seen, ["source", "project", "day", "model", "source"]);
 });
 
 test("the sessions scope reaches sessions that derived no UserTurn", async () => {

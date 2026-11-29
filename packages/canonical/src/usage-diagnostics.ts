@@ -241,8 +241,16 @@ export function enrichSessionRollup(
 
     const stats = contribution?.stats;
     const missCount = missBySession.get(row.key) ?? 0;
+    const sessionRole =
+      parentId || session?.execution_role === "subagent"
+        ? "subagent"
+        : session?.execution_role === "custom_agent"
+          ? "custom_agent"
+          : "main";
+    const effectiveAgentKey = agentKey ?? session?.agent_name;
     const signals: string[] = [];
-    if (parentId) signals.push("subagent");
+    if (sessionRole === "subagent") signals.push("subagent");
+    else if (sessionRole === "custom_agent") signals.push("custom-agent");
     if (missCount > 0) signals.push(`${missCount}miss`);
     const loopSig = loopBySession.get(row.key);
     if (loopSig) signals.push(loopSig);
@@ -258,8 +266,8 @@ export function enrichSessionRollup(
       tool_error_count: stats?.tool_error_count ?? 0,
       last_activity_at: Number.isFinite(latestTs) ? new Date(latestTs).toISOString() : session?.updated_at,
       ...(parentId ? { parent_session_id: parentId } : {}),
-      role: parentId ? "subagent" : "main",
-      ...(agentKey ? { agent_key: agentKey } : {}),
+      role: sessionRole,
+      ...(effectiveAgentKey ? { agent_key: effectiveAgentKey } : {}),
       min_cache_hit_ratio: minHit,
       ...(missCount > 0 ? { miss_call_count: missCount } : {}),
       ...(signals.length > 0 ? { anomaly_signals: signals } : {}),

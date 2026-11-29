@@ -298,6 +298,8 @@ export class LiteBrowserModel {
     timeKeys?: readonly string[];
     matrixDimensions?: readonly UsageStatsDimension[];
     sortBy?: UsageMatrixSort;
+    useBuiltinRulesOverride?: boolean;
+    ruleOverrides?: readonly import("@cchistory/domain").PricingRule[];
     customAliases?: Readonly<Record<string, string>>;
     multiplierOverrides?: Readonly<Record<string, ModelCostMultipliers>>;
     quotaUsdOverride?: number;
@@ -328,6 +330,8 @@ export class LiteBrowserModel {
       options.timeKeys ?? null,
       matrixDimensions,
       sortBy,
+      options.useBuiltinRulesOverride ?? null,
+      options.ruleOverrides ?? null,
       options.customAliases ?? null,
       options.multiplierOverrides ?? null,
       options.quotaUsdOverride ?? null,
@@ -344,8 +348,12 @@ export class LiteBrowserModel {
     });
     const effectiveQuotaUsd = options.quotaUsdOverride ?? this.quotaLimitUsd;
     const effectivePricing = mergeUsagePricingConfigs(this.pricingConfig, {
-      schema: "cchistory-lite-pricing/v1",
+      schema: "cchistory-lite-pricing/v2",
       timezone: timeZone,
+      ...(options.useBuiltinRulesOverride !== undefined
+        ? { use_builtin_rules: options.useBuiltinRulesOverride }
+        : {}),
+      ...(options.ruleOverrides?.length ? { rules: [...options.ruleOverrides] } : {}),
       aliases: options.customAliases ? { ...options.customAliases } : undefined,
       multipliers: options.multiplierOverrides ? { ...options.multiplierOverrides } : undefined,
       quota: {
@@ -387,6 +395,8 @@ export class LiteBrowserModel {
     onlyAnomalies?: boolean;
     timezone?: string;
     weekMode?: UsageWeekMode;
+    useBuiltinRulesOverride?: boolean;
+    ruleOverrides?: readonly import("@cchistory/domain").PricingRule[];
     customAliases?: Readonly<Record<string, string>>;
     multiplierOverrides?: Readonly<Record<string, ModelCostMultipliers>>;
     quotaUsdOverride?: number;
@@ -402,6 +412,8 @@ export class LiteBrowserModel {
       onlyAnomalies,
       timeZone,
       weekMode,
+      options.useBuiltinRulesOverride ?? null,
+      options.ruleOverrides ?? null,
       options.customAliases ?? null,
       options.multiplierOverrides ?? null,
       effectiveQuotaUsd ?? null,
@@ -411,8 +423,12 @@ export class LiteBrowserModel {
       return cached.report;
     }
     const effectivePricing = mergeUsagePricingConfigs(this.pricingConfig, {
-      schema: "cchistory-lite-pricing/v1",
+      schema: "cchistory-lite-pricing/v2",
       timezone: timeZone,
+      ...(options.useBuiltinRulesOverride !== undefined
+        ? { use_builtin_rules: options.useBuiltinRulesOverride }
+        : {}),
+      ...(options.ruleOverrides?.length ? { rules: [...options.ruleOverrides] } : {}),
       aliases: options.customAliases ? { ...options.customAliases } : undefined,
       multipliers: options.multiplierOverrides ? { ...options.multiplierOverrides } : undefined,
       quota: {
