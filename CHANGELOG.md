@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-11-30
+
 ### Added
 
 - Rule-based usage pricing multipliers (`cchistory-lite-pricing/v2`) and built-in
