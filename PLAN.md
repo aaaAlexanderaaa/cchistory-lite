@@ -2,7 +2,7 @@
 
 ## Current work — 2026-11-29 Rule-based usage multipliers and built-in platform/model quota rules
 
-Status: **implemented and verified in working tree**.
+Status: **implemented and verified on `main`** (ready for `0.9.3` release).
 
 Owner decisions (verbatim, 2026-11-29):
 > 我刚刚得知一个特别的差异：有些agent工具在subagent下的开销有独特倍率，比如antigravity的所有subagent和自定义agent 都是4倍额度开销，现在的统计支持这种差异处理吗？我看现在支持模型倍率计算

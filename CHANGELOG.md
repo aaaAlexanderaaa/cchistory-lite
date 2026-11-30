@@ -7,6 +7,62 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Rule-based usage pricing multipliers (`cchistory-lite-pricing/v2`) and built-in
+  platform/model quota rules: unified ordered `rules` matching `source`, `role`
+  (`main` / `subagent` / `custom_agent`), `model` (with wildcard patterns), and
+  `agent`, supporting overall `multiply`, optional per-component `parts`, and
+  `mode: "multiply" | "override"` while remaining backward-compatible with
+  `cchistory-lite-pricing/v1`. Ships with three built-in rules enabled by
+  default — Antigravity `subagent` and `custom_agent` `4×` quota multiplier
+  (`builtin:antigravity-agent-4x`), Codex `gpt-6.1-sol` `cache_read` `1.5×`
+  (`builtin:codex-gpt-6.1-sol-cache-read`), and Codex `gpt-6-astra` /
+  `gpt-6.2-*` `cache_read` `2×` (`builtin:codex-gpt-6-cache-read`) — visible in
+  stats, individually overridable or disableable by rule ID, and globally
+  toggleable via `--no-builtin-rules`, `"use_builtin_rules": false`, or TUI `B`.
+  CLI `--multiplier` accepts scoped expressions (`antigravity:subagent=4`,
+  `codex:gpt-6.2-*=2`, `builtin:antigravity-agent-4x=2`), and `--export-pricing`
+  / TUI `E` exports compact `v2` JSON with only modified and custom rules.
+- Antigravity execution-role attribution: extracts `execution_role`
+  (`subagent` / `custom_agent`) and `agent_name` from native SQLite
+  `trajectory_metadata_blob` (`parent_conversation_id`, `nesting_depth`,
+  `subagent_spec`, `agent_script`, `static_config`) and `conversation_summaries`,
+  preserving role classification even when a parent session is out of scope.
+- Canonical per-component adjusted-usage totals (`rule_adjusted_cost_usd` and
+  `rule_adjusted_tokens` on `UsageCostBreakdown`) and per-model rule match
+  details (`matched_rule_details` with call counts and list-cost shares),
+  unified across `stats`, rollups, matrix, diagnostics, `trace`, and SQL `calls`.
+- Centralized empirical constants catalog (`docs/contracts/empirical-constants.md`)
+  and script/tokenizer-aware startup token estimation for ASCII and CJK files.
+
+### Changed
+
+- CLI `stats --explain-pricing` and TUI `m:Calibrate` redesigned into a two-pane
+  `Rules` + `Models` view: `Tab` switches panes, `Rules` supports live
+  toggling/stepping/adding/disabling (`Space`, `+/-`, `e`, `a`/`n`, `d`, `B`),
+  and `Models` displays editable `Base×`, blended `Avg×`, and matched-rule
+  list-cost share percentages by default while collapsing the five token-part
+  columns (`In×`/`CR×`/`CW×`/`Out×`/`R×`) behind `x`.
+- TUI stats 2×2 dashboard quadrants rearranged into reading order (`1: By source`
+  | `2: By project` over `3: By day` | `4: By model`) with aligned
+  `←`/`→`/`Tab`/`1–4` navigation (`source → project → day → model → source`),
+  toggleable two-color stacked `Bar(Adj$)` / `Bar(Tok)` bars (`M` manual toggle
+  plus automatic sync when cycling `o` sort through `tokens` / `adjusted_cost` /
+  `list_cost`, separating `1×` base and rule-adjusted segments), and persistent
+  `o` sort visibility in the header, column `▼` arrows, status bar, and `?`
+  help overlay.
+
+### Fixed
+
+- Light-scan memory preflight estimation split into largest sequential unit
+  (`×4`) plus compacted retained bytes (`×0.5`) (exposing
+  `light_scan_retained_memory_multiplier` in the agent contract and schema),
+  duplicated CLI/TUI diagnostic and cache-hit thresholds consolidated into
+  canonical exports, Pi fork parent budget aligned with live headroom, and
+  provider prompt-cache idle TTL calibrated (60m for DeepSeek disk-backed cache
+  vs 5m default).
+
 ## [0.9.2] - 2026-11-26
 
 ### Fixed
