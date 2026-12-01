@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-01
+
 ### Added
 
 - Antigravity `agy` CLI (`~/.gemini/antigravity-cli`) and Antigravity IDE
