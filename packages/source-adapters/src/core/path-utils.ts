@@ -43,12 +43,17 @@ export async function walkFiles(rootDir: string, limit?: number): Promise<string
   return results.sort();
 }
 
+export interface ListSourceFilesOptions {
+  explicitBaseDir?: boolean;
+}
+
 export async function listSourceFiles(
   platform: SourcePlatform,
   baseDir: string,
   limit?: number,
+  options?: ListSourceFilesOptions,
 ): Promise<string[]> {
-  return (await inspectSourceFileInventory(platform, baseDir, limit)).files;
+  return (await inspectSourceFileInventory(platform, baseDir, limit, options)).files;
 }
 
 export interface SourceFileInventory {
@@ -62,13 +67,14 @@ export async function inspectSourceFileInventory(
   platform: SourcePlatform,
   baseDir: string,
   limit?: number,
+  options?: ListSourceFilesOptions,
 ): Promise<SourceFileInventory> {
   const adapter = getPlatformAdapter(platform);
   const roots = [
     ...new Set(
       [
         ...(adapter?.getSourceRoots?.(baseDir) ?? [baseDir]),
-        ...(adapter?.getSupplementalSourceRoots?.(baseDir) ?? []),
+        ...(adapter?.getSupplementalSourceRoots?.(baseDir, { explicitBaseDir: options?.explicitBaseDir }) ?? []),
       ].map((rootDir) => path.normalize(rootDir)),
     ),
   ];

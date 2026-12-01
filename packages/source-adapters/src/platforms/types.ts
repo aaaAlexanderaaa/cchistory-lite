@@ -43,6 +43,11 @@ export interface DefaultSourceResolutionOptions {
   includeMissing?: boolean;
 }
 
+export interface SupplementalSourceRootsOptions {
+  pathExists?: (targetPath: string) => boolean;
+  explicitBaseDir?: boolean;
+}
+
 export interface PlatformAdapter {
   platform: SupportedSourcePlatform;
   supportTier: AdapterSupportTier;
@@ -61,7 +66,7 @@ export interface PlatformAdapter {
    */
   projectionBoundary: AdapterProjectionBoundary;
   getSourceFilePriority?(filePath: string): number;
-  getSupplementalSourceRoots?(baseDir: string): string[];
+  getSupplementalSourceRoots?(baseDir: string, options?: SupplementalSourceRootsOptions): string[];
   getCompanionEvidencePaths?(baseDir: string, filePath: string): string[] | Promise<string[]>;
 }
 

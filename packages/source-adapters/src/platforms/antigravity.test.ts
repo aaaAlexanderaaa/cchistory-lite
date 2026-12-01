@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { streamSourceProbe, getDefaultSourcesForHost } from "../index.js";
+import { streamSourceProbe, getDefaultSourcesForHost, discoverDefaultSourcesForHost } from "../index.js";
 import { resolveAntigravityRoots } from "./antigravity.js";
 import { 
   buildAntigravityLiveSessionSeed, 
@@ -33,8 +33,41 @@ test("Antigravity discovers agy and renamed IDE stores on every supported host",
       assert.equal(sources.find(source => source.platform === "antigravity")?.base_dir, root);
       assert.deepEqual(resolveAntigravityRoots(root), { homeDir: home, brainDir: path.join(root, "brain"),
         conversationDir: path.join(root, "conversations") });
+      assert.deepEqual(resolveAntigravityRoots(`${root}${path.sep}`), { homeDir: home, brainDir: path.join(root, "brain"),
+        conversationDir: path.join(root, "conversations") });
     }
   }
+});
+
+test("Antigravity supplemental discovery respects injected pathExists and avoids duplicating selected_path", () => {
+  const home = path.join(os.tmpdir(), "antigravity-virtual-nonexistent-home");
+  const appUser = path.join(home, "Library", "Application Support", "Antigravity", "User");
+  const cliRoot = path.join(home, ".gemini", "antigravity-cli");
+  const ideRoot = path.join(home, ".gemini", "antigravity-ide");
+
+  const withApp = discoverDefaultSourcesForHost({
+    homeDir: home,
+    platform: "darwin",
+    env: {},
+    pathExists: (target) => target === appUser || target === cliRoot,
+  }).find((entry) => entry.platform === "antigravity");
+  assert.equal(withApp?.selected_path, appUser);
+  assert.deepEqual(
+    withApp?.candidates.filter((c) => c.kind === "supplemental").map((c) => c.path),
+    [cliRoot],
+  );
+
+  const cliAndIde = discoverDefaultSourcesForHost({
+    homeDir: home,
+    platform: "linux",
+    env: {},
+    pathExists: (target) => target === cliRoot || target === ideRoot,
+  }).find((entry) => entry.platform === "antigravity");
+  assert.equal(cliAndIde?.selected_path, cliRoot);
+  assert.deepEqual(
+    cliAndIde?.candidates.filter((c) => c.kind === "supplemental").map((c) => c.path),
+    [ideRoot],
+  );
 });
 
 test("runSourceProbe captures Antigravity brain task artifacts without misclassifying them as user turns", async () => {

@@ -40,7 +40,10 @@ export function readGeminiConversation(filePath: string, buffer: Buffer): {
       for (const patch of value.toolCalls) {
         if (!isObject(patch)) continue;
         const tool = target.toolCalls.find(item => isObject(item) && item.id === patch.id);
-        if (isObject(tool) && "result" in patch) tool.result = patch.result;
+        if (isObject(tool)) {
+          if ("result" in patch) tool.result = patch.result;
+          if ("status" in patch) tool.status = patch.status;
+        }
       }
     }
   };
@@ -96,6 +99,9 @@ export function readGeminiConversation(filePath: string, buffer: Buffer): {
         if (!Object.keys(patch).some(key => ["id", "updates", "removeIds", "orderIds"].includes(key))) {
           loss("unknown_patch", `${location}: unsupported message patch`);
         }
+      } else if (asString(row.sessionId) && !asString(row.type)) {
+        metadata = { ...metadata, ...row };
+        if (Array.isArray(row.messages)) row.messages.forEach(value => upsert(value, location));
       } else if (asString(row.id)) {
         upsert(row, location);
       } else if (isObject(row.$set)) {
@@ -106,9 +112,6 @@ export function readGeminiConversation(filePath: string, buffer: Buffer): {
           } else loss("invalid_checkpoint", `${location}: checkpoint messages is not an array`);
         }
         metadata = { ...metadata, ...row.$set };
-      } else if (asString(row.sessionId)) {
-        metadata = { ...metadata, ...row };
-        if (Array.isArray(row.messages)) row.messages.forEach(value => upsert(value, location));
       } else {
         loss("unknown_record", `${location}: unsupported session log record`);
       }
@@ -118,17 +121,34 @@ export function readGeminiConversation(filePath: string, buffer: Buffer): {
   if (!asString(metadata.sessionId) && !asString(metadata.id)) {
     loss("missing_session_id", "Session metadata has no native session identity");
   }
-  return { conversation: { ...metadata, messages: [...messages.values()].map(normalizeMessage) },
-    diagnostics, opaqueRecords: [...opaqueRecords.values()] };
+  const onInvalidTokens = (detail: string) => {
+    diagnostics.push({ code: "gemini_invalid_token_usage", detail });
+  };
+  return {
+    conversation: {
+      ...metadata,
+      messages: [...messages.values()].map(message => normalizeMessage(message, onInvalidTokens)),
+    },
+    diagnostics,
+    opaqueRecords: [...opaqueRecords.values()],
+  };
 }
 
-function normalizeMessage(message: Row): Row {
+function isEmptyTextPart(entry: unknown): boolean {
+  if (!isObject(entry) || typeof entry.text !== "string" || entry.text.trim().length > 0) {
+    return false;
+  }
+  return Object.keys(entry).every((key) => key === "text" || key === "type");
+}
+
+function normalizeMessage(message: Row, onInvalidTokens: (detail: string) => void): Row {
   const type = asString(message.type);
   const role = type === "gemini" ? "assistant"
     : type === "user" ? "user"
     : ["info", "error", "warning"].includes(type ?? "") ? "system" : message.role;
-  const content: unknown[] = Array.isArray(message.content) ? [...message.content]
+  const rawContent: unknown[] = Array.isArray(message.content) ? [...message.content]
     : message.content === undefined ? [] : [message.content];
+  const content: unknown[] = rawContent.filter((entry) => !isEmptyTextPart(entry));
   if (Array.isArray(message.toolCalls)) {
     for (const call of message.toolCalls) {
       if (!isObject(call)) continue;
@@ -142,14 +162,39 @@ function normalizeMessage(message: Row): Row {
   const tokens = isObject(message.tokens) ? message.tokens : undefined;
   const input = asNumber(tokens?.input);
   const cached = asNumber(tokens?.cached);
+  const tool = asNumber(tokens?.tool);
   const output = asNumber(tokens?.output);
   const thoughts = asNumber(tokens?.thoughts);
+  let nonCachedInput: number | undefined;
+  if (input !== undefined) {
+    const rawNonCached = input - (cached ?? 0);
+    if (rawNonCached < 0) {
+      onInvalidTokens(
+        `Message ${asString(message.id) ?? "<unknown>"}: cached tokens (${cached}) exceed input tokens (${input})`,
+      );
+      nonCachedInput = 0;
+    } else {
+      nonCachedInput = rawNonCached;
+    }
+  }
+  let toolTokens = tool;
+  if (toolTokens !== undefined && toolTokens < 0) {
+    onInvalidTokens(
+      `Message ${asString(message.id) ?? "<unknown>"}: negative tool token count (${toolTokens}) clamped to 0`,
+    );
+    toolTokens = 0;
+  }
+  const inputTokens =
+    nonCachedInput === undefined && toolTokens === undefined
+      ? undefined
+      : (nonCachedInput ?? 0) + (toolTokens ?? 0);
   return {
     ...message, role, content,
-    // Gemini input includes cached tokens; its output excludes thoughts.
+    // Gemini input includes cached tokens; tool prompt tokens (toolUsePromptTokenCount)
+    // are billed as prompt input and included in tokens.total; output excludes thoughts.
     // Translate once to option B's noncached input and inclusive output.
     ...(tokens ? { tokens: undefined, usage: {
-      input_tokens: input === undefined ? undefined : input - (cached ?? 0),
+      input_tokens: inputTokens,
       cache_read_input_tokens: cached,
       output_tokens: output === undefined && thoughts === undefined ? undefined : (output ?? 0) + (thoughts ?? 0),
       reasoning_output_tokens: thoughts,

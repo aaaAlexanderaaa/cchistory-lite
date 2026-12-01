@@ -1252,6 +1252,19 @@ function mergeSessionBuildInput(
 ): void {
   const current = sessionsById.get(sessionInput.draft.id);
   if (current) {
+    let replacedAntigravityDb = false;
+    if (
+      current.draft.source_platform === "antigravity" &&
+      hasAntigravitySqliteEvidence(current) &&
+      hasAntigravitySqliteEvidence(sessionInput)
+    ) {
+      if (!preferIncomingAntigravitySqliteConversation(sessionInput, current)) {
+        appendDuplicateAntigravityDbAudit(current, sessionInput);
+        return;
+      }
+      stripAntigravitySqliteConversation(current, sessionInput);
+      replacedAntigravityDb = true;
+    }
     const currentHasTranscript = sessionInputHasCursorTranscript(current);
     const currentHasComposer = sessionInputHasCursorComposer(current);
     const incomingHasComposer = sessionInputHasCursorComposer(sessionInput);
@@ -1282,8 +1295,12 @@ function mergeSessionBuildInput(
       current.draft.canonical_title = current.draft.canonical_title ?? sessionInput.draft.canonical_title;
     }
     if (!preferIncomingMeta) {
-      current.draft.working_directory = current.draft.working_directory ?? sessionInput.draft.working_directory;
-      current.draft.model = current.draft.model ?? sessionInput.draft.model;
+      current.draft.working_directory = replacedAntigravityDb
+        ? (sessionInput.draft.working_directory ?? current.draft.working_directory)
+        : (current.draft.working_directory ?? sessionInput.draft.working_directory);
+      current.draft.model = replacedAntigravityDb
+        ? (sessionInput.draft.model ?? current.draft.model)
+        : (current.draft.model ?? sessionInput.draft.model);
     }
     current.draft.source_session_id = current.draft.source_session_id ?? sessionInput.draft.source_session_id;
     current.draft.resume_command = current.draft.resume_command ?? sessionInput.draft.resume_command;
@@ -1320,6 +1337,126 @@ function hasAntigravitySqliteConversation(session: SessionBuildInput): boolean {
   const databaseRecords = new Set(session.records.filter(record => databaseBlobs.has(record.blob_id)).map(record => record.id));
   return session.fragments.some(fragment => databaseRecords.has(fragment.record_id) && fragment.fragment_kind === "text" &&
     (fragment.payload.actor_kind === "user" || fragment.payload.actor_kind === "assistant"));
+}
+
+function hasAntigravitySqliteEvidence(session: SessionBuildInput): boolean {
+  const databaseBlobs = new Set(session.blobs.filter(blob => isAntigravityConversationDatabase(blob.origin_path)).map(blob => blob.id));
+  if (databaseBlobs.size === 0) return false;
+  const databaseRecords = new Set(session.records.filter(record => databaseBlobs.has(record.blob_id)).map(record => record.id));
+  return session.fragments.some(fragment =>
+    databaseRecords.has(fragment.record_id) &&
+    (fragment.fragment_kind === "tool_call" ||
+      fragment.fragment_kind === "tool_result" ||
+      fragment.fragment_kind === "token_usage_signal" ||
+      (fragment.fragment_kind === "text" &&
+        (fragment.payload.actor_kind === "user" || fragment.payload.actor_kind === "assistant"))),
+  );
+}
+
+function summarizeAntigravitySqliteCandidate(session: SessionBuildInput): {
+  latestTimeKey: string;
+  evidenceCount: number;
+  originPath: string;
+} {
+  const dbBlobs = session.blobs.filter(blob => isAntigravityConversationDatabase(blob.origin_path));
+  const dbBlobIds = new Set(dbBlobs.map(blob => blob.id));
+  const dbRecordIds = new Set(session.records.filter(record => dbBlobIds.has(record.blob_id)).map(record => record.id));
+  const dbFragmentIds = new Set(session.fragments.filter(fragment => dbRecordIds.has(fragment.record_id)).map(fragment => fragment.id));
+  let latestTimeKey = "";
+  let evidenceCount = 0;
+  for (const atom of session.atoms) {
+    if (!atom.fragment_refs.some(ref => dbFragmentIds.has(ref))) continue;
+    const isEvidence =
+      atom.content_kind === "text" ||
+      atom.content_kind === "tool_call" ||
+      atom.content_kind === "tool_result" ||
+      (atom.content_kind === "meta_signal" && atom.payload.signal_kind === "token_usage_signal");
+    if (!isEvidence) continue;
+    evidenceCount += 1;
+    if (atom.time_key > latestTimeKey) latestTimeKey = atom.time_key;
+  }
+  return {
+    latestTimeKey,
+    evidenceCount,
+    originPath: dbBlobs[0]?.origin_path ?? "",
+  };
+}
+
+function preferIncomingAntigravitySqliteConversation(
+  incoming: SessionBuildInput,
+  current: SessionBuildInput,
+): boolean {
+  const next = summarizeAntigravitySqliteCandidate(incoming);
+  const existing = summarizeAntigravitySqliteCandidate(current);
+  if (next.latestTimeKey !== existing.latestTimeKey) {
+    return next.latestTimeKey > existing.latestTimeKey;
+  }
+  if (next.evidenceCount !== existing.evidenceCount) {
+    return next.evidenceCount > existing.evidenceCount;
+  }
+  return next.originPath.localeCompare(existing.originPath) < 0;
+}
+
+function appendDuplicateAntigravityDbAudit(
+  kept: SessionBuildInput,
+  superseded: SessionBuildInput,
+): void {
+  const keptPath = kept.blobs.find(blob => isAntigravityConversationDatabase(blob.origin_path))?.origin_path;
+  for (const droppedBlob of superseded.blobs.filter(blob => isAntigravityConversationDatabase(blob.origin_path))) {
+    kept.loss_audits.push(
+      createLossAudit(
+        kept.draft.source_id,
+        droppedBlob.id,
+        "dropped_for_projection",
+        `Duplicate Antigravity conversation database ${droppedBlob.origin_path} was superseded by ${keptPath ?? "another SQLite copy"}; the native session is projected once.`,
+        {
+          stageKind: "extract_records",
+          diagnosticCode: "antigravity_duplicate_conversation_db",
+          severity: "info",
+          sessionRef: kept.draft.id,
+        },
+      ),
+    );
+  }
+}
+
+function stripAntigravitySqliteConversation(
+  current: SessionBuildInput,
+  incoming: SessionBuildInput,
+): void {
+  const keptPath = incoming.blobs.find(blob => isAntigravityConversationDatabase(blob.origin_path))?.origin_path;
+  const oldDbBlobs = current.blobs.filter(blob => isAntigravityConversationDatabase(blob.origin_path));
+  const oldDbBlobIds = new Set(oldDbBlobs.map(blob => blob.id));
+  const oldDbRecordIds = new Set(current.records.filter(record => oldDbBlobIds.has(record.blob_id)).map(record => record.id));
+  const oldDbFragmentIds = new Set(current.fragments.filter(fragment => oldDbRecordIds.has(fragment.record_id)).map(fragment => fragment.id));
+  const oldDbAtomIds = new Set(current.atoms.filter(atom => atom.fragment_refs.some(ref => oldDbFragmentIds.has(ref))).map(atom => atom.id));
+
+  current.blobs = current.blobs.filter(blob => !oldDbBlobIds.has(blob.id));
+  current.records = current.records.filter(record => !oldDbRecordIds.has(record.id));
+  current.fragments = current.fragments.filter(fragment => !oldDbFragmentIds.has(fragment.id));
+  current.atoms = current.atoms.filter(atom => !oldDbAtomIds.has(atom.id));
+  current.edges = current.edges.filter(edge => !oldDbAtomIds.has(edge.from_atom_id) && !oldDbAtomIds.has(edge.to_atom_id));
+  current.loss_audits = current.loss_audits.filter(
+    audit =>
+      audit.diagnostic_code === "antigravity_duplicate_conversation_db" ||
+      (!audit.blob_ref || !oldDbBlobIds.has(audit.blob_ref)),
+  );
+  for (const droppedBlob of oldDbBlobs) {
+    current.loss_audits.push(
+      createLossAudit(
+        current.draft.source_id,
+        droppedBlob.id,
+        "dropped_for_projection",
+        `Duplicate Antigravity conversation database ${droppedBlob.origin_path} was superseded by ${keptPath ?? "another SQLite copy"}; the native session is projected once.`,
+        {
+          stageKind: "extract_records",
+          diagnosticCode: "antigravity_duplicate_conversation_db",
+          severity: "info",
+          sessionRef: current.draft.id,
+        },
+      ),
+    );
+  }
 }
 
 function selectAntigravityTargetInputs(inputs: Map<string, SessionBuildInput>, refs: readonly string[]): Map<string, SessionBuildInput> {

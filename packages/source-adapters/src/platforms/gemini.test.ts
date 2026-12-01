@@ -65,6 +65,89 @@ test("[gemini] home override points at the parent of .gemini", () => {
     pathExists: file => file === "/relocated/.gemini" });
   assert.equal(source?.base_dir, "/relocated/.gemini");
   assert.equal(source?.platform, "gemini");
+
+  const [fallback] = getDefaultSourcesForHost({ homeDir: "/fallback", env: { GEMINI_CLI_HOME: "   " },
+    pathExists: file => file === "/fallback/.gemini" });
+  assert.equal(fallback?.base_dir, "/fallback/.gemini");
+});
+
+test("[gemini] preserves system-only sessions, orderIds record order, tool tokens, clamped input and patched tool errors", async () => {
+  const scratch = await mkdtemp(path.join(os.tmpdir(), "gemini-jsonl-edges-"));
+  try {
+    const root = path.join(scratch, ".gemini");
+    const chats = path.join(root, "tmp/edges/chats");
+    await mkdir(chats, { recursive: true });
+    await writeFile(path.join(root, "tmp/edges/.project_root"), "/workspace/gemini-edges");
+
+    // 1. System-only session (error + warning) plus header carrying both id and sessionId
+    await writeFile(path.join(chats, "session-2026-11-30T10-00-sysonly1.jsonl"), [
+      JSON.stringify({ id: "header-row", sessionId: "sysonly1-1111-4111-8111-111111111111", startTime: "2026-11-30T10:00:00.000Z" }),
+      JSON.stringify({ id: "e1", type: "error", content: "Rate limit exceeded", timestamp: "2026-11-30T10:00:01.000Z" }),
+      JSON.stringify({ id: "w1", type: "warning", content: "Retrying request", timestamp: "2026-11-30T10:00:02.000Z" }),
+    ].join("\n") + "\n");
+
+    // 2. Non-chronological $patch.orderIds
+    await writeFile(path.join(chats, "session-2026-11-30T10-00-ordtest1.jsonl"), [
+      JSON.stringify({ sessionId: "ordtest1-1111-4111-8111-111111111111", startTime: "2026-11-30T10:00:00.000Z" }),
+      JSON.stringify({ id: "u1", type: "user", content: "First prompt", timestamp: "2026-11-30T10:00:01.000Z" }),
+      JSON.stringify({ id: "a1", type: "gemini", content: "First reply", timestamp: "2026-11-30T10:00:02.000Z" }),
+      JSON.stringify({ id: "u2", type: "user", content: "Second prompt", timestamp: "2026-11-30T10:00:03.000Z" }),
+      JSON.stringify({ id: "a2", type: "gemini", content: "Second reply", timestamp: "2026-11-30T10:00:04.000Z" }),
+      JSON.stringify({ $patch: { orderIds: ["u2", "a2", "u1", "a1"] } }),
+    ].join("\n") + "\n");
+
+    // 3. tokens.tool included in input_tokens, empty text Part ignored, patched toolCall error status, cached > input clamped
+    await writeFile(path.join(chats, "session-2026-11-30T10-00-toktest1.jsonl"), [
+      JSON.stringify({ sessionId: "toktest1-1111-4111-8111-111111111111", startTime: "2026-11-30T10:00:00.000Z" }),
+      JSON.stringify({ id: "u1", type: "user", content: "Run check", timestamp: "2026-11-30T10:00:01.000Z" }),
+      JSON.stringify({
+        id: "a1", type: "gemini", content: [{ text: "" }, { text: "Check done" }], timestamp: "2026-11-30T10:00:02.000Z",
+        model: "gemini-2.5-pro",
+        tokens: { input: 100, cached: 40, output: 10, thoughts: 5, tool: 5, total: 120 },
+        toolCalls: [{ id: "tc1", name: "shell", args: { cmd: "ls" }, status: "executing" }],
+      }),
+      JSON.stringify({ $patch: { id: "a1", toolCalls: [{ id: "tc1", status: "error", result: "failed" }] } }),
+      JSON.stringify({ id: "u2", type: "user", content: "Overflow cache", timestamp: "2026-11-30T10:00:03.000Z" }),
+      JSON.stringify({
+        id: "a2", type: "gemini", content: "Clamped", timestamp: "2026-11-30T10:00:04.000Z",
+        model: "gemini-2.5-pro",
+        tokens: { input: 10, cached: 40, output: 5, total: 15 },
+      }),
+    ].join("\n") + "\n");
+
+    const [payload] = (await runSourceProbe({}, [createSourceDefinition("src-gemini-edges", "gemini", root)])).sources;
+    assert.ok(payload);
+
+    // System-only session retains both system messages as atoms and does not report missing_session_id
+    const sysAtoms = payload.atoms.filter(atom => atom.session_ref.includes("sysonly1") && atom.content_kind === "text");
+    assert.deepEqual(sysAtoms.map(atom => atom.payload.text), ["Rate limit exceeded", "Retrying request"]);
+    assert.ok(sysAtoms.every(atom => atom.actor_kind === "system"));
+
+    // orderIds record order is preserved rather than overwritten by timestamp sorting
+    const ordRecordIds = payload.records
+      .filter(record => record.session_ref.includes("ordtest1") && record.record_path_or_offset.startsWith("messages["))
+      .map(record => (JSON.parse(record.raw_json) as { id?: string }).id);
+    assert.deepEqual(ordRecordIds, ["u2", "a2", "u1", "a1"]);
+
+    // tokens.tool merged into input_tokens; patched toolCall error propagates; empty text Part produces no loss audit
+    const tokTurns = payload.turns.filter(turn => turn.session_id.includes("toktest1"));
+    const firstTurn = tokTurns.find(turn => turn.canonical_text === "Run check")!;
+    assert.equal(firstTurn.context_summary.token_usage?.input_tokens, 65);
+    assert.equal(firstTurn.context_summary.token_usage?.cache_read_input_tokens, 40);
+    assert.equal(firstTurn.context_summary.token_usage?.output_tokens, 15);
+    assert.equal(firstTurn.context_summary.token_usage?.reasoning_output_tokens, 5);
+    assert.equal(firstTurn.context_summary.total_tokens, 120);
+    const firstCtx = payload.contexts.find(context => context.turn_id === firstTurn.id);
+    assert.equal(firstCtx?.tool_calls[0]?.status, "error");
+
+    // cached > input clamped to 0 with explicit warning diagnostic and no unsupported content audit
+    const secondTurn = tokTurns.find(turn => turn.canonical_text === "Overflow cache")!;
+    assert.equal(secondTurn.context_summary.token_usage?.input_tokens, 0);
+    assert.ok(payload.loss_audits.some(audit => audit.diagnostic_code === "gemini_invalid_token_usage"));
+    assert.ok(!payload.loss_audits.some(audit => audit.diagnostic_code === "gemini_unsupported_content_item"));
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 });
 
 test("[gemini] unknown rewind targets clear the producer view", async () => {

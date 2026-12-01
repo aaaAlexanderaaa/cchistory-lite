@@ -47,6 +47,28 @@ Verification (2026-12-01, runtime 0.9.3): `pnpm run build:lite`, `pnpm test`
 `pnpm run mock-data:validate` (234 files), and `git diff --check` passed. The registered-source
 fixture matrix and focused Google CLI runtime checks report zero projection issues.
 
+Owner follow-up authorization (verbatim, 2026-12-01):
+> OK，那你把相关问题修一下然后 commit and push吧，我打算发一个新的小版本
+
+Post-review fixes (2026-12-01):
+- Antigravity: deduplicate overlapping conversation SQLite DBs sharing a `cascade_id` across
+  sibling stores (preferring newer conversation activity and emitting an `info`
+  `antigravity_duplicate_conversation_db` diagnostic); pass `pathExists` through
+  `getSupplementalSourceRoots`; keep explicit `--source-root` overrides on a specific native
+  `~/.gemini/antigravity*` store isolated from sibling stores; strip trailing slashes in
+  `deriveOfficialAntigravityHome`.
+- Gemini: fold `tokens.tool` into non-cached input tokens (avoiding `thoughts` double-billing),
+  clamp `cached > input` and negative `tool` counts to `0` with `gemini_invalid_token_usage`,
+  skip empty `{ text: "" }` parts, propagate patched `toolCalls[].status`, trim `GEMINI_CLI_HOME`,
+  prioritize metadata headers over `id` upserts, and build Gemini session seeds directly so
+  system-only sessions and `$patch.orderIds` record ordering are retained.
+- Populated `CHANGELOG.md` `## [Unreleased]` for the upcoming patch/minor release.
+- Re-verified (2026-12-01, runtime 0.9.3): `pnpm run build:lite`, `pnpm test` (986 package tests
+  plus 4 catalog tests and dependency boundaries), `pnpm run verify:governance`,
+  `pnpm run verify:lite-artifact -- --skip-build` (standalone and local npm install),
+  `pnpm run mock-data:validate` (234 files), `pnpm run release:prepare -- 0.9.4 --check-only`,
+  and `git diff --check` passed.
+
 ## Current work — 2026-11-29 Rule-based usage multipliers and built-in platform/model quota rules
 
 Status: **implemented and verified on `main`** (ready for `0.9.3` release).

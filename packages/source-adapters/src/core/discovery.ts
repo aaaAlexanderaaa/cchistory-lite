@@ -396,7 +396,9 @@ export function discoverDefaultSourcesForHost(
       selected: candidate.path === selectedPath,
     }));
 
-    for (const [index, supplementalPath] of (adapter?.getSupplementalSourceRoots?.(selectedPath) ?? []).entries()) {
+    for (const [index, supplementalPath] of (
+      adapter?.getSupplementalSourceRoots?.(selectedPath, { pathExists: pathExistsFn }) ?? []
+    ).entries()) {
       candidates.push({
         kind: "supplemental",
         label: `supplemental ${index + 1}`,

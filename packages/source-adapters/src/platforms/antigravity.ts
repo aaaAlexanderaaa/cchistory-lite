@@ -107,13 +107,24 @@ export const antigravityAdapter: PlatformAdapter = {
     }
     return 4;
   },
-  getSupplementalSourceRoots: (baseDir) => {
+  getSupplementalSourceRoots: (baseDir, options) => {
     const roots = resolveAntigravityRoots(baseDir);
+    if (!roots.homeDir) {
+      return [];
+    }
+    // When the caller explicitly pins one native store root (for example
+    // --source-root antigravity=~/.gemini/antigravity-cli), keep scanning
+    // scoped to that store instead of pulling in sibling stores.
+    if (options?.explicitBaseDir && isNativeAntigravityStorePath(baseDir)) {
+      return [];
+    }
     // A machine may use any subset of the app and CLI stores. Absent sibling
     // products are not missing history roots; an explicit root still gets checked.
-    return roots.homeDir
-      ? ANTIGRAVITY_STORES.map(name => path.join(roots.homeDir!, ".gemini", name)).filter(existsSync)
-      : [];
+    const pathExistsFn = options?.pathExists ?? existsSync;
+    const normalizedBase = path.normalize(baseDir);
+    return ANTIGRAVITY_STORES
+      .map((name) => path.join(roots.homeDir!, ".gemini", name))
+      .filter((candidate) => path.normalize(candidate) !== normalizedBase && pathExistsFn(candidate));
   },
 };
 
@@ -129,15 +140,26 @@ export function resolveAntigravityRoots(baseDir: string): AntigravityRoots {
   };
 }
 
+function normalizeAntigravityBaseDir(baseDir: string): string {
+  return baseDir.replace(/\\/gu, "/").replace(/\/+$/u, "");
+}
+
+function isNativeAntigravityStorePath(baseDir: string): boolean {
+  const normalized = normalizeAntigravityBaseDir(baseDir);
+  return ANTIGRAVITY_STORES.some(
+    (name) => normalized.endsWith(`/.gemini/${name}`) || normalized.includes(`/.gemini/${name}/`),
+  );
+}
+
 function nativeStoreRoot(baseDir: string, homeDir: string): string {
-  const normalized = baseDir.replace(/\\/gu, "/");
+  const normalized = normalizeAntigravityBaseDir(baseDir);
   const store = ANTIGRAVITY_STORES.find(name =>
     normalized.endsWith(`/.gemini/${name}`) || normalized.includes(`/.gemini/${name}/`));
   return path.join(homeDir, ".gemini", store ?? "antigravity");
 }
 
 export function deriveOfficialAntigravityHome(baseDir: string): string | undefined {
-  const normalizedBaseDir = baseDir.replace(/\\/g, "/");
+  const normalizedBaseDir = normalizeAntigravityBaseDir(baseDir);
 
   for (const suffix of ANTIGRAVITY_HOME_SUFFIXES) {
     if (!normalizedBaseDir.endsWith(suffix)) {

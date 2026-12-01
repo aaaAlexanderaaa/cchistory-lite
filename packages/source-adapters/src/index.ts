@@ -36,13 +36,14 @@ export {
   sourceFileMayMatchDirectoryScope,
 } from "./core/directory-preview.js";
 export type { HostDiscoveryCandidate, HostDiscoveryEntry } from "./core/legacy.js";
-export type { SourceFileInventory } from "./core/legacy.js";
+export type { ListSourceFilesOptions, SourceFileInventory } from "./core/legacy.js";
 export type { SourceFileLogicalSessionMetadata } from "./core/legacy.js";
 export type { SourceProbeProgressEvent, SourceProbeProgressStage, SourceProbeEvent, SourceProbeFileChunk, SourceProbeFileSkipReason } from "./core/types.js";
 export type {
   AdapterProjectionBoundary,
   AdapterSupportTier,
   PlatformAdapter,
+  SupplementalSourceRootsOptions,
   SupportedSourcePlatform,
 } from "./platforms/types.js";
 

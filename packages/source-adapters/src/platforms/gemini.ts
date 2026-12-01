@@ -58,9 +58,10 @@ export const geminiAdapter: PlatformAdapter = {
   supportTier: "stable",
   sessionTargeting: "file",
   projectionBoundary: "source",
-  getDefaultBaseDirCandidates: (options) => [
-    path.join((options.env ?? process.env).GEMINI_CLI_HOME || options.homeDir || "", ".gemini"),
-  ],
+  getDefaultBaseDirCandidates: (options) => {
+    const geminiHome = (options.env ?? process.env).GEMINI_CLI_HOME?.trim();
+    return [path.join(geminiHome || options.homeDir || "", ".gemini")];
+  },
   getSourceRoots: (baseDir) => listGeminiSourceRoots(baseDir),
   matchesSourceFile: (filePath) => {
     if (!/\.jsonl?$/u.test(filePath)) {

@@ -7,6 +7,38 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Antigravity `agy` CLI (`~/.gemini/antigravity-cli`) and Antigravity IDE
+  (`~/.gemini/antigravity-ide`) store discovery alongside the existing desktop
+  app root (`~/.gemini/antigravity`), reusing the read-only SQLite/protobuf
+  decoder without changing existing app projections.
+- Gemini CLI `.jsonl` session log replay (`$set`, `$rewindTo`, `$patch` with
+  `updates`, `removeIds`, and `orderIds`), nested subagent session attribution
+  and targeted full-ID/prefix reads, exact `.json` → `.jsonl` migration
+  precedence, `checkpoint-*` exclusion, `GEMINI_CLI_HOME` home override, and
+  native per-message token usage translation.
+
+### Fixed
+
+- Deduplicate Antigravity conversation SQLite databases when the same
+  `cascade_id` appears across multiple sibling stores (`antigravity`,
+  `antigravity-cli`, `antigravity-ide`), preferring the copy with newer
+  conversation activity and recording an `info` diagnostic instead of
+  double-counting turns and tokens.
+- Respect injected `pathExists` in Antigravity supplemental root discovery,
+  strip trailing slashes in `deriveOfficialAntigravityHome`, and keep explicit
+  `--source-root` overrides on a specific native `~/.gemini/antigravity*` store
+  isolated from sibling stores.
+- Include Gemini `tokens.tool` (`toolUsePromptTokenCount`) in non-cached input
+  tokens so canonical usage never double-counts `thoughts` when `tool ===
+  thoughts`, clamp malformed `cached > input` counts to `0` with a
+  `gemini_invalid_token_usage` warning, ignore empty text `Part` objects
+  (`{ text: "" }`), propagate patched `toolCalls[].status`, trim
+  `GEMINI_CLI_HOME`, and construct Gemini session seeds directly so system-only
+  sessions (`info`/`warning`/`error`) and `$patch.orderIds` record ordering are
+  preserved.
+
 ## [0.9.3] - 2026-11-30
 
 ### Added

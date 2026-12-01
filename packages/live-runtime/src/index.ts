@@ -986,7 +986,12 @@ async function withPreparedScan<T extends LiveHistorySnapshot | LiveQueryRead>(o
         pending = prepareSourceScan(source, scanOptions, sourceAdapters, metadata).catch(async (error) => {
           if (!(error instanceof sourceAdapters.SourceFileReadPlanChangedError)) throw error;
           // Live metadata is an optimization, not a prerequisite for reading history.
-          const files = await sourceAdapters.listSourceFiles(source.platform, source.base_dir, scanOptions.limitFiles);
+          const files = await sourceAdapters.listSourceFiles(
+            source.platform,
+            source.base_dir,
+            scanOptions.limitFiles,
+            { explicitBaseDir: isExplicitSourceRootOverride(source, scanOptions) },
+          );
           const selected = scanOptions.sample
             ? await selectSampleSourceFiles(source, files, scanOptions.sample.perSource, sourceAdapters) : files;
           return { discoveredPrimaryFiles: files.length,
@@ -1341,7 +1346,12 @@ async function prepareSourceScan(
         return inspected.metadata;
       }));
   } else {
-    files = await adapters.listSourceFiles(source.platform, source.base_dir, options.limitFiles);
+    files = await adapters.listSourceFiles(
+      source.platform,
+      source.base_dir,
+      options.limitFiles,
+      { explicitBaseDir: isExplicitSourceRootOverride(source, options) },
+    );
     discoveredPrimaryFiles = files.length;
     if (options.directoryScope) {
       files = files.filter((file) => sourceFileMayBeInDirectoryScope(adapters, source, file, options.directoryScope!));
@@ -1435,7 +1445,12 @@ async function prepareLogicalSessionGroups(
     includeWorkspaceMetadata: boolean,
   ) => Promise<import("@cchistory/source-adapters").SourceFileLogicalSessionMetadata[]>,
 ): Promise<{ files: readonly string[]; groups?: readonly LogicalSessionScanGroup[]; discoveredPrimaryFiles: number }> {
-  const listedFiles = await sourceAdapters.listSourceFiles(source.platform, source.base_dir, options.limitFiles);
+  const listedFiles = await sourceAdapters.listSourceFiles(
+    source.platform,
+    source.base_dir,
+    options.limitFiles,
+    { explicitBaseDir: isExplicitSourceRootOverride(source, options) },
+  );
   let files = options.directoryScope
     ? listedFiles.filter((filePath) => sourceFileMayBeInDirectoryScope(
       sourceAdapters,
@@ -2099,6 +2114,19 @@ function flattenRelatedWorkIndex(
   index: ReadonlyMap<string, readonly SessionRelatedWorkProjection[]>,
 ): SessionRelatedWorkProjection[] {
   return [...index.values()].flatMap((entries) => [...entries]);
+}
+
+function isExplicitSourceRootOverride(
+  source: SourceDefinition,
+  options: Pick<ScanLiteHistoryOptions, "sourceRoots">,
+): boolean {
+  return Boolean(
+    options.sourceRoots?.some(
+      (override) =>
+        path.resolve(override.baseDir) === source.base_dir &&
+        (Boolean(findSource([source], override.sourceRef)) || override.sourceRef.startsWith("srcinst-")),
+    ),
+  );
 }
 
 export async function resolveLiteSources(options: ResolveLiteSourcesOptions = {}): Promise<SourceDefinition[]> {

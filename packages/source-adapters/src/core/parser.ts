@@ -1563,24 +1563,74 @@ export async function extractGeminiSessionSeed(
     parsed.isSidechain = true;
   }
 
-  const seeds = collectConversationSeedsFromValue("gemini", parsed, rawSessionId, {
-    defaultSessionId: sessionId,
-    defaultTitle: title,
-    defaultWorkingDirectory: workingDirectory,
+  const rawMessages = Array.isArray(parsed.messages) ? parsed.messages : [];
+  const normalizedMessages = rawMessages
+    .map((entry) => normalizeMessageCandidate(entry, workingDirectory))
+    .filter((entry): entry is { observedAt?: string; record: Record<string, unknown> } => entry !== undefined);
+  const meta = extractGenericSessionMetadata(parsed);
+  const firstUserMessage = normalizedMessages.find((message) => asString(message.record.role) === "user");
+  const resolvedTitle =
+    title ??
+    meta.title ??
+    (Array.isArray(firstUserMessage?.record.content)
+      ? truncate(stringifyToolContent(firstUserMessage.record.content), 72)
+      : undefined);
+  const resolvedWorkingDirectory = meta.workspacePath ?? workingDirectory;
+  const resolvedModel =
+    model ??
+    meta.model ??
+    normalizedMessages.map((message) => asString(message.record.model)).find(Boolean);
+  let resolvedCreatedAt = createdAt;
+  let resolvedUpdatedAt = updatedAt;
+  for (const message of normalizedMessages) {
+    if (!message.observedAt) continue;
+    resolvedCreatedAt = minIso(resolvedCreatedAt, message.observedAt);
+    resolvedUpdatedAt = maxIso(resolvedUpdatedAt, message.observedAt);
+  }
+  resolvedUpdatedAt ??= resolvedCreatedAt;
+
+  const records: ExtractedSessionSeed["records"] = [];
+  if (
+    resolvedTitle ||
+    resolvedModel ||
+    resolvedWorkingDirectory ||
+    parent ||
+    normalizedMessages.length === 0
+  ) {
+    records.push({
+      pointer: "meta",
+      observedAt: resolvedCreatedAt,
+      rawJson: JSON.stringify({
+        id: sessionId,
+        title: resolvedTitle,
+        model: resolvedModel,
+        cwd: resolvedWorkingDirectory,
+        parentUuid: parent,
+        isSidechain: parent ? true : undefined,
+      }),
+    });
+  }
+  // Preserve Gemini's replayed order (including $patch.orderIds) and retain
+  // system-only sessions (info/warning/error) directly from the replay output.
+  normalizedMessages.forEach((message, index) => {
+    records.push({
+      pointer: `messages[${index}]`,
+      observedAt: message.observedAt ?? resolvedCreatedAt,
+      rawJson: JSON.stringify(message.record),
+    });
   });
-  const seed = seeds[0];
+  records.push(...opaqueRecords);
+
   return {
     sessionId,
-    title: seed?.title ?? title,
-    createdAt: minIso(seed?.createdAt, createdAt),
-    updatedAt: maxIso(seed?.updatedAt, updatedAt),
-    model: seed?.model ?? model,
-    workingDirectory: seed?.workingDirectory ?? workingDirectory,
+    title: resolvedTitle,
+    createdAt: resolvedCreatedAt,
+    updatedAt: resolvedUpdatedAt,
+    model: resolvedModel,
+    workingDirectory: resolvedWorkingDirectory,
     executionRole: subagent ? "subagent" : undefined,
     diagnostics,
-    records: [...(seed?.records ?? [{ pointer: "meta", observedAt: createdAt, rawJson: JSON.stringify({
-      id: sessionId, title, cwd: workingDirectory, model, parentUuid: parent, isSidechain: parent ? true : undefined,
-    }) }]), ...opaqueRecords],
+    records,
   };
 }
 
