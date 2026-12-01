@@ -5,7 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { streamSourceProbe } from "../index.js";
+import { streamSourceProbe, getDefaultSourcesForHost } from "../index.js";
+import { resolveAntigravityRoots } from "./antigravity.js";
 import { 
   buildAntigravityLiveSessionSeed, 
   extractAntigravityLiveSeeds 
@@ -22,6 +23,19 @@ import {
   getRepoMockDataRoot,
   readJsonFixture
 } from "../test-helpers.js";
+
+test("Antigravity discovers agy and renamed IDE stores on every supported host", () => {
+  for (const platform of ["linux", "darwin", "win32"] as const) {
+    for (const store of ["antigravity-cli", "antigravity-ide"]) {
+      const home = path.join(os.tmpdir(), "antigravity-fixture-home");
+      const root = path.join(home, ".gemini", store);
+      const sources = getDefaultSourcesForHost({ homeDir: home, platform, env: {}, pathExists: value => value === root });
+      assert.equal(sources.find(source => source.platform === "antigravity")?.base_dir, root);
+      assert.deepEqual(resolveAntigravityRoots(root), { homeDir: home, brainDir: path.join(root, "brain"),
+        conversationDir: path.join(root, "conversations") });
+    }
+  }
+});
 
 test("runSourceProbe captures Antigravity brain task artifacts without misclassifying them as user turns", async () => {
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), "cchistory-source-adapters-"));

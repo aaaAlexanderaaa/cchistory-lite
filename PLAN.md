@@ -1,5 +1,52 @@
 # Project work
 
+## Current work — 2026-12-01 Gemini CLI and agy session compatibility
+
+Status: **implemented and verified**; commit and push authorized. Release pending.
+
+Owner request (verbatim):
+> 先调研 gemini cli 和agy cli的数据存储和分布,然后做一下兼容. 现在antigraviry 系列有app/agy cli和gemini cli, 能识别到agy 和gemini cli 的目录存在,但是却没能解析它们的session
+
+Outcome: read Gemini's current session logs and Antigravity app/agy conversation stores
+through the existing read-only adapters, including targeted reads and canonical projections.
+Pre-code judgment: preserve native inputs and existing source IDs; keep format replay and root
+discovery in source-adapters and history semantics in canonical; use sanitized old/new fixtures
+and the stable build, test, governance and artifact gates. No surface redesign is required.
+
+Confirmed gaps: Gemini matches only JSON although the producer now writes JSONL upserts,
+metadata/checkpoint updates, rewinds and message patches. Antigravity discovery omits
+`~/.gemini/antigravity-cli` and `~/.gemini/antigravity-ide`. Gemini project markers and registry
+remain necessary for directory attribution. The available host has no native agy store or
+Gemini chat files, so installed-version reproduction remains unverified.
+
+Owner refinement (verbatim):
+> 不重要,你按latest版本来就行,gemini cli已经基本上退役了 只是作为前向兼容; agy cli是当前的主要目标.  我授权你安装,但是我没有可供使用的cli账户,你可以先理解那个工具,  已有的antigravity app 兼容不要乱操作就行
+
+Prioritize the current official agy release. Installation and offline format investigation are
+authorized; authenticated session generation is unavailable. Preserve app decoding behavior.
+
+Owner delivery authorization (verbatim):
+> commit and push
+
+Implemented: discover present `antigravity-cli` and `antigravity-ide` stores alongside the app,
+using its unchanged SQLite/protobuf decoder; replay Gemini JSON/JSONL with native message
+updates, copy precedence, child relations, call usage and malformed-record diagnostics.
+The official agy 1.5.20 binary was installed with SHA-512 verification and its embedded
+protobuf descriptors checked against the decoder. Details and pinned references are in the
+[storage investigation](docs/research/2026-12-01-google-cli-storage.md).
+
+Focused evidence: app/agy/IDE coexistence preserves the app's canonical rows and totals.
+The built CLI can search, read and trace the synthetic agy session (3 messages, 170 tokens),
+with no projection issues and unchanged source files. Gemini reads 4 sessions with 3 real
+user turns and 159 tokens, including 7 tokens on an assistant-only session; full-ID reads
+retain the delegated child. This is offline fixture verification, not authenticated capture.
+
+Verification (2026-12-01, runtime 0.9.3): `pnpm run build:lite`, `pnpm test`
+(981 package tests plus 4 catalog tests and dependency boundaries), `pnpm run verify:governance`,
+`pnpm run verify:lite-artifact -- --skip-build` (standalone and local npm install),
+`pnpm run mock-data:validate` (234 files), and `git diff --check` passed. The registered-source
+fixture matrix and focused Google CLI runtime checks report zero projection issues.
+
 ## Current work — 2026-11-29 Rule-based usage multipliers and built-in platform/model quota rules
 
 Status: **implemented and verified on `main`** (ready for `0.9.3` release).

@@ -1,15 +1,78 @@
 import { runSourceProbe } from "../probe-reference.test.js";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import type { SourceDefinition } from "@cchistory/domain";
 import { getDefaultSourcesForHost} from "../index.js";
 import { 
-  seedExpandedSourceFixtures
+  seedExpandedSourceFixtures, createSourceDefinition, getRepoMockDataRoot
 } from "../test-helpers.js";
 import { listGeminiSourceRoots } from "./gemini.js";
+import { readGeminiConversation } from "./gemini/reader.js";
+
+const replayRoot = path.join(getRepoMockDataRoot(), "fixtures/gemini-jsonl/.gemini");
+const replayParent = "dddddddd-1111-4111-8111-111111111111";
+const replayFile = path.join(replayRoot, "tmp/replay/chats/session-2026-11-30T10-00-dddddddd.jsonl");
+
+test("[gemini] JSONL replay retains final messages, native usage, tools and delegation", async () => {
+  const source = createSourceDefinition("src-gemini-jsonl", "gemini", replayRoot);
+  const [payload] = (await runSourceProbe({}, [source])).sources;
+  assert.ok(payload);
+  assert.deepEqual(payload.loss_audits, []);
+  assert.equal(payload.sessions.length, 4);
+  assert.equal(payload.turns.length, 3);
+  assert.deepEqual(payload.turns.filter(turn => turn.session_id.endsWith(replayParent)).map(turn => turn.canonical_text),
+    ["Inspect the fixture retry budget.", "Explain the retained result."]);
+  assert.ok(payload.atoms.some(atom => atom.payload.text === "The retry budget is bounded."));
+  assert.ok(payload.atoms.some(atom => atom.payload.text === "Retained result after patch."));
+  assert.equal(payload.contexts.flatMap(context => context.tool_calls).length, 1);
+  const first = payload.turns.find(turn => turn.canonical_text.startsWith("Inspect the fixture"))!;
+  assert.equal(first.context_summary.total_tokens, 115);
+  assert.equal(first.context_summary.token_usage?.input_tokens, 60);
+  assert.equal(first.context_summary.token_usage?.cache_read_input_tokens, 40);
+  assert.equal(first.context_summary.token_usage?.output_tokens, 15);
+  assert.equal(first.context_summary.token_usage?.reasoning_output_tokens, 5);
+  assert.ok(payload.sessions.some(session => session.execution_role === "subagent"));
+  assert.ok(payload.sessions.every(session => session.working_directory === "/workspace/gemini-replay"));
+  const [targeted] = (await runSourceProbe({ target_session_refs: [`sess:gemini:${replayParent}`] }, [source])).sources;
+  assert.equal(targeted?.sessions.length, 2, "full UUID lookup also retains the nested child");
+  assert.equal(targeted?.turns.length, 3);
+});
+
+test("[gemini] corrupt records report loss while empty and valid sessions remain readable", async () => {
+  const scratch = await mkdtemp(path.join(os.tmpdir(), "gemini-jsonl-corrupt-"));
+  try {
+    const root = path.join(scratch, ".gemini");
+    await cp(replayRoot, root, { recursive: true });
+    const file = path.join(root, path.relative(replayRoot, replayFile));
+    await writeFile(file, `${await readFile(file, "utf8")}\n{broken\n{"futureOperation":true}\n`);
+    const [payload] = (await runSourceProbe({}, [createSourceDefinition("src-gemini-corrupt", "gemini", root)])).sources;
+    assert.equal(payload?.sessions.length, 4);
+    assert.equal(payload?.turns.length, 3);
+    assert.ok(payload?.loss_audits.some(audit => audit.diagnostic_code === "gemini_invalid_jsonl"));
+    assert.ok(payload?.loss_audits.some(audit => audit.diagnostic_code === "gemini_unknown_record"));
+    assert.ok(payload?.records.some(record => record.raw_json.includes("{broken")));
+    await writeFile(file, "{broken");
+    const [corrupt] = (await runSourceProbe({}, [createSourceDefinition("src-gemini-corrupt", "gemini", root)])).sources;
+    assert.ok(corrupt?.loss_audits.some(audit => audit.diagnostic_code === "gemini_missing_session_id"));
+  } finally { await rm(scratch, { recursive: true, force: true }); }
+});
+
+test("[gemini] home override points at the parent of .gemini", () => {
+  const [source] = getDefaultSourcesForHost({ homeDir: "/unused", env: { GEMINI_CLI_HOME: "/relocated" },
+    pathExists: file => file === "/relocated/.gemini" });
+  assert.equal(source?.base_dir, "/relocated/.gemini");
+  assert.equal(source?.platform, "gemini");
+});
+
+test("[gemini] unknown rewind targets clear the producer view", async () => {
+  const buffer = await readFile(replayFile);
+  const replay = readGeminiConversation(replayFile, Buffer.concat([buffer, Buffer.from('\n{"$rewindTo":"absent"}\n')]));
+  assert.deepEqual(replay.diagnostics, []);
+  assert.deepEqual(replay.conversation.messages, []);
+});
 
 test("[gemini] companion project files are captured as evidence blobs without creating extra sessions", async () => {
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), "cchistory-source-adapters-"));

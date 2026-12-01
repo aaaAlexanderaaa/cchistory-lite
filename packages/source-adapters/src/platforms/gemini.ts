@@ -1,3 +1,4 @@
+// Own Gemini native paths and copy selection; session replay lives in gemini/reader.
 import path from "node:path";
 import type { PlatformAdapter } from "./types.js";
 
@@ -57,16 +58,25 @@ export const geminiAdapter: PlatformAdapter = {
   supportTier: "stable",
   sessionTargeting: "file",
   projectionBoundary: "source",
-  getDefaultBaseDirCandidates: (options) => [path.join(options.homeDir ?? "", ".gemini")],
+  getDefaultBaseDirCandidates: (options) => [
+    path.join((options.env ?? process.env).GEMINI_CLI_HOME || options.homeDir || "", ".gemini"),
+  ],
   getSourceRoots: (baseDir) => listGeminiSourceRoots(baseDir),
   matchesSourceFile: (filePath) => {
-    if (!filePath.endsWith('.json')) {
+    if (!/\.jsonl?$/u.test(filePath)) {
       return false;
     }
     const normalized = filePath.replace(/\\/g, '/');
     const parts = normalized.split('/').filter(Boolean);
     const chatsIndex = parts.lastIndexOf('chats');
-    return chatsIndex >= 2 && parts[chatsIndex - 2] === 'tmp';
+    return chatsIndex >= 2 && parts[chatsIndex - 2] === 'tmp' &&
+      !parts.at(-1)?.startsWith('checkpoint-');
+  },
+  // The producer migrates a legacy file by appending "l" to its path, leaving
+  // the old copy behind. Only that exact sibling is superseded.
+  filterSourceFiles: (files) => {
+    const paths = new Set(files);
+    return files.filter(file => !file.endsWith('.json') || !paths.has(`${file}l`));
   },
   getCompanionEvidencePaths: (baseDir, filePath) => listGeminiCompanionEvidencePaths(baseDir, filePath),
 };

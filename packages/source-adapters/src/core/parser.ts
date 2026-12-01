@@ -43,6 +43,8 @@ import {
 } from "../platforms/generic/runtime.js";
 import { parseOpenClawCronRunRecord as parseOpenClawCronRunRuntimeRecord } from "../platforms/openclaw/runtime.js";
 import { extractGeminiProjectKey, resolveGeminiRoot } from "../platforms/gemini.js";
+import { readGeminiConversation } from "../platforms/gemini/reader.js";
+import { parseGeminiRecord } from "../platforms/gemini/runtime.js";
 import { resolveKimiSessionDir } from "../platforms/kimi.js";
 import { parseKimiRecord as parseKimiRuntimeRecord } from "../platforms/kimi/runtime.js";
 import { iterateZcodeSqliteSeeds } from "../platforms/zcode/runtime.js";
@@ -506,11 +508,15 @@ export function parseRecord(
       safeJsonParse,
     });
   }
+  if (context.source.platform === "gemini") {
+    return parseGeminiRecord(context, record, parsed, draft, {
+      ...buildCommonParseRuntimeHelpers(), safeJsonParse,
+    });
+  }
   if (
     context.source.platform === "cursor" ||
     context.source.platform === "cursor_agent" ||
     context.source.platform === "antigravity" ||
-    context.source.platform === "gemini" ||
     context.source.platform === "opencode" ||
     context.source.platform === "lobechat" ||
     context.source.platform === "zcode" ||
@@ -1430,9 +1436,7 @@ export async function extractConversationExportSeeds(
   }
   if (source.platform === "gemini") {
     const geminiSeed = await extractGeminiSessionSeed(source.base_dir, filePath, fileBuffer);
-    if (geminiSeed) {
-      return [geminiSeed];
-    }
+    return geminiSeed ? [geminiSeed] : [];
   }
 
   const parsed = safeJsonParse(fileBuffer.toString("utf8"));
@@ -1529,10 +1533,7 @@ export async function extractGeminiSessionSeed(
   filePath: string,
   fileBuffer: Buffer,
 ): Promise<ExtractedSessionSeed | undefined> {
-  const parsed = safeJsonParse(fileBuffer.toString("utf8"));
-  if (!isObject(parsed)) {
-    return undefined;
-  }
+  const { conversation: parsed, diagnostics, opaqueRecords } = readGeminiConversation(filePath, fileBuffer);
 
   const rawSessionId =
     asString(parsed.sessionId) ??
@@ -1554,6 +1555,13 @@ export async function extractGeminiSessionSeed(
     coerceIso(parsed.updated_at) ??
     createdAt;
   const model = asString(parsed.model);
+  const normalizedPath = filePath.replace(/\\/gu, "/");
+  const parent = normalizedPath.match(/\/tmp\/[^/]+\/chats\/([^/]+)\/[^/]+\.jsonl?$/u)?.[1];
+  const subagent = parsed.kind === "subagent" || !!parent;
+  if (parent) {
+    parsed.parentUuid = parent;
+    parsed.isSidechain = true;
+  }
 
   const seeds = collectConversationSeedsFromValue("gemini", parsed, rawSessionId, {
     defaultSessionId: sessionId,
@@ -1561,18 +1569,18 @@ export async function extractGeminiSessionSeed(
     defaultWorkingDirectory: workingDirectory,
   });
   const seed = seeds[0];
-  if (!seed) {
-    return undefined;
-  }
-
   return {
-    sessionId: seed.sessionId,
-    title: seed.title ?? title,
-    createdAt: minIso(seed.createdAt, createdAt),
-    updatedAt: maxIso(seed.updatedAt, updatedAt),
-    model: seed.model ?? model,
-    workingDirectory: seed.workingDirectory ?? workingDirectory,
-    records: seed.records,
+    sessionId,
+    title: seed?.title ?? title,
+    createdAt: minIso(seed?.createdAt, createdAt),
+    updatedAt: maxIso(seed?.updatedAt, updatedAt),
+    model: seed?.model ?? model,
+    workingDirectory: seed?.workingDirectory ?? workingDirectory,
+    executionRole: subagent ? "subagent" : undefined,
+    diagnostics,
+    records: [...(seed?.records ?? [{ pointer: "meta", observedAt: createdAt, rawJson: JSON.stringify({
+      id: sessionId, title, cwd: workingDirectory, model, parentUuid: parent, isSidechain: parent ? true : undefined,
+    }) }]), ...opaqueRecords],
   };
 }
 

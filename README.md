@@ -78,8 +78,8 @@ Each adapter is referenced by its slot id.
 | `amp` | AMP | `~/.local/share/amp/threads` | stable |
 | `cursor` | Cursor | `~/.cursor/projects`, platform Cursor `User` dir, `~/.cursor/chats` | stable |
 | `cursor_agent` | Cursor Agent | `~/.cursor/projects` | experimental |
-| `antigravity` | Antigravity | `~/.gemini/antigravity/conversations/*.db` (history + token usage), platform Antigravity `User` dir, brain artifacts | stable |
-| `gemini` | Gemini CLI | `~/.gemini` | stable |
+| `antigravity` | Antigravity | App `~/.gemini/antigravity`, agy CLI `~/.gemini/antigravity-cli`, IDE `~/.gemini/antigravity-ide`: `conversations/*.db`, summary DBs, brain artifacts; platform Antigravity `User` dir | stable |
+| `gemini` | Gemini CLI | `~/.gemini/tmp/*/chats/**/*.json[l]`, project markers and registry; `GEMINI_CLI_HOME` overrides the parent of `.gemini` | stable |
 | `openclaw` | OpenClaw | `~/.openclaw/agents` | stable |
 | `opencode` | OpenCode | `~/.local/share/opencode` (SQLite), `~/.local/share/opencode/storage` (legacy JSON) | stable |
 | `codebuddy` | CodeBuddy | `~/.codebuddy` | stable |
@@ -98,11 +98,17 @@ Each adapter is referenced by its slot id.
 when they share a native agent id.
 `antigravity` reads SQLite conversations and independent model-call usage
 directly (verified against 2.32.1). Totals include cache reads/writes and output (including reasoning).
+The agy CLI and newer IDE roots use the same reader. Core protobuf fields were also checked
+against the official agy 1.5.20 binary; an authenticated agy capture was unavailable.
 Assistant-only delegated work contributes usage while retaining zero user turns.
 `stats --by model` assigns those calls to their recorded models, including model
 switches within a user turn. Overview and source/project/day rollups count each
 user turn once.
 Legacy encrypted `.pb` histories use the local language server while the app runs.
+Gemini reads both legacy JSON and current JSONL, replaying updates before projecting messages
+and usage. Nested subagent sessions remain related work. See the
+[Google CLI storage investigation](docs/research/2026-12-01-google-cli-storage.md) for format
+evidence and validation limits.
 `grok_bot` reads sidebar-agent `store.db` first. After a successful parse finds
 conversation evidence, it skips that agent's duplicate `agent-transcripts` JSONL
 within the current scan. Empty, unreadable and non-conversation-only stores allow

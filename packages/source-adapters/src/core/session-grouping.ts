@@ -54,7 +54,7 @@ export async function deriveSourceFileLogicalSessionKey(
       return `sess:${platform}:${path.basename(path.dirname(filePath))}`;
     }
   }
-  if (platform === "amp" || platform === "gemini" || platform === "opencode") {
+  if (platform === "amp" || (platform === "gemini" && !filePath.endsWith(".jsonl")) || platform === "opencode") {
     try {
       const fileBuffer = await readFile(filePath);
       if (platform === "opencode") {

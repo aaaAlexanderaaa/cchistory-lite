@@ -1,0 +1,3 @@
+{"sessionId": "eeeeeeee-2222-4222-8222-222222222222", "projectHash": "fixture-project-hash", "startTime": "2026-11-30T10:00:00.000Z", "lastUpdated": "2026-11-30T10:00:00.000Z", "kind": "subagent"}
+{"id": "cu", "type": "user", "content": "Review the delegated fixture.", "timestamp": "2026-11-30T10:00:08.000Z"}
+{"id": "ca", "type": "gemini", "content": "Child checked the fixture.", "timestamp": "2026-11-30T10:00:09.000Z", "model": "gemini-2.5-flash", "tokens": {"input": 10, "cached": 0, "output": 2, "total": 12}}

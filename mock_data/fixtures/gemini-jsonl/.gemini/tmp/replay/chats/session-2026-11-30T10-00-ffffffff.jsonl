@@ -1,0 +1,2 @@
+{"sessionId": "ffffffff-3333-4333-8333-333333333333", "projectHash": "fixture-project-hash", "startTime": "2026-11-30T10:00:00.000Z", "lastUpdated": "2026-11-30T10:00:00.000Z", "kind": "main"}
+{"id": "solo", "type": "gemini", "content": "Standalone assistant fixture.", "timestamp": "2026-11-30T10:00:10.000Z", "model": "gemini-2.5-flash", "tokens": {"input": 5, "cached": 0, "output": 2, "total": 7}}

@@ -1188,6 +1188,7 @@ function resultReferencesTargetSession(
     source.platform !== "codex" &&
     source.platform !== "oh_my_pi" &&
     source.platform !== "pi" &&
+    source.platform !== "gemini" &&
     source.platform !== "deepseek_harness"
   ) {
     return false;
@@ -2355,6 +2356,7 @@ async function tryProcessPathOpenedContainer(
       source.platform !== "antigravity" &&
       source.platform !== "oh_my_pi" &&
       source.platform !== "pi" &&
+      source.platform !== "gemini" &&
       targetSessionRefs?.length &&
       !sourceFileHandlesSessionTargets(source.platform, filePath) &&
       !targetSessionRefs.some(ref => targetRefMatchesSession(ref, seed.sessionId))

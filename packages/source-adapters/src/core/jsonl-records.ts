@@ -211,7 +211,7 @@ export function extractContentMaxTimestamp(
   return bestIso;
 }
 
-function forEachNonEmptyTrimmedLine(
+export function forEachNonEmptyTrimmedLine(
   value: string,
   visitor: (line: string, ordinal: number) => void,
 ): void {

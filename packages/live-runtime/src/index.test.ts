@@ -1,6 +1,6 @@
 import { buildConversationEvidence, executeCanonicalQuery, interpretSessionEvidence } from "@cchistory/canonical";
 import assert from "node:assert/strict";
-import { access, appendFile, copyFile, mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { access, appendFile, copyFile, cp, mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import os from "node:os";
 import path from "node:path";
@@ -1211,6 +1211,7 @@ async function prepareContextFixtureRoots(scratch: string): Promise<Record<strin
   await mkdir(kimiMain, { recursive: true });
   await mkdir(zcodeDb, { recursive: true });
   await copyFile(path.join(fixtures, "gemini/session.json"), path.join(geminiChats, "session-semantic.json"));
+  await cp(path.join(mockDataRoot, "fixtures/gemini-jsonl/.gemini"), gemini, { recursive: true });
   await copyFile(path.join(fixtures, "kimi/wire.jsonl"), path.join(kimiMain, "wire.jsonl"));
   await copyFile(path.join(fixtures, "kimi/state.json"), path.join(kimiSession, "state.json"));
   const db = new DatabaseSync(path.join(zcodeDb, "db.sqlite"));

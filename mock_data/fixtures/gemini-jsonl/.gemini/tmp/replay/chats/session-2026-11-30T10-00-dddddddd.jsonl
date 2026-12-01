@@ -1,0 +1,13 @@
+{"sessionId": "dddddddd-1111-4111-8111-111111111111", "projectHash": "fixture-project-hash", "startTime": "2026-11-30T10:00:00.000Z", "lastUpdated": "2026-11-30T10:00:00.000Z", "kind": "main"}
+{"id": "discarded", "type": "user", "content": "Superseded before checkpoint.", "timestamp": "2026-11-30T10:00:00.000Z"}
+{"$set": {"messages": [{"id": "u1", "type": "user", "content": [{"text": "Inspect the fixture retry budget."}], "timestamp": "2026-11-30T10:00:01.000Z"}, {"id": "a1", "type": "gemini", "content": "Initial answer.", "timestamp": "2026-11-30T10:00:02.000Z", "model": "gemini-2.5-pro", "tokens": {"input": 100, "cached": 40, "output": 10, "thoughts": 5, "tool": 0, "total": 115}, "toolCalls": [{"id": "tool-1", "name": "read_file", "args": {"path": "README.md"}, "status": "executing", "timestamp": "2026-11-30T10:00:02.000Z"}]}]}}
+{"id": "a1", "type": "gemini", "content": "Initial answer.", "timestamp": "2026-11-30T10:00:02.000Z", "model": "gemini-2.5-pro", "tokens": {"input": 100, "cached": 40, "output": 10, "thoughts": 5, "tool": 0, "total": 115}, "toolCalls": [{"id": "tool-1", "name": "read_file", "args": {"path": "README.md"}, "status": "success", "timestamp": "2026-11-30T10:00:02.000Z", "result": [{"functionResponse": {"name": "read_file", "response": {"output": "Fixture README"}}}]}]}
+{"id": "u2", "type": "user", "content": "Rewound prompt.", "timestamp": "2026-11-30T10:00:03.000Z"}
+{"id": "a2", "type": "gemini", "content": "Rewound answer.", "timestamp": "2026-11-30T10:00:04.000Z", "model": "gemini-2.5-pro", "tokens": {"input": 999, "output": 1, "cached": 0, "total": 1000}}
+{"$rewindTo": "u2"}
+{"id": "u3", "type": "user", "content": "Explain the retained result.", "timestamp": "2026-11-30T10:00:05.000Z"}
+{"id": "a3", "type": "gemini", "content": "Unpatched result.", "timestamp": "2026-11-30T10:00:06.000Z", "model": "gemini-2.5-flash", "tokens": {"input": 20, "cached": 5, "output": 3, "thoughts": 2, "total": 25}}
+{"id": "notice", "type": "warning", "content": "Removed notice.", "timestamp": "2026-11-30T10:00:07.000Z"}
+{"$patch": {"id": "a1", "content": "The retry budget is bounded.", "toolCalls": [{"id": "tool-1", "result": [{"functionResponse": {"name": "read_file", "response": {"output": "Patched fixture README"}}}]}]}}
+{"$patch": {"updates": [{"id": "a3", "content": "Retained result after patch."}], "removeIds": ["notice"], "orderIds": ["u1", "a1", "u3", "a3"]}}
+{"$set": {"summary": "Fixture replay", "lastUpdated": "2026-11-30T11:00:00.000Z"}}

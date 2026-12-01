@@ -107,7 +107,7 @@ const SOURCE_FORMAT_PROFILES: Record<SupportedSourcePlatform, SourceFormatProfil
     id: "antigravity:vscode-state-sqlite:v1",
     family: DEFAULT_SOURCE_FAMILY,
     platform: "antigravity",
-    parser_version: "antigravity-parser@2026-11-16.1",
+    parser_version: "antigravity-parser@2026-12-01.1",
     description:
       "Antigravity conversation SQLite databases with protobuf steps and per-generation token usage; legacy local language-server trajectories, VS Code state and brain artifacts remain readable.",
     capabilities: ["session_meta", "workspace_signal", "model_signal", ...COMMON_PARSER_CAPABILITIES],
@@ -116,8 +116,8 @@ const SOURCE_FORMAT_PROFILES: Record<SupportedSourcePlatform, SourceFormatProfil
     id: "gemini:session-json:v1",
     family: DEFAULT_SOURCE_FAMILY,
     platform: "gemini",
-    parser_version: "gemini-parser@2026-03-27.1",
-    description: "Gemini CLI local session JSON under .gemini/tmp with project mapping sidecars from .project_root and projects.json.",
+    parser_version: "gemini-parser@2026-12-01.1",
+    description: "Gemini CLI JSON/JSONL session replay under .gemini/tmp, including nested subagents and project mapping sidecars.",
     capabilities: ["session_meta", "title_signal", "workspace_signal", ...COMMON_PARSER_CAPABILITIES],
   },
   openclaw: {

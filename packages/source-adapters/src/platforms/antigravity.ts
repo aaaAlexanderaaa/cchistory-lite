@@ -1,3 +1,5 @@
+// Discover Antigravity app and agy native stores; decoding remains in antigravity/.
+import { existsSync } from "node:fs";
 import path from "node:path";
 import type { PlatformAdapter } from "./types.js";
 
@@ -17,7 +19,15 @@ const ANTIGRAVITY_HOME_SUFFIXES = [
   "/.config/antigravity",
   "/.gemini/antigravity/brain",
   "/.gemini/antigravity",
+  "/.gemini/antigravity-cli/brain",
+  "/.gemini/antigravity-cli/conversations",
+  "/.gemini/antigravity-cli",
+  "/.gemini/antigravity-ide/brain",
+  "/.gemini/antigravity-ide/conversations",
+  "/.gemini/antigravity-ide",
+  "/.gemini/antigravity/conversations",
 ] as const;
+const ANTIGRAVITY_STORES = ["antigravity", "antigravity-cli", "antigravity-ide"] as const;
 
 export interface AntigravityRoots {
   homeDir?: string;
@@ -47,12 +57,13 @@ export const antigravityAdapter: PlatformAdapter = {
     const homeDir = options.homeDir ?? "";
     const hostPlatform = options.platform ?? process.platform;
     const appDataDir = options.appDataDir ?? process.env.APPDATA ?? path.join(homeDir, "AppData", "Roaming");
+    const nativeStores = ANTIGRAVITY_STORES.map(name => path.join(homeDir, ".gemini", name));
 
     if (hostPlatform === "darwin") {
       return [
         path.join(homeDir, "Library", "Application Support", "Antigravity", "User"),
         path.join(homeDir, "Library", "Application Support", "Antigravity"),
-        path.join(homeDir, ".gemini", "antigravity"),
+        ...nativeStores,
         path.join(homeDir, ".gemini", "antigravity", "brain"),
       ];
     }
@@ -60,7 +71,7 @@ export const antigravityAdapter: PlatformAdapter = {
       return [
         path.join(appDataDir, "Antigravity", "User"),
         path.join(appDataDir, "Antigravity"),
-        path.join(homeDir, ".gemini", "antigravity"),
+        ...nativeStores,
         path.join(homeDir, ".gemini", "antigravity", "brain"),
       ];
     }
@@ -69,7 +80,7 @@ export const antigravityAdapter: PlatformAdapter = {
       path.join(homeDir, ".config", "Antigravity"),
       path.join(homeDir, ".config", "antigravity", "User"),
       path.join(homeDir, ".config", "antigravity"),
-      path.join(homeDir, ".gemini", "antigravity"),
+      ...nativeStores,
       path.join(homeDir, ".gemini", "antigravity", "brain"),
     ];
   },
@@ -98,7 +109,11 @@ export const antigravityAdapter: PlatformAdapter = {
   },
   getSupplementalSourceRoots: (baseDir) => {
     const roots = resolveAntigravityRoots(baseDir);
-    return roots.conversationDir ? [path.dirname(roots.conversationDir)] : [];
+    // A machine may use any subset of the app and CLI stores. Absent sibling
+    // products are not missing history roots; an explicit root still gets checked.
+    return roots.homeDir
+      ? ANTIGRAVITY_STORES.map(name => path.join(roots.homeDir!, ".gemini", name)).filter(existsSync)
+      : [];
   },
 };
 
@@ -109,9 +124,16 @@ export function resolveAntigravityRoots(baseDir: string): AntigravityRoots {
   }
   return {
     homeDir,
-    brainDir: path.normalize(path.join(homeDir, ".gemini", "antigravity", "brain")),
-    conversationDir: path.normalize(path.join(homeDir, ".gemini", "antigravity", "conversations")),
+    brainDir: path.join(nativeStoreRoot(baseDir, homeDir), "brain"),
+    conversationDir: path.join(nativeStoreRoot(baseDir, homeDir), "conversations"),
   };
+}
+
+function nativeStoreRoot(baseDir: string, homeDir: string): string {
+  const normalized = baseDir.replace(/\\/gu, "/");
+  const store = ANTIGRAVITY_STORES.find(name =>
+    normalized.endsWith(`/.gemini/${name}`) || normalized.includes(`/.gemini/${name}/`));
+  return path.join(homeDir, ".gemini", store ?? "antigravity");
 }
 
 export function deriveOfficialAntigravityHome(baseDir: string): string | undefined {

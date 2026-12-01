@@ -88,7 +88,10 @@ export function extractSourceSessionId(platform: SourcePlatform, filePath: strin
 
   if (platform === "gemini") {
     try {
-      const parsed = JSON.parse(fileBuffer.toString("utf8")) as Record<string, unknown>;
+      const text = filePath.endsWith(".jsonl")
+        ? firstNonEmptyTrimmedLineFromBuffer(fileBuffer) ?? ""
+        : fileBuffer.toString("utf8");
+      const parsed = JSON.parse(text) as Record<string, unknown>;
       const id = asString(parsed.sessionId) ?? asString(parsed.id);
       if (id) {
         return id;
