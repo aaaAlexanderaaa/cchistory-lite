@@ -121,25 +121,26 @@ function resolveStatsInputEffect(state: LiteBrowserState, key: LiteKey): LiteInp
     return { type: "none" };
   }
 
+  if (stats.menuOpen) {
+    if (key.name === "tab" || key.name === "escape") return action({ type: "stats-menu-close" });
+    if (key.name === "up" || key.input === "k") return action({ type: "stats-menu-move", delta: -1 });
+    if (key.name === "down" || key.input === "j") return action({ type: "stats-menu-move", delta: 1 });
+    if (key.name === "pageup") return action({ type: "stats-menu-move", delta: -5 });
+    if (key.name === "pagedown") return action({ type: "stats-menu-move", delta: 5 });
+    if (key.name === "home") return action({ type: "stats-menu-move", delta: -999 });
+    if (key.name === "end") return action({ type: "stats-menu-move", delta: 999 });
+    if (key.name === "return" || key.input === " ") return action({ type: "stats-menu-exec" });
+    if (isPrintable(key)) return action({ type: "stats-menu-exec", hotkey: key.input });
+    return { type: "none" };
+  }
+
   if (key.name === "escape") {
     if (stats.view === "trace") return action({ type: "exit-stats-trace" });
     if (stats.view !== "quad") return action({ type: "stats-set-view", view: "quad" });
     return action({ type: "close-overlay" });
   }
   if (key.name === "tab") {
-    if (stats.view === "quad") {
-      return action(key.shift ? { type: "stats-cycle-quadrant", reverse: true } : { type: "cycle-stats-dimension" });
-    }
-    if (stats.view === "multipliers") {
-      return action({ type: "stats-calibrate-switch-section" });
-    }
-    if (stats.view === "anomalies") {
-      return action({ type: "stats-cycle-anomalies-tab" });
-    }
-    if (stats.view === "trace") {
-      return action({ type: "stats-trace-col-page", delta: key.shift ? -1 : 1 });
-    }
-    return action({ type: "stats-cycle-sort" });
+    return action({ type: "stats-menu-toggle" });
   }
   if (stats.view === "calendar") {
     if (key.name === "left" || key.input === "h") return action({ type: "stats-cal-move", deltaDays: -7 });
@@ -196,6 +197,7 @@ function resolveStatsInputEffect(state: LiteBrowserState, key: LiteKey): LiteInp
   }
 
   if (stats.view === "multipliers") {
+    if (key.input === "p") return action({ type: "stats-calibrate-switch-section" });
     if (key.input === "x") return action({ type: "stats-calibrate-toggle-parts" });
     if (key.input === "B") return action({ type: "stats-toggle-builtin-rules" });
     if (key.input === "n") return action({ type: "stats-start-edit", target: "add_rule" });
@@ -285,6 +287,8 @@ function resolveStatsInputEffect(state: LiteBrowserState, key: LiteKey): LiteInp
       return action({ type: "toggle-help" });
     case "r":
       return { type: "refresh" };
+    case "0":
+      return action({ type: "stats-set-view", view: "quad" });
     case "C":
       return action({ type: "stats-toggle-view", view: "calendar" });
     case "v":

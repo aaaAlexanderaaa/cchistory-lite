@@ -30,6 +30,7 @@ import {
   type LiteStatsState,
 } from "./stats-state.js";
 import { formatTuiUsd, renderTuiCacheHit } from "./stats-visuals.js";
+import { getStatsMenuItems, renderStatsActionDrawer } from "./stats-menu.js";
 import { clipLine, compact, displayWidth, formatCompactCount, padLine } from "./text.js";
 
 const WEEKDAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
@@ -108,7 +109,7 @@ export function renderCalendarView(
   const leftPad = Math.max(0, Math.floor((width - wallWidth) / 2));
   const padStr = " ".repeat(leftPad);
 
-  const roomy = budget >= 24;
+  const roomy = !stats.menuOpen && budget >= 24;
   if (roomy) lines.push("");
 
   // 1. Centered Month Axis with left/right overflow pan badges
@@ -224,14 +225,19 @@ export function renderCalendarView(
     lines.push(centerText(fullScale, width));
   }
 
-  if (budget - lines.length >= 6) lines.push("");
+  if (!stats.menuOpen && budget - lines.length >= 6) lines.push("");
 
   // 4. Focused Day Detail Strip (1 calm line)
   lines.push(renderFocusedDayStrip(focusedCell, calendar, stats, theme, palette, width));
 
-  // 5. Concise 2-col, 3-row Annual Summary Footer below divider
+  // 5. Bottom area: Tab Action Drawer when open (replaces footer without covering wall), else 2-col Annual Summary
   const remaining = budget - lines.length;
-  if (remaining >= 4) {
+  if (stats.menuOpen) {
+    if (remaining >= 3) {
+      const items = getStatsMenuItems(stats, data);
+      lines.push(...renderStatsActionDrawer(items, stats.menuCursor, width, remaining));
+    }
+  } else if (remaining >= 4) {
     lines.push(dim("─".repeat(Math.max(10, width))));
     lines.push(...renderCompactAnnualFooter(data, calendar, stats, theme, palette, width, remaining - 1));
   }

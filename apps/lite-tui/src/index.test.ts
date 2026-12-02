@@ -314,8 +314,12 @@ test("overlays open and close from the keyboard", async () => {
   await session.press("i");
   assert.match(lastFrame(session), /▸ Statistics/);
   assert.match(lastFrame(session), /By source/);
-  await session.press("\t");
+  await session.press("\x1b[C");
   assert.match(lastFrame(session), /By project/);
+  await session.press("\t");
+  assert.match(lastFrame(session), /▸ More Actions/);
+  await session.press("\x1b");
+  assert.doesNotMatch(lastFrame(session), /▸ More Actions/);
   await session.press("\x1b");
   assert.doesNotMatch(lastFrame(session), /▸ Statistics/);
 

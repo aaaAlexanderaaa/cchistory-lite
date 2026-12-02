@@ -7,15 +7,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.9.4] - 2026-12-01
-
 ### Added
 
-- Retired the built-in `builtin:antigravity-agent-4x` quota rule after
-  Antigravity fixed its default 4× subagent multiplier (scoped `--multiplier
-  antigravity:subagent,custom_agent=<factor>` overrides remain supported).
+- Unified `Tab` `More Actions` bottom drawer and unambiguous `0:Overview`
+  navigation across all TUI `stats` views (`0:Overview`, `Calendar`, `Matrix`,
+  `Sessions`, `Anomalies`, `Trace`, and `Calibrate`): bottom status bars show
+  only frequent core controls (`0/Esc overview` + `Tab more`), `Tab` opens the
+  bottom drawer with view switching pinned at the top and context-specific
+  secondary options with live values below the brick wall/charts without
+  obscuring them (`↑/↓ + Enter` or direct `[key]` trigger; lowercase `q` is
+  blocked while the drawer is open; `p` switches `Rules`/`Models` panes in
+  Calibrate; `onData` guards key/render errors against abrupt TUI exit).
 - Multi-host and rotated-backup usage digests (`cchistory-lite-usage-digest/v1`)
-  and centered `2×2` micro-treemap calendar view in CLI `stats` and TUI (`C:Calendar`):
+  and centered calendar heatmap view in CLI `stats` and TUI (`C:Calendar`):
   - Generic `--start` / `--end` time bounds (keeping `--from` / `--to` as
     equivalent aliases) and `--since` presets (`90d`, `180d`, `365d`, `year`,
     `YYYY`, `YYYY-MM`).
@@ -43,6 +47,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     (`←/→/↑/↓`, `H`/`L`, `PgUp`/`PgDn`), period stepping (`[`/`]`), Top 2
     category toggles (`1`–`2`), shared stats filter pinning (`Space`/`W`/`N`),
     and a clean 2-column annual summary footer.
+
+### Changed
+
+- Retired the built-in `builtin:antigravity-agent-4x` quota rule after
+  Antigravity fixed its default 4× subagent multiplier (scoped `--multiplier
+  antigravity:subagent,custom_agent=<factor>` overrides remain supported).
+
+## [0.9.4] - 2026-12-01
+
+### Added
 - Antigravity `agy` CLI (`~/.gemini/antigravity-cli`) and Antigravity IDE
   (`~/.gemini/antigravity-ide`) store discovery alongside the existing desktop
   app root (`~/.gemini/antigravity`), reusing the read-only SQLite/protobuf

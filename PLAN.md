@@ -29,6 +29,8 @@ Owner request & decisions (verbatim, 2026-12-01):
 > (Default stipple, non-yellow 3-palette cycling, and decluttered layout approved, 2026-12-02) 把 `stipple` 设为默认；蓝色之外的第 2 配色去掉黄色，支持 `sage` 绿 / `rose` 柔粉 / `teal` 薄荷青三组等明度色板（`p` 键 / `--calendar-palette` 实时切换对比）；页面采用「清爽分层」精简周边重复文字、隐藏空筛选行与无关 Quad 栏位、合并图例与密度尺、底部收敛为 2 栏 3 行摘要。
 >
 > (Sage default & Antigravity 4x rule retirement approved, 2026-12-02) 确认 `sage` 绿作为默认配色；注释掉内置 `builtin:antigravity-agent-4x` 规则并提交当前已验证改动。
+>
+> (Stats Tab bottom action drawer & 0:Overview navigation approved, 2026-12-02) 整个 Stats 模块统一区分常用与不常用按键：顶栏将 `Quad` 明确改为 `0:Overview`（`0` 键全 Stats 通用回总览，避免与 `q` 退出撞键），底栏精简为常用键 + `Tab more` + `0/Esc overview`；按 `Tab` 在图表/砖墙下方原地展开底部命令抽屉（切换视图置顶、打开时屏蔽小写 `q` 误退、外观类开关实时预览不遮挡上方图表；Calibrate 用 `p` 或 `Tab`→`p` 切 Rules/Models 栏），并给 `onData` 补上异常防闪退保护。
 
 Outcome:
 1. **Zero-store cross-host & rotated-backup usage digests (`cchistory-lite-usage-digest/v1`)**:

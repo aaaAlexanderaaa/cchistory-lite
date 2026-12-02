@@ -157,6 +157,9 @@ export interface LiteStatsState {
   calendarCompact: boolean;
   calendarCursorDate?: string;
   calendarPanWeek: number;
+  /** True while the bottom `Tab` secondary-actions drawer is open. */
+  menuOpen: boolean;
+  menuCursor: number;
   weekMode: UsageWeekMode;
   sortBy: UsageMatrixSort;
   barMetric: LiteStatsBarMetric;
@@ -230,7 +233,9 @@ export type LiteStatsAction =
   | { type: "stats-cal-toggle-compact" }
   | { type: "stats-cal-toggle-category"; slotIndex: number }
   | { type: "stats-cal-pin"; unit: "day" | "week" | "month" }
-  | { type: "stats-cal-jump"; edge: "first" | "last" };
+  | { type: "stats-cal-jump"; edge: "first" | "last" }
+  | { type: "stats-menu-toggle" }
+  | { type: "stats-menu-close" };
 
 export interface LiteStatsResolvedViewData {
   breakdown: UsageBreakdownSnapshot;
@@ -264,6 +269,8 @@ export function createLiteStatsState(model?: LiteBrowserModel): LiteStatsState {
     calendarCompact: false,
     calendarCursorDate: undefined,
     calendarPanWeek: 0,
+    menuOpen: false,
+    menuCursor: 0,
     weekMode: model?.pricingConfig?.quota?.week_mode ?? "rolling_7d",
     sortBy: "adjusted_cost",
     barMetric: "adjusted_cost",
@@ -439,9 +446,19 @@ export function reduceLiteStatsState(
     case "stats-focus-quadrant":
       return { ...clamped, view: "quad", activeQuadrant: action.quadrant };
     case "stats-set-view":
-      return { ...clamped, view: action.view, editing: undefined };
+      return { ...clamped, view: action.view, editing: undefined, menuOpen: false, menuCursor: 0 };
     case "stats-toggle-view":
-      return { ...clamped, view: clamped.view === action.view ? "quad" : action.view, editing: undefined };
+      return {
+        ...clamped,
+        view: clamped.view === action.view ? "quad" : action.view,
+        editing: undefined,
+        menuOpen: false,
+        menuCursor: 0,
+      };
+    case "stats-menu-toggle":
+      return { ...clamped, menuOpen: !clamped.menuOpen, menuCursor: clamped.menuOpen ? 0 : clamped.menuCursor };
+    case "stats-menu-close":
+      return clamped.menuOpen ? { ...clamped, menuOpen: false, menuCursor: 0 } : clamped;
     case "stats-cycle-anomalies-tab": {
       const idx = STATS_ANOMALIES_TABS.indexOf(clamped.anomaliesTab);
       const nextTab = STATS_ANOMALIES_TABS[(idx + 1) % STATS_ANOMALIES_TABS.length] ?? "anomalies";
@@ -460,6 +477,8 @@ export function reduceLiteStatsState(
         traceColPage: 0,
         cursors: { ...clamped.cursors, trace: 0 },
         editing: undefined,
+        menuOpen: false,
+        menuCursor: 0,
       };
       return clampStatsCursors(updated, resolveStatsViewData(model, updated));
     }

@@ -113,7 +113,51 @@ test("TUI C:Calendar defaults to stipple, cycles sage/rose/teal palettes, uses c
     assert.match(frame120, /Peak/u);
     assert.match(frame120, /Avg/u);
     assert.match(frame120, /▕/u, "focused day should have zero-shift focus frame");
-    assert.match(frame120, /p pal/u, "bottom status bar exposes palette shortcut");
+    assert.match(frame120, /0:Overview/u, "top bar labels overview tab with unambiguous 0 hotkey");
+    assert.match(frame120, /Tab more │ 0\/Esc overview/u, "bottom bar shows concise controls + 0/Esc overview");
+    assert.doesNotMatch(frame120, /u mode │ p pal/u, "secondary shortcuts stay inside Tab drawer instead of crowding bottom bar");
+
+    // Tab opens the bottom More Actions drawer below the brick wall with View Switcher pinned at top
+    const tabEffect = resolveLiteInputEffect(state, { input: "", name: "tab", ctrl: false, shift: false });
+    assert.equal(tabEffect.type, "action");
+    state = reduceLiteBrowserState(model, state, tabEffect.action);
+    assert.equal(state.stats.menuOpen, true);
+    // Lowercase `q` must NOT quit while the action menu is open
+    const qInMenu = resolveLiteInputEffect(state, { input: "q", ctrl: false, shift: false });
+    assert.notEqual(qInMenu.type, "exit", "lowercase q must not exit while More Actions drawer is open");
+    const menuFrame = renderLiteFrame(model, state, { width: 120, height: 36, now: Date.parse(nowIso) });
+    assert.match(menuFrame, /▸ More Actions/u);
+    assert.match(menuFrame, /❯ \[0\]\s+Overview/u, "View Switcher starts at top with [0] Overview");
+    assert.match(menuFrame, /\[u\]\s+Fill Style/u);
+    assert.match(menuFrame, /\[p\]\s+Palette/u);
+    assert.match(menuFrame, /Mon /u, "brick wall stays visible above bottom drawer");
+    // Direct hotkey inside open drawer (`u` and `p`) toggles live while keeping drawer open
+    state = reduceLiteBrowserState(model, state, { type: "stats-menu-exec", hotkey: "u" });
+    assert.equal(state.stats.calendarFillMode, "scaled");
+    assert.equal(state.stats.menuOpen, true, "display toggle keeps drawer open for live preview");
+    const menuP = resolveLiteInputEffect(state, { input: "p", ctrl: false, shift: false });
+    assert.equal(menuP.type, "action");
+    state = reduceLiteBrowserState(model, state, menuP.action);
+    assert.equal(state.stats.calendarPalette, "rose");
+    assert.equal(state.stats.menuOpen, true);
+    // Reset back to defaults and close drawer with Esc
+    state = reduceLiteBrowserState(model, state, { type: "stats-menu-exec", hotkey: "p" });
+    state = reduceLiteBrowserState(model, state, { type: "stats-menu-exec", hotkey: "p" });
+    state = reduceLiteBrowserState(model, state, { type: "stats-menu-exec", hotkey: "u" });
+    state = reduceLiteBrowserState(model, state, { type: "stats-menu-exec", hotkey: "u" });
+    const escMenu = resolveLiteInputEffect(state, { input: "", name: "escape", ctrl: false, shift: false });
+    assert.equal(escMenu.type, "action");
+    state = reduceLiteBrowserState(model, state, escMenu.action);
+    assert.equal(state.stats.menuOpen, false);
+    assert.equal(state.stats.calendarFillMode, "stipple");
+    assert.equal(state.stats.calendarPalette, "sage");
+
+    // Direct `0` key switches cleanly from Calendar to [0:Overview] (quad) and `C` returns to Calendar
+    const zeroEffect = resolveLiteInputEffect(state, { input: "0", ctrl: false, shift: false });
+    assert.equal(zeroEffect.type, "action");
+    const overviewState = reduceLiteBrowserState(model, state, zeroEffect.action);
+    assert.equal(overviewState.stats.view, "quad");
+    assert.match(renderLiteFrame(model, overviewState, { width: 120, height: 34, now: Date.parse(nowIso) }), /\[0:Overview\]/u);
 
     // Cycle color-by with `g`: source -> model
     const gEffect = resolveLiteInputEffect(state, { input: "g", ctrl: false, shift: false });

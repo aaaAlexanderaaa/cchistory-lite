@@ -175,50 +175,19 @@ function renderStatusMessageLine(state: LiteBrowserState, width: number): string
 
 function renderStatusBar(model: LiteBrowserModel, state: LiteBrowserState): string {
   if (state.overlay === "stats") {
-    if (state.stats.view === "calendar") {
-      return dim(
-        [
-          "stats/calendar",
-          "←↓↑→ day",
-          "H/L pan",
-          "[/] win",
-          "g by",
-          "M metric",
-          "u mode",
-          "p pal",
-          "D theme",
-          "z size",
-          "1-2 filter",
-        ].join(" │ "),
-      );
+    if (state.stats.menuOpen) {
+      return dim("stats/menu │ ↑/↓ select │ Enter run │ press [key] │ Tab/Esc close");
     }
-    const modeHint =
-      state.stats.view === "matrix"
-          ? "g group │ ←/→ cols"
-          : state.stats.view === "sessions"
-            ? "Enter open │ T trace"
-            : state.stats.view === "anomalies"
-              ? "g tab │ Enter trace │ O open"
-              : state.stats.view === "trace"
-                ? "f anom │ u sub │ ←/→ cols │ O open │ Esc back"
-                : "Space filter";
-    return dim(
-      [
-        `stats/${state.stats.view}`,
-        modeHint,
-        "C cal",
-        "o sort",
-        "M bar",
-        "S sess",
-        "a anom",
-        "v matrix",
-        "m rules",
-        "t/b win",
-        "c clear",
-        "i/Esc close",
-        "q quit",
-      ].join(" │ "),
-    );
+    const modeParts: Record<LiteBrowserState["stats"]["view"], readonly string[]> = {
+      calendar: ["stats/calendar", "←↓↑→ day", "[/] period", "g color", "Space/1-2 filter", "Tab more", "0/Esc overview"],
+      quad: ["stats/overview", "←/→/1-4 pane", "↑/↓ row", "Space filter", "C cal", "Tab more", "Esc close"],
+      matrix: ["stats/matrix", "↑/↓ row", "←/→ cols", "g group", "Tab more", "0/Esc overview"],
+      sessions: ["stats/sessions", "↑/↓ row", "Enter open", "T trace", "Tab more", "0/Esc overview"],
+      anomalies: ["stats/anomalies", "↑/↓ row", "Enter trace", "g tab", "Tab more", "0/Esc overview"],
+      trace: ["stats/trace", "↑/↓ call", "←/→ cols", "f anom", "Tab more", "Esc back"],
+      multipliers: ["stats/calibrate", "↑/↓ row", "Space/+/- edit", "p pane", "Tab more", "0/Esc overview"],
+    };
+    return dim(modeParts[state.stats.view].join(" │ "));
   }
   const parts: string[] = [];
   if (state.overlay !== "none") parts.push(`overlay: ${state.overlay}`);
@@ -733,8 +702,8 @@ function renderHelpOverlay(width: number, contentHeight: number): string[] {
     `    ${bold("/")} search (${bold("Ctrl+F")} toggle +replies)   ${bold("i")} stats    ${bold("s")} sources   ${bold("?")} help`,
     `    ${bold("y")} copy resume cmd    ${bold("Y")} copy turn Q&A    ${bold("R")} quit & print resume   ${bold("T")} call trace`,
     `    ${bold("r")} refresh the snapshot from disk   ${bold("q")} quit`,
-    `    ${bold("Stats (i)")}: ${bold("←/→/Tab/1-4")} quad · ${bold("C")} calendar · ${bold("Space")} filter · ${bold("o")} sort · ${bold("M")} bar/metric · ${bold("S")} sessions · ${bold("a")} anomalies · ${bold("v")} matrix · ${bold("m")} calibrate · ${bold("E")} export`,
-    `    ${bold("Calendar (C)")}: ${bold("←/→/↑/↓")} day · ${bold("H/L")} pan · ${bold("[/]")} shift · ${bold("g")} color · ${bold("u")} solid/stipple/flat · ${bold("D")} dark/light · ${bold("z")} 3×1/2×1/1×1 · ${bold("1-2")} filter · ${bold("Space/W/N")} pin`,
+    `    ${bold("Stats (i)")}: ${bold("0")} overview · ${bold("←/→/1-4")} pane · ${bold("Space")} filter · ${bold("C")} calendar · ${bold("Tab")} view & action menu · ${bold("Esc")} back`,
+    `    ${bold("Calendar (C)")}: ${bold("←/↓/↑/→")} day · ${bold("[/]")} period · ${bold("g")} color · ${bold("Space/1-2")} filter · ${bold("Tab")} more · ${bold("0/Esc")} overview`,
     "",
     bold("  Lite guarantees"),
     muted("    Reads native tool history only. Never opens or creates ~/.cchistory."),

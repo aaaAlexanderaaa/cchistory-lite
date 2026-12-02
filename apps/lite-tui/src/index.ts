@@ -682,12 +682,33 @@ async function runInteractive(options: InteractiveOptions): Promise<number> {
     deferNavigationPaint = keys.length > 1;
     try {
       for (const key of keys) {
-        handleKey(key);
+        const prevState = state;
+        try {
+          handleKey(key);
+        } catch (error) {
+          state = reduceLiteBrowserState(model, prevState, {
+            type: "set-status",
+            status: { kind: "error", text: `Action failed: ${errorMessage(error)}` },
+          });
+          pendingPaint = false;
+          try {
+            paint(true);
+          } catch {
+            // Keep session alive even if a single repaint throws.
+          }
+        }
         if (finished) return;
       }
     } finally {
       deferNavigationPaint = false;
-      flushDeferredPaint();
+      try {
+        flushDeferredPaint();
+      } catch (error) {
+        state = reduceLiteBrowserState(model, state, {
+          type: "set-status",
+          status: { kind: "error", text: `Render failed: ${errorMessage(error)}` },
+        });
+      }
     }
     if (decoder.pending.startsWith("\x1b")) {
       escapeTimer = setTimeout(() => {

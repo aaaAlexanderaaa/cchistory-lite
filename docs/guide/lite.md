@@ -524,7 +524,19 @@ open the Matrix breakdown table (`g` cycles `Project × Model` / `Model × Time`
 `←/→` toggles columns on narrow terminals, and a pinned bottom inspector shows the
 selected row's complete untruncated labels and metrics), `S` to
 open the Top Sessions ranking (`Enter` jumps directly into that session in the
-browser, and `i` returns to the preserved stats view), `m` to open the two-pane Calibrate view (`Tab` switches between the top `Rules` pane — toggle built-in or custom rules with `Space`, step with `+`/`-`, edit with `e`, add with `a`/`n`, toggle all built-in rules with `B` — and the bottom `Models` pane, which shows editable `Base×`, blended `Avg×`, and matched-rule cost shares by default and expands `In×/CR×/CW×/Out×/R×` on `x`, plus `0`/`1`/`u`, `a` alias, `e` value, `R` reset), `E` to export a clean `cchistory-lite-pricing/v2` rule config JSON
+browser, and `i` returns to the preserved stats view), `0` (or `Esc` from any
+stats subview) to return directly to `0:Overview`, `Tab` in any stats view to
+open the bottom `More Actions` drawer (view switcher pinned at top, followed by
+context-aware secondary controls with live values and plain explanations —
+navigate with `↑/↓ + Enter` or press the shown `[key]` while the drawer stays
+open below the brick wall/charts for live preview; lowercase `q` is blocked from
+exiting while the drawer is open, and `Tab` or `Esc` closes it, keeping bottom
+status bars concise with frequent core keys only), `m` to open the two-pane
+Calibrate view (`p` or `Tab` → `p` switches between the top `Rules` pane — toggle built-in or custom
+rules with `Space`, step with `+`/`-`, edit with `e`, add with `a`/`n`, toggle
+all built-in rules with `B` — and the bottom `Models` pane, which shows editable
+`Base×`, blended `Avg×`, and matched-rule cost shares by default and expands
+`In×/CR×/CW×/Out×/R×` on `x`, plus `0`/`1`/`u`, `a` alias, `e` value, `R` reset), `E` to export a clean `cchistory-lite-pricing/v2` rule config JSON
 (checked against `.cchistory`, `cchistory.sqlite`, symlinks, and native source
 roots), `C` to open the Calendar brick-wall view (centered Mon–Sun horizontal
 1/8th-block bricks up to 1 year, never wrapping, horizontal pan with `←/→/↑/↓`

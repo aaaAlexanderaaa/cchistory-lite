@@ -29,6 +29,7 @@ import {
   type LiteStatsAction,
   type LiteStatsState,
 } from "./stats-state.js";
+import { getStatsMenuItems } from "./stats-menu.js";
 
 export type LiteFocusPane = "projects" | "turns" | "detail" | "conversation";
 /** What the left pane lists: linked projects, or top-level sessions. */
@@ -120,6 +121,8 @@ export type LiteBrowserAction =
   | { type: "open-stats-session" }
   | { type: "open-stats-trace" }
   | { type: "exit-stats-trace" }
+  | { type: "stats-menu-move"; delta: number }
+  | { type: "stats-menu-exec"; hotkey?: string }
   | LiteStatsAction;
 
 export interface LiteSearchGroup {
@@ -160,6 +163,32 @@ export function reduceLiteBrowserState(
   state: LiteBrowserState,
   action: LiteBrowserAction,
 ): LiteBrowserState {
+  if (action.type === "stats-menu-move") {
+    if (!state.stats.menuOpen) return state;
+    const items = getStatsMenuItems(state.stats, resolveStatsViewData(model, state.stats));
+    if (items.length === 0) return state;
+    const nextCursor = Math.max(0, Math.min(items.length - 1, state.stats.menuCursor + action.delta));
+    return { ...state, stats: { ...state.stats, menuCursor: nextCursor } };
+  }
+  if (action.type === "stats-menu-exec") {
+    if (!state.stats.menuOpen) return state;
+    const items = getStatsMenuItems(state.stats, resolveStatsViewData(model, state.stats));
+    if (items.length === 0) return { ...state, stats: { ...state.stats, menuOpen: false, menuCursor: 0 } };
+    let targetIdx = Math.max(0, Math.min(items.length - 1, state.stats.menuCursor));
+    if (action.hotkey !== undefined) {
+      const matchIdx = items.findIndex((item) => item.matchKey === action.hotkey);
+      if (matchIdx < 0) return state;
+      targetIdx = matchIdx;
+    }
+    const chosen = items[targetIdx]!;
+    const next = reduceLiteBrowserState(model, state, chosen.action);
+    if (next.overlay !== "stats" || next.stats.editing || !chosen.keepOpen) {
+      return { ...next, stats: { ...next.stats, menuOpen: false, menuCursor: 0 } };
+    }
+    const nextItems = getStatsMenuItems(next.stats, resolveStatsViewData(model, next.stats));
+    const clampedCursor = Math.max(0, Math.min(Math.max(0, nextItems.length - 1), targetIdx));
+    return { ...next, stats: { ...next.stats, menuOpen: true, menuCursor: clampedCursor } };
+  }
   if (action.type.startsWith("stats-")) {
     const nextStats = reduceLiteStatsState(model, state.stats, action as LiteStatsAction);
     return {
@@ -169,7 +198,10 @@ export function reduceLiteBrowserState(
       overlayScrollOffset: 0,
     };
   }
-  const coreAction = action as Exclude<LiteBrowserAction, LiteStatsAction>;
+  const coreAction = action as Exclude<
+    LiteBrowserAction,
+    LiteStatsAction | { type: "stats-menu-move"; delta: number } | { type: "stats-menu-exec"; hotkey?: string }
+  >;
   switch (coreAction.type) {
     case "focus-next":
     case "focus-previous": {
@@ -267,7 +299,10 @@ export function reduceLiteBrowserState(
         ...state,
         overlay: "none",
         overlayScrollOffset: 0,
-        stats: state.stats.editing ? { ...state.stats, editing: undefined } : state.stats,
+        stats:
+          state.stats.editing || state.stats.menuOpen
+            ? { ...state.stats, editing: undefined, menuOpen: false, menuCursor: 0 }
+            : state.stats,
       };
     case "cycle-stats-dimension": {
       const nextStats = reduceLiteStatsState(model, state.stats, { type: "stats-cycle-quadrant" });
@@ -325,12 +360,12 @@ export function reduceLiteBrowserState(
           ...state,
           overlay: "none",
           overlayScrollOffset: 0,
-          stats: { ...state.stats, view: "quad", traceReturnOverlay: "stats" },
+          stats: { ...state.stats, view: "quad", traceReturnOverlay: "stats", menuOpen: false, menuCursor: 0 },
         };
       }
       return {
         ...state,
-        stats: { ...state.stats, view: state.stats.traceReturnView },
+        stats: { ...state.stats, view: state.stats.traceReturnView, menuOpen: false, menuCursor: 0 },
       };
   }
 }
@@ -423,10 +458,12 @@ function openSelectedStatsSession(model: LiteBrowserModel, state: LiteBrowserSta
 }
 
 function toggleOverlay(state: LiteBrowserState, overlay: Exclude<LiteOverlay, "none">): LiteBrowserState {
+  const nextOverlay = state.overlay === overlay ? "none" : overlay;
   return {
     ...state,
-    overlay: state.overlay === overlay ? "none" : overlay,
+    overlay: nextOverlay,
     overlayScrollOffset: 0,
+    stats: state.stats.menuOpen ? { ...state.stats, menuOpen: false, menuCursor: 0 } : state.stats,
   };
 }
 

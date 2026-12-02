@@ -84,12 +84,12 @@ test("Plan A 2x2 dashboard displays all four dimensions and cross-filters via Sp
   assert.ok(bottomRowHeading && bottomRowHeading.indexOf("By day") < bottomRowHeading.indexOf("By model"));
   assert.ok(frameLines.indexOf(topRowHeading) < frameLines.indexOf(bottomRowHeading));
 
-  // Tab and right-arrow advance focus in visual reading order: source -> project -> day -> model -> source
-  state = pressKeys(model, state, "\t");
+  // Right-arrow / l advance focus in visual reading order: source -> project -> day -> model -> source
+  state = pressKeys(model, state, "\x1b[C");
   assert.match(renderLiteFrame(model, state, { width: 120, height: 36 }), /▸ By project/);
   state = pressKeys(model, state, "\x1b[C");
   assert.match(renderLiteFrame(model, state, { width: 120, height: 36 }), /▸ By day/);
-  state = pressKeys(model, state, "\t");
+  state = pressKeys(model, state, "l");
   assert.match(renderLiteFrame(model, state, { width: 120, height: 36 }), /▸ By model/);
   state = pressKeys(model, state, "\x1b[C");
   assert.match(renderLiteFrame(model, state, { width: 120, height: 36 }), /▸ By source/);
@@ -98,6 +98,15 @@ test("Plan A 2x2 dashboard displays all four dimensions and cross-filters via Sp
   assert.match(renderLiteFrame(model, state, { width: 120, height: 36 }), /▸ By model/);
   state = pressKeys(model, state, "\x1b[D");
   assert.match(renderLiteFrame(model, state, { width: 120, height: 36 }), /▸ By day/);
+
+  // Tab opens the unified bottom More Actions drawer with view switching at top, and Esc closes it
+  state = pressKeys(model, state, "\t");
+  assert.equal(state.stats.menuOpen, true);
+  const drawerFrame = renderLiteFrame(model, state, { width: 120, height: 36 });
+  assert.match(drawerFrame, /▸ More Actions/);
+  assert.match(drawerFrame, /❯ \[C\]\s+Calendar/);
+  state = pressKeys(model, state, "\x1b");
+  assert.equal(state.stats.menuOpen, false);
 
   // Keys 1-4 jump directly to source, project, day, model
   state = pressKeys(model, state, "2");
@@ -231,8 +240,13 @@ test("m calibration view manages rules pane, collapsible parts, aliases, and quo
   assert.ok(state.stats.ruleOverrides.some((r) => r.id?.startsWith("tui:") && r.multiply === 2));
   assert.match(renderLiteFrame(model, state, { width: 120, height: 36 }), /tui:rule-\d+ \d+%/);
 
-  // Switch to Models pane with Tab; compact mode edits single overall multiplier (+)
-  state = pressKeys(model, state, "\t");
+  // Switch to Models pane via Tab drawer (`Tab` + `p`) or direct `p`; compact mode edits single overall multiplier (+)
+  state = pressKeys(model, state, "\tp");
+  assert.equal(state.stats.menuOpen, false);
+  assert.equal(state.stats.calibrateSection, "models");
+  state = pressKeys(model, state, "p");
+  assert.equal(state.stats.calibrateSection, "rules");
+  state = pressKeys(model, state, "p");
   assert.equal(state.stats.calibrateSection, "models");
   state = pressKeys(model, state, "+");
   const modifiedModels = Object.keys(state.stats.multiplierOverrides);

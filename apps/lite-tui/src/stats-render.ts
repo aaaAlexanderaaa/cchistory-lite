@@ -38,6 +38,7 @@ import type { LiteBrowserState } from "./state.js";
 import { renderAnomaliesView } from "./stats-anomalies-render.js";
 import { renderCalendarView } from "./stats-calendar-render.js";
 import { renderMatrixView } from "./stats-matrix-render.js";
+import { getStatsMenuItems, renderStatsActionDrawer } from "./stats-menu.js";
 import { renderTraceView } from "./stats-trace-render.js";
 import {
   STATS_MULTIPLIER_COLUMNS,
@@ -115,22 +116,32 @@ export function renderStatsDashboard(
     lines.push(renderFilterOrEditBar(data, stats, width));
   }
 
-  const reserveLegend = contentHeight >= 10 && stats.view !== "calendar";
+  const reserveLegend = contentHeight >= 10 && stats.view !== "calendar" && !stats.menuOpen;
   const bodyBudget = Math.max(4, contentHeight - lines.length - (reserveLegend ? 1 : 0));
   if (stats.view === "calendar") {
     lines.push(...renderCalendarView(data, stats, width, bodyBudget));
-  } else if (stats.view === "matrix") {
-    lines.push(...renderMatrixView(data, stats, width, bodyBudget));
-  } else if (stats.view === "sessions") {
-    lines.push(...renderTopSessionsView(data, stats, width, bodyBudget));
-  } else if (stats.view === "anomalies") {
-    lines.push(...renderAnomaliesView(data, stats, width, bodyBudget));
-  } else if (stats.view === "trace") {
-    lines.push(...renderTraceView(data, stats, width, bodyBudget));
-  } else if (stats.view === "multipliers") {
-    lines.push(...renderMultipliersView(data, stats, width, bodyBudget));
   } else {
-    lines.push(...renderQuadDashboard(data, stats, width, bodyBudget));
+    const showDrawer = stats.menuOpen && bodyBudget >= 10;
+    const drawerBudget = showDrawer ? Math.min(9, Math.max(5, Math.floor(bodyBudget * 0.42))) : 0;
+    const viewBudget = Math.max(4, bodyBudget - drawerBudget);
+    const viewLines =
+      stats.view === "matrix"
+        ? renderMatrixView(data, stats, width, viewBudget)
+        : stats.view === "sessions"
+          ? renderTopSessionsView(data, stats, width, viewBudget)
+          : stats.view === "anomalies"
+            ? renderAnomaliesView(data, stats, width, viewBudget)
+            : stats.view === "trace"
+              ? renderTraceView(data, stats, width, viewBudget)
+              : stats.view === "multipliers"
+                ? renderMultipliersView(data, stats, width, viewBudget)
+                : renderQuadDashboard(data, stats, width, viewBudget);
+    lines.push(...viewLines);
+    if (showDrawer) {
+      while (lines.length < contentHeight - drawerBudget) lines.push("");
+      lines.splice(contentHeight - drawerBudget);
+      lines.push(...renderStatsActionDrawer(getStatsMenuItems(stats, data), stats.menuCursor, width, drawerBudget));
+    }
   }
   if (reserveLegend) {
     while (lines.length < contentHeight - 1) lines.push("");
@@ -175,7 +186,7 @@ function renderAbbrevLegendLine(width: number): string {
 }
 
 function renderHeaderLine(stats: LiteStatsState, data: LiteStatsResolvedViewData, width: number): string {
-  const quadTab = stats.view === "quad" ? bold(cyan("[Quad]")) : dim("Quad");
+  const quadTab = stats.view === "quad" ? bold(cyan("[0:Overview]")) : dim("0:Overview");
   const calTab = stats.view === "calendar" ? bold(cyan("[C:Calendar]")) : dim("C:Cal");
   const matrixTab = stats.view === "matrix" ? bold(cyan("[v:Matrix]")) : dim("v:Matrix");
   const sessionsTab = stats.view === "sessions" ? bold(cyan("[S:Sessions]")) : dim("S:Sessions");
@@ -404,23 +415,20 @@ function renderFilterOrEditBar(
         : undefined;
   const prefixMeta = mergeTag ? `${mergeTag}  ` : "";
   if (hasActiveStatsFilters(stats)) {
-    const hint = dim(" (c clear · C cal · S sess · a anom · v matrix · m cal)");
+    const hint = dim(" (c clear · Tab more)");
     return clipLine(`  ${prefixMeta}${cyan(`Filters: ${chips.join(" · ")}`)}${rulesTag ? `  ${rulesTag}` : ""}${hint}`, width);
   }
   if (unpriced.length > 0) {
     return clipLine(
-      `  ${prefixMeta}${warning(`Unpriced models (${unpriced.length}): ${unpriced.slice(0, 3).join(", ")}`)}${rulesTag ? `  ${rulesTag}` : ""}  ${dim("m calibrate · C cal · E export")}`,
+      `  ${prefixMeta}${warning(`Unpriced models (${unpriced.length}): ${unpriced.slice(0, 3).join(", ")}`)}${rulesTag ? `  ${rulesTag}` : ""}  ${dim("m calibrate · Tab more")}`,
       width,
     );
   }
   if (rulesTag) {
-    return clipLine(
-      `  ${prefixMeta}${rulesTag}  ${dim("←/→/Tab/1-4 quad · C cal · Space filter · o sort · M bar · S sess · a anom · v matrix · m cal")}`,
-      width,
-    );
+    return clipLine(`  ${prefixMeta}${rulesTag}  ${dim("←/→/1-4 pane · Space filter · Tab more actions")}`, width);
   }
   return clipLine(
-    `${prefixMeta ? `  ${prefixMeta}` : "  "}${dim("←/→/Tab/1-4 quad · C calendar · Space filter · o sort · M bar · S sessions · a anom · v matrix · m calibrate")}`,
+    `${prefixMeta ? `  ${prefixMeta}` : "  "}${dim("←/→/1-4 pane · Space filter · C calendar · Tab more actions")}`,
     width,
   );
 }
@@ -631,8 +639,8 @@ function renderMultipliersView(
     clipLine(
       dim(
         rulesFocused
-          ? "  Tab models · Space toggle · +/- step · e edit · a/n add · d off/del · B builtin · x parts · $ quota · E export · R reset"
-          : `  Tab rules · +/- step · 0/1/u set · a alias · e edit · x ${expanded ? "hide" : "show"} parts${expanded ? " · ←/→ col" : ""} · B builtin · n rule · E export · R reset`,
+          ? "  p models pane · Space toggle · +/- step · Tab more actions"
+          : `  p rules pane · +/- step · 0/1/u set${expanded ? " · ←/→ col" : ""} · Tab more actions`,
       ),
       width,
     ),

@@ -401,10 +401,14 @@ test("Enter on the detail pane requests the session context before drilling", as
   });
 });
 
-test("Tab cycles the stats dimension while the stats overlay is open", async () => {
+test("Tab toggles the Stats More Actions drawer and right arrow cycles quadrants while the stats overlay is open", async () => {
   const model = await buildModel();
   const state = apply(model, createLiteBrowserState(model), { type: "toggle-stats" });
   assert.deepEqual(resolveLiteInputEffect(state, { input: "", name: "tab" }), {
+    type: "action",
+    action: { type: "stats-menu-toggle" },
+  });
+  assert.deepEqual(resolveLiteInputEffect(state, { input: "", name: "right" }), {
     type: "action",
     action: { type: "cycle-stats-dimension" },
   });
