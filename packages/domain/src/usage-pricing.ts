@@ -12,7 +12,7 @@ import type {
   UsageStatsRollup,
 } from "./index.js";
 
-export type UsageTimePreset = "all" | "today" | "24h" | "7d" | "30d" | "week" | "month";
+export type UsageTimePreset = "all" | "today" | "24h" | "7d" | "30d" | "90d" | "180d" | "365d" | "week" | "month" | "year";
 export type UsageTimeBucket = "hour" | "hour_of_day" | "day" | "week" | "month";
 export type UsageWeekMode = "rolling_7d" | "iso_week" | "custom_reset";
 export type UsageMatrixSort = "adjusted_cost" | "list_cost" | "tokens" | "turns" | "label";
@@ -318,8 +318,11 @@ export interface UsageBreakdownSnapshot {
   by_project: UsageStatsRollup;
   by_model: UsageStatsRollup;
   by_source: UsageStatsRollup;
+  by_host?: UsageStatsRollup;
+  by_role?: UsageStatsRollup;
   by_time: UsageStatsRollup;
   by_session?: UsageStatsRollup;
+  digest_merge?: import("./usage-digest.js").UsageDigestMergeSummary;
   matrix?: UsageMatrixResult;
   model_resolutions: ModelPricingResolution[];
   /** Built-in and user-configured rules evaluated for this breakdown, with match counts and cost impact. */

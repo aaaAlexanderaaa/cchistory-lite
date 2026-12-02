@@ -15,6 +15,7 @@ export {
   compareUsageRollupRows,
   extractUnfilteredUsageRows,
   filterUsageRows,
+  formatExecutionRoleLabel,
   hasAnyTokenUsage,
   resolveSessionTokenUsage,
   resolveSessionUsageMetrics,
@@ -32,12 +33,40 @@ export {
   type TurnUsageProjection,
 } from "./usage.js";
 export {
+  buildMatrixFromRows,
+  buildOverviewFromRows,
+  buildRollupFromRows,
   computeUsageBreakdown,
+  computeUsageBreakdownFromRows,
   computeUsageMatrix,
   computeUsageOverview,
   computeUsageRollup,
   countExcludedZeroTokenTurns,
 } from "./usage-breakdown.js";
+export {
+  buildUsageDigestV1,
+  parseUsageDigestInput,
+  type BuildUsageDigestOptions,
+} from "./usage-digest.js";
+export {
+  mergeUsageSourcesToRows,
+  type DigestInputRecord,
+  type MergeUsageSourcesOptions,
+} from "./usage-digest-merge.js";
+export {
+  CALENDAR_OTHER_COLOR_SLOT,
+  CALENDAR_TOP_CATEGORY_SLOTS,
+  MAX_CALENDAR_DAYS,
+  allocateBrickBarCells,
+  allocateBrickColumnSlots,
+  buildUsageCalendar,
+  dayKeyToUtcDayNumber,
+  isValidDayKey,
+  shiftCalendarWindow,
+  utcDayNumberToDayKey,
+  utcDayNumberToIsoWeekday,
+  type BuildUsageCalendarOptions,
+} from "./usage-calendar.js";
 export {
   BUILTIN_MODEL_PRICING_CATALOG,
   DEFAULT_MODEL_ALIASES,

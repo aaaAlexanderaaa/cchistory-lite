@@ -6,15 +6,31 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
-import type { UsagePricingConfig, UsageTimePreset } from "@cchistory/domain";
+import type {
+  UsageCalendarColorBy,
+  UsageCalendarFillMode,
+  UsageCalendarMetric,
+  UsageCalendarPalette,
+  UsageCalendarTheme,
+  UsagePricingConfig,
+  UsageTimePreset,
+} from "@cchistory/domain";
 import {
+  buildLiveSnapshot,
   buildPricingConfigTemplate,
+  collectLocalProjectGitRemotes,
+  createMergedUsageDataset,
   formatScanGuardWarning,
+  loadUsageDigests,
   mergeUsagePricingConfigs,
+  parseDateEnd,
+  parseDateOrRelativeStart,
   parseUsagePricingInput,
+  resolveUsageTimezone,
   scanLiteHistory,
   type LiteSourceRoot,
   type LiveHistorySnapshot,
+  type MergedUsageDataset,
   type ScanLiteHistoryOptions,
 } from "@cchistory/live-runtime";
 import { copyTextToClipboard, type ClipboardCopyResult } from "./clipboard.js";
@@ -69,6 +85,11 @@ export interface LiteTuiIo {
 interface ParsedArgs {
   sourceRoots: LiteSourceRoot[];
   sourceRefs: string[];
+  homeDirOverride?: string;
+  hostId?: string;
+  withGit: boolean;
+  digestPaths: string[];
+  noLocal: boolean;
   directoryScope?: string;
   safeMode: boolean;
   limitFiles?: number;
@@ -76,7 +97,19 @@ interface ParsedArgs {
   noBuiltinRules: boolean;
   quotaUsd?: number;
   openStats: boolean;
+  openCalendar: boolean;
   statsSince?: UsageTimePreset;
+  statsStartRaw?: string;
+  statsEndRaw?: string;
+  statsFromRaw?: string;
+  statsToRaw?: string;
+  statsSinceRaw?: string;
+  calendarColorBy?: UsageCalendarColorBy;
+  calendarMetric?: UsageCalendarMetric;
+  calendarFillMode?: UsageCalendarFillMode;
+  calendarTheme?: UsageCalendarTheme;
+  calendarPalette?: UsageCalendarPalette;
+  calendarLayout?: "3x1" | "2x1" | "1x1";
   projectRef?: string;
   sessionRef?: string;
   turnRef?: string;
@@ -155,8 +188,10 @@ export async function runLiteTui(argv: string[], io: LiteTuiIo = defaultIo()): P
       parsed.noBuiltinRules,
     );
     const scan = io.scan ?? scanLiteHistory;
+    const effectiveHomeDir = parsed.homeDirOverride ?? io.homeDir;
+    const effectiveHostId = parsed.hostId ?? io.hostname ?? os.hostname();
     const scanOptions: ScanLiteHistoryOptions = {
-      homeDir: io.homeDir,
+      homeDir: effectiveHomeDir,
       hostname: io.hostname,
       sourceRoots: parsed.sourceRoots,
       sourceRefs: parsed.sourceRefs,
@@ -175,15 +210,48 @@ export async function runLiteTui(argv: string[], io: LiteTuiIo = defaultIo()): P
         : undefined,
     };
 
-    const snapshot = await scan(scanOptions);
+    const loadDataset = async (snap: LiveHistorySnapshot | undefined): Promise<MergedUsageDataset | undefined> => {
+      if (parsed.digestPaths.length === 0 && !parsed.noLocal) return undefined;
+      const digests = await loadUsageDigests(parsed.digestPaths, {
+        cwd: io.cwd,
+        homeDir: effectiveHomeDir,
+      }).catch((error) => {
+        throw new TuiUsageError(error instanceof Error ? error.message : String(error));
+      });
+      const localGitRemotes = parsed.withGit && snap ? await collectLocalProjectGitRemotes(snap) : undefined;
+      return createMergedUsageDataset({
+        snapshot: parsed.noLocal ? undefined : snap,
+        localHostId: effectiveHostId,
+        localProjectGitRemotes: localGitRemotes,
+        digests,
+      });
+    };
+
+    const makeEmptySnapshot = (): LiveHistorySnapshot => {
+      const nowIso = new Date(io.now?.() ?? Date.now()).toISOString();
+      return buildLiveSnapshot({
+        host: {
+          id: effectiveHostId,
+          hostname: effectiveHostId,
+          os: process.platform,
+          first_seen: nowIso,
+          last_seen: nowIso,
+        },
+        sources: [],
+      });
+    };
+
+    const snapshot = parsed.noLocal ? makeEmptySnapshot() : await scan(scanOptions);
+    const mergedUsage = await loadDataset(parsed.noLocal ? undefined : snapshot);
     const includeSessionRefs = parsed.sessionRef ? [parsed.sessionRef] : undefined;
     const model = new LiteBrowserModel(snapshot, {
       includeSessionRefs,
       pricingConfig,
       quotaLimitUsd: parsed.quotaUsd,
       directoryScope: parsed.directoryScope,
+      mergedUsage,
     });
-    const state = applyEntryPoints(model, createLiteBrowserState(model), parsed);
+    const state = applyEntryPoints(model, createLiteBrowserState(model), parsed, io.now?.());
 
     if (!io.isInteractiveTerminal) {
       io.stdout(`${renderLiteFrame(model, state, resolveDimensions(io))}\n`);
@@ -200,6 +268,9 @@ export async function runLiteTui(argv: string[], io: LiteTuiIo = defaultIo()): P
       pricingConfig,
       quotaLimitUsd: parsed.quotaUsd,
       directoryScope: parsed.directoryScope,
+      noLocal: parsed.noLocal,
+      loadDataset,
+      makeEmptySnapshot,
     });
   } catch (error) {
     io.stderr(`${errorMessage(error)}\n`);
@@ -219,6 +290,9 @@ interface InteractiveOptions {
   pricingConfig?: UsagePricingConfig;
   quotaLimitUsd?: number;
   directoryScope?: string;
+  noLocal?: boolean;
+  loadDataset?: (snap: LiveHistorySnapshot | undefined) => Promise<MergedUsageDataset | undefined>;
+  makeEmptySnapshot?: () => LiveHistorySnapshot;
 }
 
 async function runInteractive(options: InteractiveOptions): Promise<number> {
@@ -307,13 +381,18 @@ async function runInteractive(options: InteractiveOptions): Promise<number> {
     dispatch({ type: "set-status", status: { kind: "busy", text: "Refreshing from native source data…" } });
     const refreshWarnings: string[] = [];
     try {
-      const replacement = await scan({
-        ...scanOptions,
-        onProgress: undefined,
-        onScanGuardEvent: (event) => {
-          if (event.type === "warn") refreshWarnings.push(formatScanGuardWarning(event.assessment));
-        },
-      });
+      const replacement = options.noLocal
+        ? (options.makeEmptySnapshot?.() ?? model.snapshot)
+        : await scan({
+            ...scanOptions,
+            onProgress: undefined,
+            onScanGuardEvent: (event) => {
+              if (event.type === "warn") refreshWarnings.push(formatScanGuardWarning(event.assessment));
+            },
+          });
+      const mergedUsage = options.loadDataset
+        ? await options.loadDataset(options.noLocal ? undefined : replacement)
+        : undefined;
       // Assign only after the rescan resolves: a failed refresh must leave the
       // previous complete snapshot in place. A scan-guard refusal rejects the
       // same way, so it keeps the previous snapshot too.
@@ -322,6 +401,7 @@ async function runInteractive(options: InteractiveOptions): Promise<number> {
         pricingConfig: options.pricingConfig,
         quotaLimitUsd: options.quotaLimitUsd,
         directoryScope: options.directoryScope,
+        mergedUsage,
       });
       state = createLiteBrowserState(model);
       dispatch({
@@ -676,14 +756,76 @@ function applyEntryPoints(
   model: LiteBrowserModel,
   initial: LiteBrowserState,
   parsed: ParsedArgs,
+  nowMs?: number,
 ): LiteBrowserState {
   let state = initial;
   if (parsed.projectRef) state = reduceLiteBrowserState(model, state, { type: "open-project-ref", ref: parsed.projectRef });
   if (parsed.sessionRef) state = reduceLiteBrowserState(model, state, { type: "open-session-ref", ref: parsed.sessionRef });
   if (parsed.turnRef) state = reduceLiteBrowserState(model, state, { type: "open-turn-ref", ref: parsed.turnRef });
   if (parsed.searchQuery) state = reduceLiteBrowserState(model, state, { type: "open-search", query: parsed.searchQuery });
-  if (parsed.openStats || parsed.statsSince) {
-    state = reduceLiteBrowserState(model, state, { type: "open-stats", timePreset: parsed.statsSince });
+
+  const tz = resolveUsageTimezone(model.defaultTimezone);
+  const weekMode = model.pricingConfig?.quota?.week_mode ?? "rolling_7d";
+  const timeOpts = { timezone: tz, week_mode: weekMode, now_ms: nowMs ?? Date.now() };
+  let startDate: string | undefined;
+  let endDate: string | undefined;
+  let timePreset = parsed.statsSince;
+
+  if (parsed.statsSinceRaw && !timePreset) {
+    const b = parseDateOrRelativeStart(parsed.statsSinceRaw, timeOpts);
+    if (b.preset) timePreset = b.preset;
+    else {
+      startDate = b.after_date;
+      endDate = b.before_date;
+    }
+  }
+  const effectiveStartRaw = parsed.statsStartRaw ?? parsed.statsFromRaw;
+  if (effectiveStartRaw) {
+    const b = parseDateOrRelativeStart(effectiveStartRaw, timeOpts);
+    startDate = b.after_date;
+    if (b.before_date !== undefined) endDate = b.before_date;
+  }
+  const effectiveEndRaw = parsed.statsEndRaw ?? parsed.statsToRaw;
+  if (effectiveEndRaw) {
+    const b = parseDateEnd(effectiveEndRaw, timeOpts);
+    endDate = b.before_date;
+  }
+
+  if (
+    parsed.openStats ||
+    parsed.openCalendar ||
+    parsed.noLocal ||
+    timePreset ||
+    startDate ||
+    endDate ||
+    parsed.calendarColorBy ||
+    parsed.calendarMetric ||
+    parsed.calendarFillMode ||
+    parsed.calendarTheme ||
+    parsed.calendarPalette ||
+    parsed.calendarLayout
+  ) {
+    state = reduceLiteBrowserState(model, state, {
+      type: "open-stats",
+      timePreset,
+      ...(parsed.openCalendar ||
+      parsed.calendarColorBy ||
+      parsed.calendarMetric ||
+      parsed.calendarFillMode ||
+      parsed.calendarTheme ||
+      parsed.calendarPalette ||
+      parsed.calendarLayout
+        ? { view: "calendar" as const }
+        : {}),
+      ...(startDate ? { startDate } : {}),
+      ...(endDate ? { endDate } : {}),
+      ...(parsed.calendarColorBy ? { calendarColorBy: parsed.calendarColorBy } : {}),
+      ...(parsed.calendarMetric ? { calendarMetric: parsed.calendarMetric } : {}),
+      ...(parsed.calendarFillMode ? { calendarFillMode: parsed.calendarFillMode } : {}),
+      ...(parsed.calendarTheme ? { calendarTheme: parsed.calendarTheme } : {}),
+      ...(parsed.calendarPalette ? { calendarPalette: parsed.calendarPalette } : {}),
+      ...(parsed.calendarLayout ? { calendarLayout: parsed.calendarLayout } : {}),
+    });
   }
   return state;
 }
@@ -723,16 +865,45 @@ function formatProgress(event: {
 // ── Argument parsing ──
 
 const REF_FLAGS = new Set(["project", "session", "turn", "search"]);
-const STATS_PRESET_SET = new Set<UsageTimePreset>(["all", "today", "24h", "7d", "30d", "week", "month"]);
+const STATS_PRESET_SET = new Set<UsageTimePreset>([
+  "all",
+  "today",
+  "24h",
+  "7d",
+  "30d",
+  "90d",
+  "180d",
+  "365d",
+  "week",
+  "month",
+  "year",
+]);
+const CALENDAR_COLOR_SET = new Set<UsageCalendarColorBy>([
+  "source",
+  "model",
+  "project",
+  "host",
+  "role",
+  "mix",
+  "intensity",
+]);
+const CALENDAR_METRIC_SET = new Set<UsageCalendarMetric>(["adjusted_cost", "tokens", "list_cost", "calls"]);
+const CALENDAR_FILL_SET = new Set<UsageCalendarFillMode>(["stipple", "scaled", "full"]);
+const CALENDAR_THEME_SET = new Set<UsageCalendarTheme>(["dark", "light"]);
+const CALENDAR_PALETTE_SET = new Set<UsageCalendarPalette>(["sage", "rose", "teal"]);
 
 function parseArgs(argv: string[], cwd: string, homeDir?: string): ParsedArgs {
   const parsed: ParsedArgs = {
     sourceRoots: [],
     sourceRefs: [],
+    withGit: false,
+    digestPaths: [],
+    noLocal: false,
     pricingFiles: [],
     noBuiltinRules: false,
     safeMode: false,
     openStats: false,
+    openCalendar: false,
     help: false,
     version: false,
   };
@@ -747,6 +918,20 @@ function parseArgs(argv: string[], cwd: string, homeDir?: string): ParsedArgs {
       parsed.openStats = true;
       continue;
     }
+    if (argument === "--calendar") {
+      parsed.openStats = true;
+      parsed.openCalendar = true;
+      continue;
+    }
+    if (argument === "--no-local") {
+      parsed.noLocal = true;
+      parsed.openStats = true;
+      continue;
+    }
+    if (argument === "--with-git") {
+      parsed.withGit = true;
+      continue;
+    }
     if (argument === "--no-dir") {
       parsed.directoryScope = undefined;
       continue;
@@ -759,13 +944,140 @@ function parseArgs(argv: string[], cwd: string, homeDir?: string): ParsedArgs {
       parsed.directoryScope = path.resolve(cwd, expanded);
       continue;
     }
+    if (argument === "--home" || argument.startsWith("--home=")) {
+      const raw = readOptionValue(argv, index, argument, "home");
+      if (argument === "--home") index += 1;
+      const home = homeDir ?? os.homedir();
+      const expanded = raw === "~" ? home : raw.startsWith("~/") || raw.startsWith("~\\") ? path.join(home, raw.slice(2)) : raw;
+      parsed.homeDirOverride = path.resolve(cwd, expanded);
+      continue;
+    }
+    if (argument === "--host-id" || argument.startsWith("--host-id=")) {
+      const raw = readOptionValue(argv, index, argument, "host-id").trim();
+      if (argument === "--host-id") index += 1;
+      parsed.hostId = raw;
+      continue;
+    }
+    if (argument === "--digest" || argument.startsWith("--digest=")) {
+      const raw = readOptionValue(argv, index, argument, "digest");
+      if (argument === "--digest") index += 1;
+      parsed.digestPaths.push(raw);
+      continue;
+    }
+    if (argument === "--start" || argument.startsWith("--start=")) {
+      const raw = readOptionValue(argv, index, argument, "start");
+      if (argument === "--start") index += 1;
+      parsed.statsStartRaw = raw;
+      parsed.openStats = true;
+      continue;
+    }
+    if (argument === "--end" || argument.startsWith("--end=")) {
+      const raw = readOptionValue(argv, index, argument, "end");
+      if (argument === "--end") index += 1;
+      parsed.statsEndRaw = raw;
+      parsed.openStats = true;
+      continue;
+    }
+    if (argument === "--from" || argument.startsWith("--from=")) {
+      const raw = readOptionValue(argv, index, argument, "from");
+      if (argument === "--from") index += 1;
+      parsed.statsFromRaw = raw;
+      parsed.openStats = true;
+      continue;
+    }
+    if (argument === "--to" || argument.startsWith("--to=")) {
+      const raw = readOptionValue(argv, index, argument, "to");
+      if (argument === "--to") index += 1;
+      parsed.statsToRaw = raw;
+      parsed.openStats = true;
+      continue;
+    }
+    if (argument === "--calendar-by" || argument.startsWith("--calendar-by=")) {
+      const raw = readOptionValue(argv, index, argument, "calendar-by").trim().toLowerCase();
+      if (argument === "--calendar-by") index += 1;
+      if (!CALENDAR_COLOR_SET.has(raw as UsageCalendarColorBy)) {
+        throw new TuiUsageError(`--calendar-by must be source|model|project|host|role|mix|intensity; received ${JSON.stringify(raw)}.`);
+      }
+      parsed.calendarColorBy = raw as UsageCalendarColorBy;
+      parsed.openStats = true;
+      parsed.openCalendar = true;
+      continue;
+    }
+    if (argument === "--calendar-metric" || argument.startsWith("--calendar-metric=")) {
+      const raw = readOptionValue(argv, index, argument, "calendar-metric").trim().toLowerCase();
+      if (argument === "--calendar-metric") index += 1;
+      if (!CALENDAR_METRIC_SET.has(raw as UsageCalendarMetric)) {
+        throw new TuiUsageError(`--calendar-metric must be adjusted_cost|tokens|list_cost|calls; received ${JSON.stringify(raw)}.`);
+      }
+      parsed.calendarMetric = raw as UsageCalendarMetric;
+      parsed.openStats = true;
+      parsed.openCalendar = true;
+      continue;
+    }
+    if (argument === "--calendar-fill" || argument.startsWith("--calendar-fill=")) {
+      const raw = readOptionValue(argv, index, argument, "calendar-fill").trim().toLowerCase();
+      if (argument === "--calendar-fill") index += 1;
+      if (!CALENDAR_FILL_SET.has(raw as UsageCalendarFillMode)) {
+        throw new TuiUsageError(`--calendar-fill must be scaled|stipple|full; received ${JSON.stringify(raw)}.`);
+      }
+      parsed.calendarFillMode = raw as UsageCalendarFillMode;
+      parsed.openStats = true;
+      parsed.openCalendar = true;
+      continue;
+    }
+    if (argument === "--calendar-theme" || argument.startsWith("--calendar-theme=")) {
+      const raw = readOptionValue(argv, index, argument, "calendar-theme").trim().toLowerCase();
+      if (argument === "--calendar-theme") index += 1;
+      if (!CALENDAR_THEME_SET.has(raw as UsageCalendarTheme)) {
+        throw new TuiUsageError(`--calendar-theme must be dark|light; received ${JSON.stringify(raw)}.`);
+      }
+      parsed.calendarTheme = raw as UsageCalendarTheme;
+      parsed.openStats = true;
+      parsed.openCalendar = true;
+      continue;
+    }
+    if (argument === "--calendar-palette" || argument.startsWith("--calendar-palette=")) {
+      const raw = readOptionValue(argv, index, argument, "calendar-palette").trim().toLowerCase();
+      if (argument === "--calendar-palette") index += 1;
+      if (!CALENDAR_PALETTE_SET.has(raw as UsageCalendarPalette)) {
+        throw new TuiUsageError(`--calendar-palette must be sage|rose|teal; received ${JSON.stringify(raw)}.`);
+      }
+      parsed.calendarPalette = raw as UsageCalendarPalette;
+      parsed.openStats = true;
+      parsed.openCalendar = true;
+      continue;
+    }
+    if (argument === "--calendar-mode" || argument.startsWith("--calendar-mode=")) {
+      const raw = readOptionValue(argv, index, argument, "calendar-mode").trim().toLowerCase();
+      if (argument === "--calendar-mode") index += 1;
+      if (raw === "3x1" || raw === "treemap" || raw === "auto") {
+        parsed.calendarLayout = "3x1";
+      } else if (raw === "2x1") {
+        parsed.calendarLayout = "2x1";
+      } else if (raw === "1x1" || raw === "compact") {
+        parsed.calendarLayout = "1x1";
+      } else {
+        throw new TuiUsageError(`--calendar-mode must be 3x1|2x1|1x1|auto|treemap|compact; received ${JSON.stringify(raw)}.`);
+      }
+      parsed.openStats = true;
+      parsed.openCalendar = true;
+      continue;
+    }
     if (argument === "--since" || argument.startsWith("--since=")) {
       const raw = readOptionValue(argv, index, argument, "since").trim().toLowerCase();
       if (argument === "--since") index += 1;
-      if (!STATS_PRESET_SET.has(raw as UsageTimePreset)) {
-        throw new TuiUsageError(`--since must be one of all, today, 24h, 7d, 30d, week, month; received ${JSON.stringify(raw)}.`);
+      if (STATS_PRESET_SET.has(raw as UsageTimePreset)) {
+        parsed.statsSince = raw as UsageTimePreset;
+      } else {
+        try {
+          parseDateOrRelativeStart(raw, { timezone: "UTC" });
+          parsed.statsSinceRaw = raw;
+        } catch {
+          throw new TuiUsageError(
+            `--since must be one of all, today, 24h, 7d, 30d, 90d, 180d, 365d, week, month, year, YYYY, YYYY-MM, or YYYY-MM-DD; received ${JSON.stringify(raw)}.`,
+          );
+        }
       }
-      parsed.statsSince = raw as UsageTimePreset;
       parsed.openStats = true;
       continue;
     }
@@ -839,6 +1151,15 @@ function parseArgs(argv: string[], cwd: string, homeDir?: string): ParsedArgs {
     throw new TuiUsageError(`Unknown Lite TUI argument: ${argument}. Run cchistory-lite-tui --help.`);
   }
 
+  if (parsed.noLocal && parsed.digestPaths.length === 0) {
+    throw new TuiUsageError("--no-local requires at least one --digest <file-or-dir>.");
+  }
+  if (parsed.statsStartRaw && parsed.statsFromRaw && parsed.statsStartRaw.trim() !== parsed.statsFromRaw.trim()) {
+    throw new TuiUsageError("--start and --from cannot be specified with different values.");
+  }
+  if (parsed.statsEndRaw && parsed.statsToRaw && parsed.statsEndRaw.trim() !== parsed.statsToRaw.trim()) {
+    throw new TuiUsageError("--end and --to cannot be specified with different values.");
+  }
   const entryPoints = [parsed.projectRef, parsed.sessionRef, parsed.turnRef].filter(Boolean);
   if (entryPoints.length > 1) {
     throw new TuiUsageError("Use at most one of --project / --session / --turn; they select the same initial focus.");
@@ -896,7 +1217,20 @@ Source options:
 
 Entry points (at most one of --project/--session/--turn):
   --stats                            Open directly on the Statistics dashboard
-  --since <preset>                   Open Statistics focused on all|today|24h|7d|30d|week|month
+  --calendar                         Open Statistics directly on the centered Calendar micro-treemap
+  --start <date> / --end <date>      Range start/end (YYYY-MM-DD, YYYY-MM, YYYY, ISO; aliases --from/--to)
+  --since <window>                   Open Statistics on all|today|24h|7d|30d|90d|180d|365d|week|month|year|YYYY
+  --digest <file|dir>                Merge cross-host/rotated usage digest(s) in memory; repeatable
+  --no-local                         Skip local disk scan and inspect --digest files only
+  --home <dir>                       Override home directory when scanning a rotated full-home backup
+  --host-id <name>                   Explicit host identifier for local rows when merging digests
+  --with-git                         Opt-in offline Git remote project canonicalization
+  --calendar-by <dim>                Calendar color dimension: source|model|project|host|role|mix|intensity
+  --calendar-metric <m>              Calendar metric: adjusted_cost|tokens|list_cost|calls
+  --calendar-fill <mode>             Calendar mode: stipple (░▒▓█ default)|scaled (solid)|full
+  --calendar-mode <layout>           Calendar brick layout: 3x1|2x1|1x1|auto
+  --calendar-theme <theme>           Calendar OKLCH luminance theme: dark|light
+  --calendar-palette <name>          Calendar 3-color companion palette: sage|rose|teal
   --project <ref>                    Open focused on a project's turns
   --session <ref>                    Open at the first turn of a session
   --turn <ref>                       Open at a turn's detail
@@ -944,7 +1278,9 @@ function isRepeatableNavigationAction(action: LiteBrowserAction): boolean {
     action.type === "move-down" ||
     action.type === "page-up" ||
     action.type === "page-down" ||
-    action.type === "stats-move"
+    action.type === "stats-move" ||
+    action.type === "stats-cal-move" ||
+    action.type === "stats-cal-pan"
   );
 }
 

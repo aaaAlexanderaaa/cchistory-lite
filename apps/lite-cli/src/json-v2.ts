@@ -123,6 +123,8 @@ export function compactPayload(
         ...base,
         overview: payload.overview,
         rollup: payload.rollup ?? null,
+        ...(payload.calendar !== undefined ? { calendar: payload.calendar } : {}),
+        ...(payload.digest_merge !== undefined ? { digest_merge: payload.digest_merge } : {}),
         ...(payload.efficiency !== undefined ? { efficiency: payload.efficiency } : {}),
         ...(payload.quota_pace !== undefined ? { quota_pace: payload.quota_pace } : {}),
         ...(payload.diagnostics !== undefined ? { diagnostics: payload.diagnostics } : {}),

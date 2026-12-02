@@ -9,23 +9,35 @@ import type {
   FamilyUsageRow,
   ModelCostMultipliers,
   PricingRule,
+  SessionExecutionRole,
   SessionTraceReport,
   TokenPartMultipliers,
   ToolPatternRow,
   UsageAnomaly,
   UsageBreakdownSnapshot,
+  UsageCalendarColorBy,
+  UsageCalendarFillMode,
+  UsageCalendarMetric,
+  UsageCalendarPalette,
+  UsageCalendarSnapshot,
+  UsageCalendarTheme,
   UsageMatrixSort,
   UsageStatsRollupRow,
   UsageTimeBucket,
   UsageTimePreset,
   UsageWeekMode,
 } from "@cchistory/domain";
-import { parseMultiplierRuleSpec } from "@cchistory/live-runtime";
+import {
+  dayKeyToUtcDayNumber,
+  parseMultiplierRuleSpec,
+  shiftCalendarWindow,
+  utcDayNumberToDayKey,
+} from "@cchistory/live-runtime";
 import type { LiteBrowserModel } from "./model.js";
 import { resolveStatsViewData, sortStatsRollupRows } from "./stats-query.js";
 export { resolveStatsViewData, sortStatsRollupRows };
 
-export type LiteStatsView = "quad" | "matrix" | "sessions" | "anomalies" | "trace" | "multipliers";
+export type LiteStatsView = "quad" | "calendar" | "matrix" | "sessions" | "anomalies" | "trace" | "multipliers";
 export type LiteStatsAnomaliesTab = "anomalies" | "families" | "tools";
 export type LiteStatsQuadrant = "source" | "project" | "day" | "model";
 export type LiteStatsBarMetric = "adjusted_cost" | "tokens";
@@ -33,6 +45,21 @@ export type LiteStatsMatrixGroup = "project_model" | "model_time" | "project_tim
 export type LiteStatsCalibrateSection = "rules" | "models";
 export type LiteStatsMultiplierColumn = "model" | "input" | "cache_read" | "cache_write" | "output" | "reasoning";
 
+export const STATS_CALENDAR_COLOR_BY: readonly UsageCalendarColorBy[] = [
+  "source",
+  "model",
+  "project",
+  "host",
+  "role",
+  "mix",
+  "intensity",
+];
+export const STATS_CALENDAR_METRICS: readonly UsageCalendarMetric[] = [
+  "adjusted_cost",
+  "tokens",
+  "list_cost",
+  "calls",
+];
 export const STATS_QUADRANTS: readonly LiteStatsQuadrant[] = ["source", "project", "day", "model"];
 export const STATS_ANOMALIES_TABS: readonly LiteStatsAnomaliesTab[] = ["anomalies", "families", "tools"];
 export const STATS_MATRIX_GROUPS: readonly LiteStatsMatrixGroup[] = [
@@ -49,7 +76,19 @@ export const STATS_MULTIPLIER_COLUMNS: readonly LiteStatsMultiplierColumn[] = [
   "output",
   "reasoning",
 ];
-export const STATS_TIME_PRESETS: readonly UsageTimePreset[] = ["all", "today", "24h", "week", "7d", "month", "30d"];
+export const STATS_TIME_PRESETS: readonly UsageTimePreset[] = [
+  "all",
+  "today",
+  "24h",
+  "week",
+  "7d",
+  "month",
+  "30d",
+  "90d",
+  "180d",
+  "year",
+  "365d",
+];
 export const STATS_TIME_BUCKETS: readonly UsageTimeBucket[] = ["day", "week", "month", "hour", "hour_of_day"];
 export const STATS_WEEK_MODES: readonly UsageWeekMode[] = ["rolling_7d", "iso_week", "custom_reset"];
 export const STATS_SORT_OPTIONS: readonly UsageMatrixSort[] = [
@@ -64,6 +103,8 @@ export interface LiteStatsFilters {
   projectIds: string[];
   models: string[];
   sourceIds: string[];
+  hostIds: string[];
+  roles: SessionExecutionRole[];
   timeKeys: string[];
 }
 
@@ -91,6 +132,12 @@ export interface LiteStatsTextEdit {
   placeholder?: string;
 }
 
+export type CalendarBrickLayout = "3x1" | "2x1" | "1x1";
+
+export const CALENDAR_BRICK_LAYOUTS: readonly CalendarBrickLayout[] = ["3x1", "2x1", "1x1"];
+export const CALENDAR_FILL_MODES: readonly UsageCalendarFillMode[] = ["stipple", "scaled", "full"];
+export const CALENDAR_PALETTES: readonly UsageCalendarPalette[] = ["sage", "rose", "teal"];
+
 export interface LiteStatsState {
   view: LiteStatsView;
   activeQuadrant: LiteStatsQuadrant;
@@ -98,6 +145,18 @@ export interface LiteStatsState {
   timeBucket: UsageTimeBucket;
   /** True once the user explicitly pressed `b`; prevents `t` preset cycling from overriding it. */
   timeBucketPinned: boolean;
+  /** Explicit range boundaries (--start/--end, --since YYYY, or [ / ] calendar window shift). */
+  customStartDate?: string;
+  customEndDate?: string;
+  calendarColorBy: UsageCalendarColorBy;
+  calendarMetric: UsageCalendarMetric;
+  calendarFillMode: UsageCalendarFillMode;
+  calendarTheme: UsageCalendarTheme;
+  calendarPalette: UsageCalendarPalette;
+  calendarLayout: CalendarBrickLayout;
+  calendarCompact: boolean;
+  calendarCursorDate?: string;
+  calendarPanWeek: number;
   weekMode: UsageWeekMode;
   sortBy: UsageMatrixSort;
   barMetric: LiteStatsBarMetric;
@@ -159,10 +218,23 @@ export type LiteStatsAction =
   | { type: "stats-edit-backspace" }
   | { type: "stats-edit-commit" }
   | { type: "stats-edit-cancel" }
-  | { type: "stats-reset-overrides" };
+  | { type: "stats-reset-overrides" }
+  | { type: "stats-cal-move"; deltaDays: number }
+  | { type: "stats-cal-pan"; deltaWeeks: number }
+  | { type: "stats-cal-shift-window"; direction: -1 | 1 }
+  | { type: "stats-cal-cycle-color-by" }
+  | { type: "stats-cal-cycle-metric" }
+  | { type: "stats-cal-toggle-fill" }
+  | { type: "stats-cal-toggle-theme" }
+  | { type: "stats-cal-cycle-palette" }
+  | { type: "stats-cal-toggle-compact" }
+  | { type: "stats-cal-toggle-category"; slotIndex: number }
+  | { type: "stats-cal-pin"; unit: "day" | "week" | "month" }
+  | { type: "stats-cal-jump"; edge: "first" | "last" };
 
 export interface LiteStatsResolvedViewData {
   breakdown: UsageBreakdownSnapshot;
+  calendar?: UsageCalendarSnapshot;
   quadrantRows: Record<LiteStatsQuadrant, UsageStatsRollupRow[]>;
   matrixRows: NonNullable<UsageBreakdownSnapshot["matrix"]>["rows"];
   sessionRows: UsageStatsRollupRow[];
@@ -181,6 +253,17 @@ export function createLiteStatsState(model?: LiteBrowserModel): LiteStatsState {
     timePreset: "all",
     timeBucket: "day",
     timeBucketPinned: false,
+    customStartDate: undefined,
+    customEndDate: undefined,
+    calendarColorBy: "source",
+    calendarMetric: "adjusted_cost",
+    calendarFillMode: "stipple",
+    calendarTheme: "dark",
+    calendarPalette: "sage",
+    calendarLayout: "3x1",
+    calendarCompact: false,
+    calendarCursorDate: undefined,
+    calendarPanWeek: 0,
     weekMode: model?.pricingConfig?.quota?.week_mode ?? "rolling_7d",
     sortBy: "adjusted_cost",
     barMetric: "adjusted_cost",
@@ -193,7 +276,7 @@ export function createLiteStatsState(model?: LiteBrowserModel): LiteStatsState {
     traceIncludeSubagents: true,
     traceOnlyAnomalies: false,
     traceColPage: 0,
-    filters: { projectIds: [], models: [], sourceIds: [], timeKeys: [] },
+    filters: { projectIds: [], models: [], sourceIds: [], hostIds: [], roles: [], timeKeys: [] },
     cursors: {
       source: 0,
       project: 0,
@@ -238,8 +321,12 @@ export function hasActiveStatsFilters(stats: LiteStatsState): boolean {
     stats.filters.projectIds.length > 0 ||
     stats.filters.models.length > 0 ||
     stats.filters.sourceIds.length > 0 ||
+    stats.filters.hostIds.length > 0 ||
+    stats.filters.roles.length > 0 ||
     stats.filters.timeKeys.length > 0 ||
-    stats.timePreset !== "all"
+    stats.timePreset !== "all" ||
+    stats.customStartDate !== undefined ||
+    stats.customEndDate !== undefined
   );
 }
 
@@ -428,7 +515,11 @@ export function reduceLiteStatsState(
         timePreset: "all",
         timeBucket: "day",
         timeBucketPinned: false,
-        filters: { projectIds: [], models: [], sourceIds: [], timeKeys: [] },
+        customStartDate: undefined,
+        customEndDate: undefined,
+        calendarCursorDate: undefined,
+        calendarPanWeek: 0,
+        filters: { projectIds: [], models: [], sourceIds: [], hostIds: [], roles: [], timeKeys: [] },
       };
       return clampStatsCursors(updated, resolveStatsViewData(model, updated));
     }
@@ -443,6 +534,10 @@ export function reduceLiteStatsState(
         ...clamped,
         timePreset: nextPreset,
         timeBucket: nextBucket,
+        customStartDate: undefined,
+        customEndDate: undefined,
+        calendarCursorDate: undefined,
+        calendarPanWeek: 0,
         filters: bucketChanged ? { ...clamped.filters, timeKeys: [] } : clamped.filters,
       };
       return clampStatsCursors(updated, resolveStatsViewData(model, updated));
@@ -771,7 +866,161 @@ export function reduceLiteStatsState(
         quotaUsdOverride: undefined,
         editing: undefined,
       };
+    case "stats-cal-move": {
+      const cal = data.calendar;
+      if (!cal) return clamped;
+      const current = resolveCalendarCursorDate(cal, clamped.calendarCursorDate);
+      const startNum = dayKeyToUtcDayNumber(cal.start_date);
+      const endNum = dayKeyToUtcDayNumber(cal.end_date);
+      const nextNum = Math.min(endNum, Math.max(startNum, dayKeyToUtcDayNumber(current) + action.deltaDays));
+      const nextDate = utcDayNumberToDayKey(nextNum);
+      return { ...clamped, calendarCursorDate: nextDate };
+    }
+    case "stats-cal-pan": {
+      const cal = data.calendar;
+      if (!cal) return clamped;
+      const maxPan = Math.max(0, cal.week_count - 1);
+      const nextPan = Math.min(maxPan, Math.max(0, clamped.calendarPanWeek + action.deltaWeeks));
+      // Also move cursor into the newly panned week window so auto-centering never snaps it back.
+      const current = resolveCalendarCursorDate(cal, clamped.calendarCursorDate);
+      const startNum = dayKeyToUtcDayNumber(cal.start_date);
+      const endNum = dayKeyToUtcDayNumber(cal.end_date);
+      const shiftedNum = Math.min(endNum, Math.max(startNum, dayKeyToUtcDayNumber(current) + action.deltaWeeks * 7));
+      return {
+        ...clamped,
+        calendarPanWeek: nextPan,
+        calendarCursorDate: utcDayNumberToDayKey(shiftedNum),
+      };
+    }
+    case "stats-cal-shift-window": {
+      const cal = data.calendar;
+      if (!cal) return clamped;
+      const shifted = shiftCalendarWindow(cal.start_date, cal.end_date, action.direction);
+      const updated: LiteStatsState = {
+        ...clamped,
+        timePreset: "all",
+        customStartDate: shifted.startDate,
+        customEndDate: shifted.endDate,
+        calendarCursorDate: undefined,
+        calendarPanWeek: 0,
+        filters: { ...clamped.filters, timeKeys: [] },
+      };
+      return clampStatsCursors(updated, resolveStatsViewData(model, updated));
+    }
+    case "stats-cal-cycle-color-by": {
+      const idx = STATS_CALENDAR_COLOR_BY.indexOf(clamped.calendarColorBy);
+      const next = STATS_CALENDAR_COLOR_BY[(idx + 1) % STATS_CALENDAR_COLOR_BY.length] ?? "source";
+      return { ...clamped, calendarColorBy: next };
+    }
+    case "stats-cal-cycle-metric": {
+      const idx = STATS_CALENDAR_METRICS.indexOf(clamped.calendarMetric);
+      const next = STATS_CALENDAR_METRICS[(idx + 1) % STATS_CALENDAR_METRICS.length] ?? "adjusted_cost";
+      const nextBar: LiteStatsBarMetric =
+        next === "tokens" ? "tokens" : next === "adjusted_cost" || next === "list_cost" ? "adjusted_cost" : clamped.barMetric;
+      return { ...clamped, calendarMetric: next, barMetric: nextBar };
+    }
+    case "stats-cal-toggle-fill": {
+      const idx = CALENDAR_FILL_MODES.indexOf(clamped.calendarFillMode);
+      const next = CALENDAR_FILL_MODES[(idx + 1) % CALENDAR_FILL_MODES.length] ?? "stipple";
+      return { ...clamped, calendarFillMode: next };
+    }
+    case "stats-cal-toggle-theme":
+      return { ...clamped, calendarTheme: clamped.calendarTheme === "dark" ? "light" : "dark" };
+    case "stats-cal-cycle-palette": {
+      const idx = CALENDAR_PALETTES.indexOf(clamped.calendarPalette);
+      const next = CALENDAR_PALETTES[(idx + 1) % CALENDAR_PALETTES.length] ?? "sage";
+      return { ...clamped, calendarPalette: next };
+    }
+    case "stats-cal-toggle-compact": {
+      const idx = CALENDAR_BRICK_LAYOUTS.indexOf(clamped.calendarLayout);
+      const next = CALENDAR_BRICK_LAYOUTS[(idx + 1) % CALENDAR_BRICK_LAYOUTS.length] ?? "3x1";
+      return { ...clamped, calendarLayout: next, calendarCompact: next === "1x1" };
+    }
+    case "stats-cal-toggle-category": {
+      const cal = data.calendar;
+      if (!cal) return clamped;
+      const cat = cal.categories.find((c) => !c.is_other && c.color_slot === action.slotIndex);
+      if (!cat) return clamped;
+      const nextFilters: LiteStatsFilters = { ...clamped.filters };
+      if (cal.color_by === "source") nextFilters.sourceIds = toggleKey(nextFilters.sourceIds, cat.key);
+      else if (cal.color_by === "model") nextFilters.models = toggleKey(nextFilters.models, cat.key);
+      else if (cal.color_by === "project") nextFilters.projectIds = toggleKey(nextFilters.projectIds, cat.key);
+      else if (cal.color_by === "host") nextFilters.hostIds = toggleKey(nextFilters.hostIds, cat.key);
+      else if (cal.color_by === "role") {
+        const role = cat.key as SessionExecutionRole;
+        nextFilters.roles = nextFilters.roles.includes(role)
+          ? nextFilters.roles.filter((r) => r !== role)
+          : [...nextFilters.roles, role];
+      } else {
+        return clamped;
+      }
+      const updated = { ...clamped, filters: nextFilters };
+      return clampStatsCursors(updated, resolveStatsViewData(model, updated));
+    }
+    case "stats-cal-pin": {
+      const cal = data.calendar;
+      if (!cal) return clamped;
+      const date = resolveCalendarCursorDate(cal, clamped.calendarCursorDate);
+      let targetBucket: UsageTimeBucket = "day";
+      let targetKey = date;
+      if (action.unit === "month") {
+        targetBucket = "month";
+        targetKey = date.slice(0, 7);
+      } else if (action.unit === "week") {
+        targetBucket = "day";
+        // Pin all 7 days of the focused ISO week so week-mode mismatches never drop days.
+        const focusedCell = cal.days.find((d) => d.date === date);
+        const weekDates = focusedCell
+          ? cal.days.filter((d) => d.in_range && d.week_index === focusedCell.week_index).map((d) => d.date)
+          : [date];
+        const allPinned = weekDates.length > 0 && weekDates.every((k) => clamped.filters.timeKeys.includes(k));
+        const nextKeys = allPinned
+          ? clamped.filters.timeKeys.filter((k) => !weekDates.includes(k))
+          : [...new Set([...clamped.filters.timeKeys, ...weekDates])];
+        const updated: LiteStatsState = {
+          ...clamped,
+          timeBucket: "day",
+          timeBucketPinned: true,
+          filters: { ...clamped.filters, timeKeys: nextKeys },
+        };
+        return clampStatsCursors(updated, resolveStatsViewData(model, updated));
+      }
+      const switchingBucket = clamped.timeBucket !== targetBucket;
+      const baseKeys = switchingBucket ? [] : clamped.filters.timeKeys;
+      const nextKeys = toggleKey(baseKeys, targetKey);
+      const updated: LiteStatsState = {
+        ...clamped,
+        timeBucket: targetBucket,
+        timeBucketPinned: true,
+        filters: { ...clamped.filters, timeKeys: nextKeys },
+      };
+      return clampStatsCursors(updated, resolveStatsViewData(model, updated));
+    }
+    case "stats-cal-jump": {
+      const cal = data.calendar;
+      if (!cal) return clamped;
+      return {
+        ...clamped,
+        calendarCursorDate: action.edge === "first" ? cal.start_date : cal.end_date,
+        calendarPanWeek: action.edge === "first" ? 0 : Math.max(0, cal.week_count - 1),
+      };
+    }
   }
+}
+
+export function resolveCalendarCursorDate(
+  calendar: UsageCalendarSnapshot,
+  cursorDate?: string,
+): string {
+  if (cursorDate && cursorDate >= calendar.start_date && cursorDate <= calendar.end_date) {
+    return cursorDate;
+  }
+  if (calendar.highlights.peak_day) return calendar.highlights.peak_day.date;
+  for (let i = calendar.days.length - 1; i >= 0; i -= 1) {
+    const cell = calendar.days[i]!;
+    if (cell.in_range && cell.metric_value > 0) return cell.date;
+  }
+  return calendar.end_date;
 }
 
 function parseTuiRuleInput(raw: string, seq: number): PricingRule | undefined {

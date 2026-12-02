@@ -212,16 +212,16 @@ test("m calibration view manages rules pane, collapsible parts, aliases, and quo
   const initialFrame = renderLiteFrame(model, state, { width: 120, height: 36 });
   assert.match(initialFrame, /▸ Calibrate Multipliers & Aliases/);
   assert.match(initialFrame, /Builtin:ON/);
-  assert.match(initialFrame, /antigravity-agent-4x/);
+  assert.doesNotMatch(initialFrame, /antigravity-agent-4x/);
+  assert.match(initialFrame, /codex-gpt-6\.1-sol-cache-read/);
   assert.match(initialFrame, /codex-gpt-6-cache-read/);
   assert.match(initialFrame, /Base×/);
   assert.match(initialFrame, /Avg×/);
-  assert.match(initialFrame, /antigravity-agent-4x \d+%/);
   assert.doesNotMatch(initialFrame, /×\d+(?:\.\d+)?x/);
 
-  // Toggle first built-in rule off via Space, step multiplier with +, toggle all built-ins with B, add custom rule with n
+  // Toggle first built-in rule off via Space, toggle all built-ins with B, add custom rule with n
   state = pressKeys(model, state, " ");
-  assert.equal(state.stats.ruleOverrides.some((r) => r.id === "builtin:antigravity-agent-4x" && r.enabled === false), true);
+  assert.equal(state.stats.ruleOverrides.some((r) => r.id === "builtin:codex-gpt-6.1-sol-cache-read" && r.enabled === false), true);
   state = pressKeys(model, state, "B");
   assert.equal(state.stats.useBuiltinRulesOverride, false);
   assert.match(renderLiteFrame(model, state, { width: 120, height: 36 }), /Builtin:OFF/);
@@ -229,6 +229,7 @@ test("m calibration view manages rules pane, collapsible parts, aliases, and quo
   assert.equal(state.stats.useBuiltinRulesOverride, true);
   state = pressKeys(model, state, "nantigravity:subagent=2\r");
   assert.ok(state.stats.ruleOverrides.some((r) => r.id?.startsWith("tui:") && r.multiply === 2));
+  assert.match(renderLiteFrame(model, state, { width: 120, height: 36 }), /tui:rule-\d+ \d+%/);
 
   // Switch to Models pane with Tab; compact mode edits single overall multiplier (+)
   state = pressKeys(model, state, "\t");

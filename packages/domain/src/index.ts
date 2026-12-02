@@ -1120,7 +1120,7 @@ export interface AskUserQuestionTurn {
   answers: AskUserAnswer[];
 }
 
-export type UsageStatsDimension = "model" | "project" | "source" | "host" | "session" | "hour" | "hour_of_day" | "day" | "week" | "month";
+export type UsageStatsDimension = "model" | "project" | "source" | "host" | "role" | "session" | "hour" | "hour_of_day" | "day" | "week" | "month";
 
 export interface UsageStatsOverview {
   generated_at: string;
@@ -1432,6 +1432,8 @@ export * from "./evidence-atoms.js";
 export * from "./masks.js";
 export * from "./usage-pricing.js";
 export * from "./usage-trace.js";
+export * from "./usage-digest.js";
+export * from "./usage-calendar.js";
 export * from "./agent-inventory.js";
 export * from "./agent-startup.js";
 export * from "./project-git.js";

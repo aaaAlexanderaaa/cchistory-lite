@@ -41,6 +41,7 @@ import {
 } from "@cchistory/live-runtime";
 import {
   CANONICAL_JSON_SCHEMA,
+  COMPACT_JSON_SCHEMA,
   ERROR_JSON_SCHEMA,
   compactPayload,
   projectSummary,
@@ -91,6 +92,10 @@ const VALUE_FLAGS = new Set([
   "group-by",
   "by",
   "model",
+  "host",
+  "role",
+  "start",
+  "end",
   "from",
   "to",
   "since",
@@ -104,6 +109,15 @@ const VALUE_FLAGS = new Set([
   "cache-write-multiplier",
   "quota",
   "export-pricing",
+  "export-digest",
+  "digest",
+  "origin",
+  "calendar-by",
+  "calendar-metric",
+  "calendar-fill",
+  "calendar-mode",
+  "calendar-theme",
+  "calendar-palette",
   "format",
   "out",
   "dir",
@@ -115,7 +129,7 @@ const VALUE_FLAGS = new Set([
 const BOOLEAN_FLAGS = new Set([
   "safe", "json", "help", "version", "all", "no-dir", "complete", "diagnostics",
   "explain-pricing", "no-builtin-rules", "anomalies", "only-anomalies", "include-subagents",
-  "prompts-only", "full", "compact", "stats", "color", "no-color",
+  "prompts-only", "full", "compact", "stats", "calendar", "no-local", "color", "no-color",
   "no-activity", "envelope", "with-git",
 ]);
 const FORBIDDEN_COMMANDS = new Set([
@@ -264,6 +278,10 @@ export async function runLiteCli(argv: string[], io: LiteCliIo = defaultIo()): P
       else io.stdout(`Sources · ${sources.length} adapters · history not read\n${inventory.map(source => `${source.display_name} [${source.slot_id}] ${source.availability}\n  ${source.base_dir}`).join("\n")}\n`);
       return 0;
     }
+    if (parsed.command === "stats" && parsed.booleans.has("no-local")) {
+      await runStats(parsed, undefined, io, jsonMode);
+      return 0;
+    }
     const exactStatsSessions =
       parsed.command === "stats"
         ? values(parsed, "session").filter((ref) => /^sess:[^:]+:.+$/u.test(ref))
@@ -272,12 +290,17 @@ export async function runLiteCli(argv: string[], io: LiteCliIo = defaultIo()): P
       parsed.command === "stats" &&
       exactStatsSessions.length > 0 &&
       exactStatsSessions.length === values(parsed, "session").length;
+    const statsHomeOverride =
+      parsed.command === "stats" && value(parsed, "home")
+        ? path.resolve(io.cwd, value(parsed, "home")!)
+        : undefined;
     const snapshot = await scan(
       parsed,
       io,
       requiresFullContextSnapshot(parsed) ? "full" : "none",
       jsonMode !== "none",
       {
+        ...(statsHomeOverride ? { homeDir: statsHomeOverride } : {}),
         ...(requiresConversationEvidence(parsed) ? { retainConversationEvidence: true } : {}),
         ...(statsSessionBypass
           ? { sessionRefs: exactStatsSessions, limitFiles: undefined, scanGuard: { profile: "light", bypass: true } }
@@ -1039,7 +1062,7 @@ function runShow(parsed: ParsedArgs, snapshot: LiveHistorySnapshot, io: LiteCliI
   throw new UsageError(`show target must be project, session, turn, or source; received ${JSON.stringify(kind)}.`);
 }
 
-async function runStats(parsed: ParsedArgs, snapshot: LiveHistorySnapshot, io: LiteCliIo, jsonMode: JsonOutputMode): Promise<void> {
+async function runStats(parsed: ParsedArgs, snapshot: LiveHistorySnapshot | undefined, io: LiteCliIo, jsonMode: JsonOutputMode): Promise<void> {
   await runStatsCommand({
     parsed,
     snapshot,
@@ -2002,9 +2025,29 @@ function output(
   jsonMode: JsonOutputMode,
   payload: Record<string, unknown>,
   text: string,
-  snapshot: LiveHistorySnapshot,
+  snapshot: LiveHistorySnapshot | undefined,
   directoryScope?: string,
 ): void {
+  if (!snapshot) {
+    if (jsonMode === "none") {
+      io.stdout(shouldColorize(io) ? text : stripAnsi(text));
+      return;
+    }
+    const noLocalPayload =
+      jsonMode === "compact"
+        ? {
+            ...payload,
+            schema: COMPACT_JSON_SCHEMA,
+            content_trust: "untrusted_history",
+            projection_issues: [],
+          }
+        : {
+            ...payload,
+            projection_issues: [],
+          };
+    io.stdout(`${JSON.stringify(noLocalPayload, null, 2)}\n`);
+    return;
+  }
   const scope = snapshot.getDirectoryScopeDiagnostics(directoryScope);
   if (jsonMode === "none") {
     reportProjectionIssues(snapshot, io);
@@ -2302,6 +2345,10 @@ function validateCommandOptions(parsed: ParsedArgs): void {
       "by",
       "dir",
       "model",
+      "host",
+      "role",
+      "start",
+      "end",
       "from",
       "to",
       "since",
@@ -2315,6 +2362,17 @@ function validateCommandOptions(parsed: ParsedArgs): void {
       "cache-write-multiplier",
       "quota",
       "export-pricing",
+      "export-digest",
+      "digest",
+      "origin",
+      "home",
+      "host-id",
+      "calendar-by",
+      "calendar-metric",
+      "calendar-fill",
+      "calendar-mode",
+      "calendar-theme",
+      "calendar-palette",
     ]) allowedValues.add(name);
   } else if (parsed.command === "trace") {
     for (const name of [
@@ -2328,7 +2386,29 @@ function validateCommandOptions(parsed: ParsedArgs): void {
       "cache-write-multiplier",
     ]) allowedValues.add(name);
   } else if (parsed.command === "tui") {
-    for (const name of ["pricing", "quota", "dir", "project", "session", "turn", "search", "since"]) allowedValues.add(name);
+    for (const name of [
+      "pricing",
+      "quota",
+      "dir",
+      "project",
+      "session",
+      "turn",
+      "search",
+      "since",
+      "start",
+      "end",
+      "from",
+      "to",
+      "digest",
+      "home",
+      "host-id",
+      "calendar-by",
+      "calendar-metric",
+      "calendar-fill",
+      "calendar-mode",
+      "calendar-theme",
+      "calendar-palette",
+    ]) allowedValues.add(name);
   } else if (parsed.command === "export") {
     for (const name of ["format", "out"]) allowedValues.add(name);
   } else if (parsed.command === "query" || parsed.command === "shell") {
@@ -2374,6 +2454,12 @@ function validateCommandOptions(parsed: ParsedArgs): void {
   if (parsed.booleans.has("stats") && parsed.command !== "tui") {
     throw new UsageError(`--stats is only valid for tui.`);
   }
+  if (parsed.booleans.has("calendar") && parsed.command !== "stats" && parsed.command !== "tui") {
+    throw new UsageError(`--calendar is only valid for stats and tui.`);
+  }
+  if (parsed.booleans.has("no-local") && parsed.command !== "stats" && parsed.command !== "tui") {
+    throw new UsageError(`--no-local is only valid for stats and tui.`);
+  }
   if ((parsed.booleans.has("color") || parsed.booleans.has("no-color")) && parsed.command !== "tui") {
     throw new UsageError(`--color and --no-color are only valid for tui (use NO_COLOR=1 for plain CLI output).`);
   }
@@ -2388,8 +2474,13 @@ function validateCommandOptions(parsed: ParsedArgs): void {
     throw new UsageError(`--no-activity is only valid for inventory.`);
   }
   const lsTarget = parsed.command === "ls" ? (parsed.positionals[0] ?? "projects") : undefined;
-  if (parsed.booleans.has("with-git") && !(parsed.command === "ls" && lsTarget === "projects")) {
-    throw new UsageError(`--with-git is only valid for ls projects.`);
+  if (
+    parsed.booleans.has("with-git") &&
+    !(parsed.command === "ls" && lsTarget === "projects") &&
+    parsed.command !== "stats" &&
+    parsed.command !== "tui"
+  ) {
+    throw new UsageError(`--with-git is only valid for ls projects, stats, and tui.`);
   }
   if (
     parsed.booleans.has("envelope") &&
@@ -2400,7 +2491,7 @@ function validateCommandOptions(parsed: ParsedArgs): void {
     throw new UsageError(`--envelope is only valid for inventory, ls projects, and merge-projects.`);
   }
   if (parsed.values.has("host-id") && parsed.command === "ls" && lsTarget !== "projects") {
-    throw new UsageError(`--host-id is only valid for ls projects, inventory, and merge-projects.`);
+    throw new UsageError(`--host-id is only valid for ls projects, inventory, merge-projects, stats, and tui.`);
   }
   if (parsed.booleans.has("safe") && parsed.command === "merge-projects") {
     throw new UsageError(`--safe is not valid for merge-projects.`);
@@ -2582,7 +2673,23 @@ async function launchTui(parsed: ParsedArgs, io: LiteCliIo): Promise<number> {
     ...(parsed.booleans.has("color") ? ["--color"] : []),
     ...(parsed.booleans.has("no-color") ? ["--no-color"] : []),
     ...(parsed.booleans.has("stats") ? ["--stats"] : []),
+    ...(parsed.booleans.has("calendar") ? ["--calendar"] : []),
+    ...(parsed.booleans.has("no-local") ? ["--no-local"] : []),
+    ...(parsed.booleans.has("with-git") ? ["--with-git"] : []),
     ...(value(parsed, "since") ? ["--since", value(parsed, "since")!] : []),
+    ...(value(parsed, "start") ? ["--start", value(parsed, "start")!] : []),
+    ...(value(parsed, "end") ? ["--end", value(parsed, "end")!] : []),
+    ...(value(parsed, "from") ? ["--from", value(parsed, "from")!] : []),
+    ...(value(parsed, "to") ? ["--to", value(parsed, "to")!] : []),
+    ...values(parsed, "digest").flatMap((entry) => ["--digest", path.resolve(io.cwd, entry)]),
+    ...(value(parsed, "home") ? ["--home", path.resolve(io.cwd, value(parsed, "home")!)] : []),
+    ...(value(parsed, "host-id") ? ["--host-id", value(parsed, "host-id")!] : []),
+    ...(value(parsed, "calendar-by") ? ["--calendar-by", value(parsed, "calendar-by")!] : []),
+    ...(value(parsed, "calendar-metric") ? ["--calendar-metric", value(parsed, "calendar-metric")!] : []),
+    ...(value(parsed, "calendar-fill") ? ["--calendar-fill", value(parsed, "calendar-fill")!] : []),
+    ...(value(parsed, "calendar-mode") ? ["--calendar-mode", value(parsed, "calendar-mode")!] : []),
+    ...(value(parsed, "calendar-theme") ? ["--calendar-theme", value(parsed, "calendar-theme")!] : []),
+    ...(value(parsed, "calendar-palette") ? ["--calendar-palette", value(parsed, "calendar-palette")!] : []),
     ...(value(parsed, "project") ? ["--project", value(parsed, "project")!] : []),
     ...(value(parsed, "session") ? ["--session", value(parsed, "session")!] : []),
     ...(value(parsed, "turn") ? ["--turn", value(parsed, "turn")!] : []),
@@ -2833,7 +2940,7 @@ function isPathWithin(parentPath: string, childPath: string): boolean {
 
 async function assertSafeExportDestination(
   outputPath: string,
-  snapshot: LiveHistorySnapshot,
+  snapshot: LiveHistorySnapshot | undefined,
   homeDir: string | undefined,
 ): Promise<void> {
   assertNotFullStorePath(outputPath);
@@ -2857,7 +2964,7 @@ async function assertSafeExportDestination(
     throw new UsageError("Lite export cannot write into a Full store path.");
   }
 
-  for (const source of snapshot.listSources()) {
+  for (const source of snapshot?.listSources() ?? []) {
     const sourceRoot = await resolvePathForContainment(path.resolve(source.base_dir));
     if (isPathWithin(sourceRoot, resolvedOutputPath)) {
       throw new UsageError("Lite export must be written outside native source roots.");

@@ -135,6 +135,13 @@ cchistory-lite ls projects --no-dir --with-git --envelope --host-id host-b > hos
 cchistory-lite merge-projects host-a.json host-b.json --json
 ```
 
+For multi-host or rotated-backup token spend digests and calendar summaries:
+
+```sh
+cchistory-lite stats --export-digest ./host-a.usage.json.gz --host-id host-a --with-git --start 2026-01-01 --end 2026-12-31
+cchistory-lite stats --digest ./digests/ --no-local --calendar --since year --json
+```
+
 ## Optional details
 
 No discovery or documentation command is required before a task query.

@@ -141,14 +141,39 @@ function resolveStatsInputEffect(state: LiteBrowserState, key: LiteKey): LiteInp
     }
     return action({ type: "stats-cycle-sort" });
   }
-  if (key.name === "up" || key.input === "k") return action({ type: "stats-move", delta: -1 });
-  if (key.name === "down" || key.input === "j") return action({ type: "stats-move", delta: 1 });
-  if (key.name === "pageup") return action({ type: "stats-move", delta: -10 });
-  if (key.name === "pagedown") return action({ type: "stats-move", delta: 10 });
-  if (key.name === "home" || (key.input === "g" && stats.view !== "matrix" && stats.view !== "anomalies")) {
-    return action({ type: "stats-jump", edge: "first" });
+  if (stats.view === "calendar") {
+    if (key.name === "left" || key.input === "h") return action({ type: "stats-cal-move", deltaDays: -7 });
+    if (key.name === "right" || key.input === "l") return action({ type: "stats-cal-move", deltaDays: 7 });
+    if (key.name === "up" || key.input === "k") return action({ type: "stats-cal-move", deltaDays: -1 });
+    if (key.name === "down" || key.input === "j") return action({ type: "stats-cal-move", deltaDays: 1 });
+    if (key.input === "H" || key.name === "pageup") return action({ type: "stats-cal-pan", deltaWeeks: -8 });
+    if (key.input === "L" || key.name === "pagedown") return action({ type: "stats-cal-pan", deltaWeeks: 8 });
+    if (key.input === "[") return action({ type: "stats-cal-shift-window", direction: -1 });
+    if (key.input === "]") return action({ type: "stats-cal-shift-window", direction: 1 });
+    if (key.input === "g") return action({ type: "stats-cal-cycle-color-by" });
+    if (key.input === "M") return action({ type: "stats-cal-cycle-metric" });
+    if (key.input === "u") return action({ type: "stats-cal-toggle-fill" });
+    if (key.input === "p") return action({ type: "stats-cal-cycle-palette" });
+    if (key.input === "D") return action({ type: "stats-cal-toggle-theme" });
+    if (key.input === "z") return action({ type: "stats-cal-toggle-compact" });
+    if (key.input === " " || key.name === "return") return action({ type: "stats-cal-pin", unit: "day" });
+    if (key.input === "W") return action({ type: "stats-cal-pin", unit: "week" });
+    if (key.input === "N") return action({ type: "stats-cal-pin", unit: "month" });
+    if (key.name === "home") return action({ type: "stats-cal-jump", edge: "first" });
+    if (key.name === "end" || key.input === "G") return action({ type: "stats-cal-jump", edge: "last" });
+    if (key.input >= "1" && key.input <= "6") {
+      return action({ type: "stats-cal-toggle-category", slotIndex: Number(key.input) - 1 });
+    }
+  } else {
+    if (key.name === "up" || key.input === "k") return action({ type: "stats-move", delta: -1 });
+    if (key.name === "down" || key.input === "j") return action({ type: "stats-move", delta: 1 });
+    if (key.name === "pageup") return action({ type: "stats-move", delta: -10 });
+    if (key.name === "pagedown") return action({ type: "stats-move", delta: 10 });
+    if (key.name === "home" || (key.input === "g" && stats.view !== "matrix" && stats.view !== "anomalies")) {
+      return action({ type: "stats-jump", edge: "first" });
+    }
+    if (key.name === "end" || key.input === "G") return action({ type: "stats-jump", edge: "last" });
   }
-  if (key.name === "end" || key.input === "G") return action({ type: "stats-jump", edge: "last" });
 
   if (stats.view === "matrix") {
     if (key.input === "g") return action({ type: "stats-cycle-matrix-group" });
@@ -223,7 +248,7 @@ function resolveStatsInputEffect(state: LiteBrowserState, key: LiteKey): LiteInp
           break;
       }
     }
-  } else if (stats.view !== "matrix" && stats.view !== "anomalies" && stats.view !== "trace") {
+  } else if (stats.view !== "calendar" && stats.view !== "matrix" && stats.view !== "anomalies" && stats.view !== "trace") {
     if (key.name === "left" || key.input === "h") return action({ type: "stats-cycle-quadrant", reverse: true });
     if (key.name === "right" || key.input === "l") return action({ type: "cycle-stats-dimension" });
     if ((key.input === " " || key.name === "return") && stats.view === "quad") {
@@ -260,6 +285,8 @@ function resolveStatsInputEffect(state: LiteBrowserState, key: LiteKey): LiteInp
       return action({ type: "toggle-help" });
     case "r":
       return { type: "refresh" };
+    case "C":
+      return action({ type: "stats-toggle-view", view: "calendar" });
     case "v":
       return action({ type: "stats-toggle-view", view: "matrix" });
     case "S":

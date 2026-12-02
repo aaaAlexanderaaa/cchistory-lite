@@ -45,6 +45,8 @@ export interface UsageTokenQuantities {
   non_reasoning_output_tokens: number;
   reasoning_for_billing_tokens: number;
   total_tokens: number;
+  /** Optional authoritative external-billing USD spend (e.g. API provider CSV export). */
+  reported_cost_usd?: number;
 }
 
 export function normalizeMultipliers(
@@ -195,6 +197,44 @@ export function addResolvedModelUsageToCostBreakdown(
     if (tokens.total_tokens > 0) callRuleAdjTokens = Math.min(tokens.total_tokens, callRuleAdjTokens);
   }
   target.rule_adjusted_tokens = (target.rule_adjusted_tokens ?? 0) + callRuleAdjTokens;
+
+  if (typeof tokens.reported_cost_usd === "number" && Number.isFinite(tokens.reported_cost_usd) && tokens.reported_cost_usd >= 0) {
+    const baseUsd = tokens.reported_cost_usd;
+    const modelFactor = m.model;
+    const adjUsd = baseUsd * modelFactor;
+    if (partTokenSum > 0) {
+      const inShare = tokens.input_tokens / partTokenSum;
+      const crShare = tokens.cache_read_input_tokens / partTokenSum;
+      const cwShare = tokens.cache_creation_input_tokens / partTokenSum;
+      const outShare = tokens.non_reasoning_output_tokens / partTokenSum;
+      const reasShare = tokens.reasoning_for_billing_tokens / partTokenSum;
+      target.input_list_cost_usd += baseUsd * inShare;
+      target.cache_read_list_cost_usd += baseUsd * crShare;
+      target.cache_write_list_cost_usd += baseUsd * cwShare;
+      target.output_list_cost_usd += baseUsd * outShare;
+      target.reasoning_list_cost_usd += baseUsd * reasShare;
+      target.input_adjusted_cost_usd += adjUsd * inShare;
+      target.cache_read_adjusted_cost_usd += adjUsd * crShare;
+      target.cache_write_adjusted_cost_usd += adjUsd * cwShare;
+      target.output_adjusted_cost_usd += adjUsd * outShare;
+      target.reasoning_adjusted_cost_usd += adjUsd * reasShare;
+    } else {
+      target.input_list_cost_usd += baseUsd;
+      target.input_adjusted_cost_usd += adjUsd;
+    }
+    target.list_cost_usd += baseUsd;
+    target.adjusted_cost_usd += adjUsd;
+    if (Math.abs(modelFactor - 1) > 1e-9) {
+      target.rule_adjusted_cost_usd = (target.rule_adjusted_cost_usd ?? 0) + adjUsd;
+    }
+    target.priced_call_count = (target.priced_call_count ?? 0) + 1;
+    target.priced_tokens += tokens.total_tokens;
+    if (quotaLimitUsd && quotaLimitUsd > 0) {
+      target.quota_limit_usd = quotaLimitUsd;
+      target.quota_percent = (target.adjusted_cost_usd / quotaLimitUsd) * 100;
+    }
+    return resolved;
+  }
 
   if (!resolved.unit_prices) {
     target.unpriced_tokens += tokens.total_tokens;

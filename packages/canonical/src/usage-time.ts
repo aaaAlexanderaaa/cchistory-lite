@@ -224,6 +224,25 @@ export function resolveTimeWindowBounds(
       before_date: localNow.dayKey,
     };
   }
+  if (preset === "90d" || preset === "180d" || preset === "365d") {
+    const days = preset === "90d" ? 90 : preset === "180d" ? 180 : 365;
+    const afterTs = nowMs - days * 86_400_000;
+    return {
+      after_ts: afterTs,
+      before_ts: nowMs,
+      after_date: extractLocalTimeParts(afterTs, timeZone).dayKey,
+      before_date: localNow.dayKey,
+    };
+  }
+  if (preset === "year") {
+    const afterTs = localWallTimeToEpochMs(localNow.year, 1, 1, 0, 0, timeZone);
+    return {
+      after_ts: afterTs,
+      before_ts: nowMs,
+      after_date: `${localNow.year}-01-01`,
+      before_date: localNow.dayKey,
+    };
+  }
   if (preset === "week") {
     const weekMode = options.week_mode ?? "rolling_7d";
     if (weekMode === "rolling_7d") {
@@ -341,6 +360,15 @@ export function resolveQuotaPeriodWindow(
   if (preset === "30d") {
     return { period_label: "30d", window_start_ms: nowMs - 30 * 86_400_000, window_end_ms: nowMs, now_ms: nowMs, rolling: true };
   }
+  if (preset === "90d" || preset === "180d" || preset === "365d") {
+    const days = preset === "90d" ? 90 : preset === "180d" ? 180 : 365;
+    return { period_label: preset, window_start_ms: nowMs - days * 86_400_000, window_end_ms: nowMs, now_ms: nowMs, rolling: true };
+  }
+  if (preset === "year") {
+    const startMs = localWallTimeToEpochMs(localNow.year, 1, 1, 0, 0, timeZone);
+    const endMs = localWallTimeToEpochMs(localNow.year + 1, 1, 1, 0, 0, timeZone);
+    return { period_label: "year", window_start_ms: startMs, window_end_ms: endMs, now_ms: nowMs, rolling: false };
+  }
   if (preset === "week") {
     const weekMode = options.week_mode ?? "rolling_7d";
     if (weekMode === "rolling_7d") {
@@ -408,10 +436,51 @@ export function parseDateOrRelativeStart(
     value === "24h" ||
     value === "7d" ||
     value === "30d" ||
+    value === "90d" ||
+    value === "180d" ||
+    value === "365d" ||
     value === "week" ||
-    value === "month"
+    value === "month" ||
+    value === "year"
   ) {
     return { ...resolveTimeWindowBounds(value, options), preset: value };
+  }
+
+  // Year shorthand encapsulation (e.g. "2026" -> 2026-01-01 .. 2026-12-31).
+  if (/^\d{4}$/u.test(raw.trim())) {
+    const year = Number(raw.trim());
+    if (year >= 1970 && year <= 9999) {
+      const timeZone = resolveUsageTimezone(options.timezone);
+      const afterTs = localWallTimeToEpochMs(year, 1, 1, 0, 0, timeZone);
+      const nextYearStart = localWallTimeToEpochMs(year + 1, 1, 1, 0, 0, timeZone);
+      return {
+        after_date: `${year}-01-01`,
+        before_date: `${year}-12-31`,
+        after_ts: afterTs,
+        before_ts: nextYearStart - 1,
+      };
+    }
+  }
+
+  // Month shorthand encapsulation (e.g. "2026-11" -> 2026-11-01 .. 2026-11-30).
+  const monthMatch = /^(\d{4})-(\d{2})$/u.exec(raw.trim());
+  if (monthMatch) {
+    const year = Number(monthMatch[1]);
+    const month = Number(monthMatch[2]);
+    if (month >= 1 && month <= 12) {
+      const timeZone = resolveUsageTimezone(options.timezone);
+      const afterTs = localWallTimeToEpochMs(year, month, 1, 0, 0, timeZone);
+      const nextMonthYear = month === 12 ? year + 1 : year;
+      const nextMonth = month === 12 ? 1 : month + 1;
+      const nextStart = localWallTimeToEpochMs(nextMonthYear, nextMonth, 1, 0, 0, timeZone);
+      const lastDay = new Date(Date.UTC(nextMonthYear, nextMonth - 1, 0)).getUTCDate();
+      return {
+        after_date: `${year}-${String(month).padStart(2, "0")}-01`,
+        before_date: `${year}-${String(month).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`,
+        after_ts: afterTs,
+        before_ts: nextStart - 1,
+      };
+    }
   }
 
   const relativeDaysMatch = /^(\d+)d$/u.exec(value);
@@ -464,12 +533,37 @@ export function parseDateOrRelativeStart(
     };
   }
 
-  throw new Error(`Invalid time boundary: ${JSON.stringify(raw)}. Expected today|24h|7d|30d|week|month|Nd|Nh|YYYY-MM-DD|ISO.`);
+  throw new Error(`Invalid time boundary: ${JSON.stringify(raw)}. Expected all|today|24h|7d|30d|90d|180d|365d|week|month|year|YYYY|YYYY-MM|YYYY-MM-DD|Nd|Nh|ISO.`);
 }
 
 export function parseDateEnd(raw: string, options: UsageTimeOptions = {}): { before_ts: number; before_date: string } {
   const trimmed = raw.trim();
   const timeZone = resolveUsageTimezone(options.timezone);
+  if (/^\d{4}$/u.test(trimmed)) {
+    const year = Number(trimmed);
+    if (year >= 1970 && year <= 9999) {
+      const nextMidnight = localWallTimeToEpochMs(year + 1, 1, 1, 0, 0, timeZone);
+      return {
+        before_ts: nextMidnight - 1,
+        before_date: `${year}-12-31`,
+      };
+    }
+  }
+  const monthMatch = /^(\d{4})-(\d{2})$/u.exec(trimmed);
+  if (monthMatch) {
+    const year = Number(monthMatch[1]);
+    const month = Number(monthMatch[2]);
+    if (month >= 1 && month <= 12) {
+      const nextMonthYear = month === 12 ? year + 1 : year;
+      const nextMonth = month === 12 ? 1 : month + 1;
+      const nextMidnight = localWallTimeToEpochMs(nextMonthYear, nextMonth, 1, 0, 0, timeZone);
+      const lastDay = new Date(Date.UTC(nextMonthYear, nextMonth - 1, 0)).getUTCDate();
+      return {
+        before_ts: nextMidnight - 1,
+        before_date: `${year}-${String(month).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`,
+      };
+    }
+  }
   if (/^\d{4}-\d{2}-\d{2}$/u.test(trimmed)) {
     const [year, month, day] = trimmed.split("-").map(Number) as [number, number, number];
     const nextMidnight = localWallTimeToEpochMs(year, month, day + 1, 0, 0, timeZone);
@@ -485,7 +579,7 @@ export function parseDateEnd(raw: string, options: UsageTimeOptions = {}): { bef
       before_date: extractLocalTimeParts(parsedMs, timeZone).dayKey,
     };
   }
-  throw new Error(`Invalid end date/time: ${JSON.stringify(raw)}. Expected YYYY-MM-DD or ISO timestamp.`);
+  throw new Error(`Invalid end date/time: ${JSON.stringify(raw)}. Expected YYYY, YYYY-MM, YYYY-MM-DD, or ISO timestamp.`);
 }
 
 function findLastResetBoundaryMs(

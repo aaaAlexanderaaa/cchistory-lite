@@ -1,7 +1,8 @@
 /**
- * Role: CLI `stats` option parsing, pricing/multiplier config loading, and
- * `--export-pricing` output for CC History Lite.
- * Excludes human table formatting (stats-render.ts) and core usage math (canonical via live-runtime).
+ * Role: CLI `stats` option parsing, pricing/multiplier config loading, multi-host
+ * usage digest export/merge, and calendar/table command execution for CC History Lite.
+ * Excludes human table formatting (stats-render.ts), calendar ANSI drawing
+ * (stats-calendar-render.ts), and core usage math (canonical via live-runtime).
  */
 
 import { readFile, writeFile } from "node:fs/promises";
@@ -9,10 +10,17 @@ import os from "node:os";
 import path from "node:path";
 import type {
   ProjectIdentity,
+  SessionExecutionRole,
   SessionProjection,
   SessionTraceTurnRow,
   SourceStatus,
   UsageBreakdownSnapshot,
+  UsageCalendarColorBy,
+  UsageCalendarFillMode,
+  UsageCalendarMetric,
+  UsageCalendarPalette,
+  UsageCalendarSnapshot,
+  UsageCalendarTheme,
   UsageMatrixResult,
   UsageMatrixSort,
   UsagePricingConfig,
@@ -24,8 +32,12 @@ import type {
 import {
   UNASSIGNED_PROJECT_KEY,
   buildPricingConfigTemplate,
+  collectLocalProjectGitRemotes,
+  createMergedUsageDataset,
   getBuiltinRuleById,
+  loadUsageDigests,
   mergeUsagePricingConfigs,
+  normalizeRoleToken,
   parseDateEnd,
   parseDateOrRelativeStart,
   parseMultiplierRuleSpec,
@@ -33,15 +45,19 @@ import {
   resolveDefaultTimeBucket,
   resolveEffectiveQuotaLimitUsd,
   resolveUsageTimezone,
+  writeUsageDigestFile,
   type LiveHistorySnapshot,
+  type MergedUsageDataset,
   type UsageFilters,
 } from "@cchistory/live-runtime";
 import type { JsonOutputMode } from "./json-v2.js";
+import { renderCalendarStats, type CliCalendarRenderMode } from "./stats-calendar-render.js";
 import { renderEnhancedStats } from "./stats-render.js";
 
 export interface StatsCliIo {
   cwd: string;
   homeDir?: string;
+  hostname?: string;
   stdout: (text: string) => void;
   stderr: (text: string) => void;
   isTTY: boolean;
@@ -59,7 +75,11 @@ export interface StatsCommandDeps {
   requireSource: (snapshot: LiveHistorySnapshot, ref: string) => SourceStatus;
   requireProject: (snapshot: LiveHistorySnapshot, ref: string) => ProjectIdentity;
   requireSession?: (snapshot: LiveHistorySnapshot, ref: string) => SessionProjection;
-  assertSafeExportDestination: (outputPath: string, snapshot: LiveHistorySnapshot, homeDir: string | undefined) => Promise<void>;
+  assertSafeExportDestination: (
+    outputPath: string,
+    snapshot: LiveHistorySnapshot | undefined,
+    homeDir: string | undefined,
+  ) => Promise<void>;
   renderMeta: (line: string) => string;
   renderDashRow: (line: string) => string;
   emitOutput: (
@@ -67,7 +87,7 @@ export interface StatsCommandDeps {
     jsonMode: JsonOutputMode,
     payload: Record<string, unknown>,
     text: string,
-    snapshot: LiveHistorySnapshot,
+    snapshot: LiveHistorySnapshot | undefined,
     directoryScope?: string,
   ) => void;
   jsonSchema: string;
@@ -75,10 +95,36 @@ export interface StatsCommandDeps {
 
 export type DiagnosticStatsByView = "family" | "tool" | "turn";
 
-const VALID_DIMENSIONS = new Set<UsageStatsDimension>(["source", "project", "model", "session", "hour", "hour_of_day", "day", "week", "month"]);
+const VALID_DIMENSIONS = new Set<UsageStatsDimension>([
+  "source",
+  "project",
+  "model",
+  "host",
+  "role",
+  "session",
+  "hour",
+  "hour_of_day",
+  "day",
+  "week",
+  "month",
+]);
 const DIAGNOSTIC_BY_VIEWS = new Set<DiagnosticStatsByView>(["family", "tool", "turn"]);
 const VALID_WEEK_MODES = new Set<UsageWeekMode>(["rolling_7d", "iso_week", "custom_reset"]);
 const VALID_SORTS = new Set<UsageMatrixSort>(["adjusted_cost", "list_cost", "tokens", "turns", "label"]);
+const VALID_CALENDAR_COLOR_BY = new Set<UsageCalendarColorBy>([
+  "source",
+  "model",
+  "project",
+  "host",
+  "role",
+  "mix",
+  "intensity",
+]);
+const VALID_CALENDAR_METRICS = new Set<UsageCalendarMetric>(["adjusted_cost", "tokens", "list_cost", "calls"]);
+const VALID_CALENDAR_FILLS = new Set<UsageCalendarFillMode>(["stipple", "scaled", "full"]);
+const VALID_CALENDAR_MODES = new Set<CliCalendarRenderMode>(["auto", "3x1", "2x1", "1x1", "treemap", "compact"]);
+const VALID_CALENDAR_THEMES = new Set<UsageCalendarTheme>(["dark", "light"]);
+const VALID_CALENDAR_PALETTES = new Set<UsageCalendarPalette>(["sage", "rose", "teal"]);
 
 function expandHomePath(raw: string, cwd: string, homeDir?: string): string {
   const home = homeDir ?? os.homedir();
@@ -114,7 +160,7 @@ export function parseStatsByOption(
       }
       if (!VALID_DIMENSIONS.has(normalized as UsageStatsDimension)) {
         throw new UsageError(
-          `--by dimensions must be source, project, model, session, family, tool, turn, hour, hour_of_day, day, week, or month; received ${JSON.stringify(part.trim())}.`,
+          `--by dimensions must be source, project, model, host, role, session, family, tool, turn, hour, hour_of_day, day, week, or month; received ${JSON.stringify(part.trim())}.`,
         );
       }
       const dim = normalized as UsageStatsDimension;
@@ -287,9 +333,31 @@ export async function loadCliPricingConfig(options: {
   };
 }
 
+function parseRoleFilters(
+  rawValues: readonly string[],
+  UsageError: StatsCommandDeps["UsageError"],
+): SessionExecutionRole[] | undefined {
+  if (rawValues.length === 0) return undefined;
+  const result: SessionExecutionRole[] = [];
+  for (const raw of rawValues) {
+    for (const part of raw.split(",")) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const role = normalizeRoleToken(trimmed);
+      if (!role) {
+        throw new UsageError(
+          `--role must be main, subagent, or custom_agent; received ${JSON.stringify(trimmed)}.`,
+        );
+      }
+      if (!result.includes(role)) result.push(role);
+    }
+  }
+  return result.length > 0 ? result : undefined;
+}
+
 export async function runStatsCommand(options: {
   parsed: ParsedStatsArgs;
-  snapshot: LiveHistorySnapshot;
+  snapshot?: LiveHistorySnapshot;
   io: StatsCliIo;
   jsonMode: JsonOutputMode;
   directoryScope?: string;
@@ -309,19 +377,152 @@ export async function runStatsCommand(options: {
 
   const { dimensions, diagnosticView } = parseStatsByOption(parsed.values.get("by") ?? [], UsageError);
   const anomaliesOnly = parsed.booleans.has("anomalies");
+
+  const digestPaths = parsed.values.get("digest") ?? [];
+  const noLocal = parsed.booleans.has("no-local");
+  if (noLocal && digestPaths.length === 0) {
+    throw new UsageError("--no-local requires at least one --digest <file-or-dir>.");
+  }
+
+  const exportDigestTarget = parseSingleValue(parsed, "export-digest", UsageError);
+  const hostIdOpt = parseSingleValue(parsed, "host-id", UsageError);
+  const originLabel = parseSingleValue(parsed, "origin", UsageError);
+  const withGit = parsed.booleans.has("with-git");
+
+  const calendarByRaw = parseSingleValue(parsed, "calendar-by", UsageError)?.toLowerCase();
+  const calendarMetricRaw = parseSingleValue(parsed, "calendar-metric", UsageError)?.toLowerCase();
+  const calendarFillRaw = parseSingleValue(parsed, "calendar-fill", UsageError)?.toLowerCase();
+  const calendarModeRaw = parseSingleValue(parsed, "calendar-mode", UsageError)?.toLowerCase();
+  const calendarThemeRaw = parseSingleValue(parsed, "calendar-theme", UsageError)?.toLowerCase();
+  const calendarPaletteRaw = parseSingleValue(parsed, "calendar-palette", UsageError)?.toLowerCase();
+  const calendarRequested =
+    parsed.booleans.has("calendar") ||
+    calendarByRaw !== undefined ||
+    calendarMetricRaw !== undefined ||
+    calendarFillRaw !== undefined ||
+    calendarModeRaw !== undefined ||
+    calendarThemeRaw !== undefined ||
+    calendarPaletteRaw !== undefined;
+
+  const calendarColorBy: UsageCalendarColorBy = calendarByRaw
+    ? VALID_CALENDAR_COLOR_BY.has(calendarByRaw as UsageCalendarColorBy)
+      ? (calendarByRaw as UsageCalendarColorBy)
+      : (() => {
+          throw new UsageError(
+            `--calendar-by must be source, model, project, host, role, mix, or intensity; received ${JSON.stringify(calendarByRaw)}.`,
+          );
+        })()
+    : "source";
+
+  const calendarMetric: UsageCalendarMetric = calendarMetricRaw
+    ? VALID_CALENDAR_METRICS.has(calendarMetricRaw as UsageCalendarMetric)
+      ? (calendarMetricRaw as UsageCalendarMetric)
+      : (() => {
+          throw new UsageError(
+            `--calendar-metric must be adjusted_cost, tokens, list_cost, or calls; received ${JSON.stringify(calendarMetricRaw)}.`,
+          );
+        })()
+    : "adjusted_cost";
+
+  const calendarFill: UsageCalendarFillMode = calendarFillRaw
+    ? VALID_CALENDAR_FILLS.has(calendarFillRaw as UsageCalendarFillMode)
+      ? (calendarFillRaw as UsageCalendarFillMode)
+      : (() => {
+          throw new UsageError(`--calendar-fill must be stipple, scaled, or full; received ${JSON.stringify(calendarFillRaw)}.`);
+        })()
+    : "stipple";
+
+  const calendarMode: CliCalendarRenderMode = calendarModeRaw
+    ? VALID_CALENDAR_MODES.has(calendarModeRaw as CliCalendarRenderMode)
+      ? (calendarModeRaw as CliCalendarRenderMode)
+      : (() => {
+          throw new UsageError(`--calendar-mode must be auto, 3x1, 2x1, 1x1, treemap, or compact; received ${JSON.stringify(calendarModeRaw)}.`);
+        })()
+    : "auto";
+
+  const calendarTheme: UsageCalendarTheme = calendarThemeRaw
+    ? VALID_CALENDAR_THEMES.has(calendarThemeRaw as UsageCalendarTheme)
+      ? (calendarThemeRaw as UsageCalendarTheme)
+      : (() => {
+          throw new UsageError(`--calendar-theme must be dark or light; received ${JSON.stringify(calendarThemeRaw)}.`);
+        })()
+    : "dark";
+
+  const calendarPalette: UsageCalendarPalette = calendarPaletteRaw
+    ? VALID_CALENDAR_PALETTES.has(calendarPaletteRaw as UsageCalendarPalette)
+      ? (calendarPaletteRaw as UsageCalendarPalette)
+      : (() => {
+          throw new UsageError(`--calendar-palette must be sage, rose, or teal; received ${JSON.stringify(calendarPaletteRaw)}.`);
+        })()
+    : "sage";
+
+  const loadedDigests =
+    digestPaths.length > 0
+      ? await loadUsageDigests(digestPaths, { cwd: io.cwd, homeDir: io.homeDir }).catch((error) => {
+          throw new UsageError(error instanceof Error ? error.message : String(error));
+        })
+      : [];
+
+  const localGitRemotes =
+    withGit && snapshot ? await collectLocalProjectGitRemotes(snapshot) : undefined;
+  const localHostId = hostIdOpt ?? io.hostname ?? snapshot?.data.host.hostname ?? os.hostname();
+
+  const useMergedDataset = loadedDigests.length > 0 || exportDigestTarget !== undefined || !snapshot;
+  const dataset: MergedUsageDataset | undefined = useMergedDataset
+    ? createMergedUsageDataset({
+        snapshot: noLocal ? undefined : snapshot,
+        localHostId,
+        localProjectGitRemotes: localGitRemotes,
+        digests: loadedDigests,
+      })
+    : undefined;
+
   const projectRefs = parsed.values.get("project") ?? [];
-  const projectIds = projectRefs.map((ref) =>
-    ref.trim().toLowerCase() === UNASSIGNED_PROJECT_KEY ? UNASSIGNED_PROJECT_KEY : requireProject(snapshot, ref).project_id,
-  );
-  const sourceIds = (parsed.values.get("source") ?? []).map((ref) => requireSource(snapshot, ref).id);
-  const sessionRefs = parsed.values.get("session") ?? [];
-  const resolvedRootSessions = sessionRefs.map((ref) => {
-    const session = requireSession ? requireSession(snapshot, ref) : snapshot.getSession(ref);
-    if (!session) throw new UsageError(`Session not found: ${ref}.`, "reference_not_found");
-    return session;
+  const projectIds = projectRefs.map((ref) => {
+    if (ref.trim().toLowerCase() === UNASSIGNED_PROJECT_KEY) return UNASSIGNED_PROJECT_KEY;
+    if (snapshot && !useMergedDataset) return requireProject(snapshot, ref).project_id;
+    if (snapshot) {
+      const matched = snapshot
+        .listProjects()
+        .find((p) => p.project_id === ref || p.slug === ref || p.display_name.toLowerCase() === ref.trim().toLowerCase());
+      if (matched) {
+        const remote = localGitRemotes?.get(matched.project_id) ?? matched.repo_remote;
+        return remote ? `remote:${remote}` : matched.display_name;
+      }
+    }
+    return ref.trim();
   });
+
+  const rawSourceRefs = parsed.values.get("source") ?? [];
+  const sourceIds = rawSourceRefs.map((ref) => {
+    if (snapshot && !useMergedDataset) return requireSource(snapshot, ref).id;
+    if (snapshot) {
+      const matched = snapshot
+        .listSources()
+        .find((s) => s.id === ref || s.slot_id === ref || s.platform === ref);
+      return matched ? matched.platform : ref.trim();
+    }
+    return ref.trim();
+  });
+
+  const hostIds = (parsed.values.get("host") ?? []).flatMap((raw) =>
+    raw.split(",").map((s) => s.trim()).filter(Boolean),
+  );
+  const roles = parseRoleFilters(parsed.values.get("role") ?? [], UsageError);
+
+  const sessionRefs = parsed.values.get("session") ?? [];
+  if (sessionRefs.length > 0 && !snapshot) {
+    throw new UsageError("--session cannot be used with --no-local.");
+  }
+  const resolvedRootSessions = snapshot
+    ? sessionRefs.map((ref) => {
+        const session = requireSession ? requireSession(snapshot, ref) : snapshot.getSession(ref);
+        if (!session) throw new UsageError(`Session not found: ${ref}.`, "reference_not_found");
+        return session;
+      })
+    : [];
   const sessionIds =
-    resolvedRootSessions.length > 0
+    snapshot && resolvedRootSessions.length > 0
       ? [...new Set(resolvedRootSessions.flatMap((s) => snapshot.expandSessionFamilyIds(s.id)))]
       : undefined;
   const modelQueries = parsed.values.get("model") ?? [];
@@ -358,10 +559,16 @@ export async function runStatsCommand(options: {
       throw new UsageError(error instanceof Error ? error.message : String(error));
     }
   }
+
+  const startRaw = parseSingleValue(parsed, "start", UsageError);
   const fromRaw = parseSingleValue(parsed, "from", UsageError);
-  if (fromRaw) {
+  if (startRaw && fromRaw && startRaw.trim() !== fromRaw.trim()) {
+    throw new UsageError("--start and --from cannot be specified with different values.");
+  }
+  const effectiveStartRaw = startRaw ?? fromRaw;
+  if (effectiveStartRaw) {
     try {
-      const bounds = parseDateOrRelativeStart(fromRaw, timeOpts);
+      const bounds = parseDateOrRelativeStart(effectiveStartRaw, timeOpts);
       if (!sinceRaw && bounds.preset) timePreset = bounds.preset;
       afterTs = bounds.after_ts;
       afterDate = bounds.after_date;
@@ -371,10 +578,16 @@ export async function runStatsCommand(options: {
       throw new UsageError(error instanceof Error ? error.message : String(error));
     }
   }
+
+  const endRaw = parseSingleValue(parsed, "end", UsageError);
   const toRaw = parseSingleValue(parsed, "to", UsageError);
-  if (toRaw) {
+  if (endRaw && toRaw && endRaw.trim() !== toRaw.trim()) {
+    throw new UsageError("--end and --to cannot be specified with different values.");
+  }
+  const effectiveEndRaw = endRaw ?? toRaw;
+  if (effectiveEndRaw) {
     try {
-      const bounds = parseDateEnd(toRaw, timeOpts);
+      const bounds = parseDateEnd(effectiveEndRaw, timeOpts);
       beforeTs = bounds.before_ts;
       beforeDate = bounds.before_date;
     } catch (error) {
@@ -398,8 +611,10 @@ export async function runStatsCommand(options: {
     project_ids: projectIds.length > 0 ? projectIds : undefined,
     session_ids: sessionIds,
     source_ids: sourceIds.length > 0 ? sourceIds : undefined,
+    host_ids: hostIds.length > 0 ? hostIds : undefined,
+    roles,
     model_queries: modelQueries.length > 0 ? modelQueries : undefined,
-    directory_scope: sessionIds ? undefined : directoryScope,
+    directory_scope: sessionIds || noLocal ? undefined : directoryScope,
     timezone: timeZone,
     week_mode: weekMode,
     now_ms: nowMs,
@@ -413,13 +628,76 @@ export async function runStatsCommand(options: {
     quota_limit_usd: resolveEffectiveQuotaLimitUsd(pricingConfig, timePreset, explicitQuotaUsd),
   };
 
+  // Export usage digest if requested (`--export-digest <file|->`).
+  let digestExportNotice: string | undefined;
+  if (exportDigestTarget !== undefined && dataset) {
+    const digest = dataset.buildDigest({
+      hostId: localHostId,
+      originLabel,
+      collectedAt: new Date(nowMs).toISOString(),
+      filters,
+    });
+    if (exportDigestTarget === "-") {
+      io.stdout(`${JSON.stringify(digest, null, 2)}\n`);
+      return;
+    }
+    const resolvedDest = expandHomePath(exportDigestTarget, io.cwd, io.homeDir);
+    await assertSafeExportDestination(resolvedDest, snapshot, io.homeDir);
+    const written = await writeUsageDigestFile(resolvedDest, digest);
+    digestExportNotice = `${resolvedDest} (${digest.sessions?.length ?? 0} sessions, ${written.bytes} bytes${written.gzipped ? ", gzip" : ""})`;
+    if (jsonMode !== "none") {
+      io.stderr(`Wrote usage digest to ${digestExportNotice}\n`);
+    }
+  }
+
+  let calendar: UsageCalendarSnapshot | undefined;
+  let effectiveBreakdownFilters = filters;
+  if (calendarRequested) {
+    calendar = dataset
+      ? dataset.getUsageCalendar({
+          filters,
+          metric: calendarMetric,
+          colorBy: calendarColorBy,
+          fillMode: calendarFill,
+          startDate: afterDate,
+          endDate: beforeDate,
+          nowMs,
+        })
+      : snapshot!.getUsageCalendar({
+          filters,
+          metric: calendarMetric,
+          colorBy: calendarColorBy,
+          fillMode: calendarFill,
+          startDate: afterDate,
+          endDate: beforeDate,
+          nowMs,
+        });
+    // Align summary breakdown to the exact calendar wall window (e.g. when clamped to 1 year).
+    if (calendar.clamped_to_max_year) {
+      effectiveBreakdownFilters = {
+        ...filters,
+        after_date: calendar.start_date,
+        before_date: calendar.end_date,
+        after_ts: undefined,
+        before_ts: undefined,
+      };
+    }
+  }
+
   const matrixDims: UsageStatsDimension[] = dimensions.length >= 2 ? dimensions : ["project", "model", "source", timeDimension];
-  const breakdown = snapshot.getUsageBreakdown({
-    filters,
-    time_dimension: timeDimension,
-    matrix_dimensions: matrixDims,
-    sort_by: sortBy,
-  });
+  const breakdown: UsageBreakdownSnapshot = dataset
+    ? dataset.getUsageBreakdown({
+        filters: effectiveBreakdownFilters,
+        time_dimension: timeDimension,
+        matrix_dimensions: matrixDims,
+        sort_by: sortBy,
+      })
+    : snapshot!.getUsageBreakdown({
+        filters: effectiveBreakdownFilters,
+        time_dimension: timeDimension,
+        matrix_dimensions: matrixDims,
+        sort_by: sortBy,
+      });
 
   const exportTarget = parseSingleValue(parsed, "export-pricing", UsageError);
   if (exportTarget !== undefined) {
@@ -439,13 +717,13 @@ export async function runStatsCommand(options: {
 
   const singleDim = dimensions.length === 1 ? dimensions[0] : undefined;
   const rollup: UsageStatsRollup | undefined = singleDim
-    ? selectRollup(snapshot, breakdown, singleDim, filters)
+    ? selectRollup(dataset ?? snapshot!, breakdown, singleDim, effectiveBreakdownFilters)
     : undefined;
   const matrix: UsageMatrixResult | undefined = dimensions.length >= 2 ? breakdown.matrix : undefined;
   const explainPricing = parsed.booleans.has("explain-pricing");
   const turnRows: Array<SessionTraceTurnRow & { session_id: string }> | undefined =
-    diagnosticView === "turn"
-      ? collectTurnDiagnosticRows(snapshot, resolvedRootSessions, breakdown, filters)
+    diagnosticView === "turn" && snapshot
+      ? collectTurnDiagnosticRows(snapshot, resolvedRootSessions, breakdown, effectiveBreakdownFilters)
       : undefined;
 
   const payload: Record<string, unknown> = {
@@ -453,6 +731,8 @@ export async function runStatsCommand(options: {
     kind: "stats",
     overview: breakdown.overview,
     rollup,
+    ...(calendar ? { calendar } : {}),
+    ...(breakdown.digest_merge ? { digest_merge: breakdown.digest_merge } : {}),
     ...(breakdown.efficiency ? { efficiency: breakdown.efficiency } : {}),
     ...(breakdown.quota_pace ? { quota_pace: breakdown.quota_pace } : {}),
     ...(breakdown.diagnostics ? { diagnostics: breakdown.diagnostics } : {}),
@@ -474,30 +754,47 @@ export async function runStatsCommand(options: {
   };
 
   const useColor =
-    io.isTTY && process.env.NO_COLOR === undefined && process.env.TERM !== "dumb";
+    parsed.booleans.has("color") ||
+    (!parsed.booleans.has("no-color") &&
+      io.isTTY &&
+      process.env.NO_COLOR === undefined &&
+      process.env.TERM !== "dumb");
   const exportNotice = exportTarget && exportTarget !== "-" ? expandHomePath(exportTarget, io.cwd, io.homeDir) : undefined;
-  const rendered = renderEnhancedStats({
-    breakdown,
-    rollup,
-    matrix,
-    diagnosticView,
-    anomaliesOnly,
-    turnRows,
-    directoryScope: sessionIds ? undefined : directoryScope,
-    cwd: io.cwd,
-    modelQueries,
-    projectRefs,
-    sessionRefs,
-    sourceIds,
-    explainPricing,
-    exportNotice,
-    useColor,
-    renderMeta: deps.renderMeta,
-    renderDashRow: deps.renderDashRow,
-    columns: io.columns ?? 120,
-  });
+  const rendered = calendar
+    ? renderCalendarStats({
+        calendar,
+        breakdown,
+        mergeSummary: breakdown.digest_merge,
+        mode: calendarMode,
+        theme: calendarTheme,
+        palette: calendarPalette,
+        columns: io.columns ?? 120,
+        useColor,
+        renderMeta: deps.renderMeta,
+      })
+    : renderEnhancedStats({
+        breakdown,
+        rollup,
+        matrix,
+        diagnosticView,
+        anomaliesOnly,
+        turnRows,
+        directoryScope: sessionIds || noLocal ? undefined : directoryScope,
+        cwd: io.cwd,
+        modelQueries,
+        projectRefs,
+        sessionRefs,
+        sourceIds,
+        explainPricing,
+        exportNotice,
+        digestExportNotice,
+        useColor,
+        renderMeta: deps.renderMeta,
+        renderDashRow: deps.renderDashRow,
+        columns: io.columns ?? 120,
+      });
 
-  emitOutput(io, jsonMode, payload, rendered, snapshot, sessionIds ? undefined : directoryScope);
+  emitOutput(io, jsonMode, payload, rendered, snapshot, sessionIds || noLocal ? undefined : directoryScope);
 }
 
 function collectTurnDiagnosticRows(
@@ -530,7 +827,7 @@ function collectTurnDiagnosticRows(
 }
 
 function selectRollup(
-  snapshot: LiveHistorySnapshot,
+  source: Pick<LiveHistorySnapshot, "getUsageRollup">,
   breakdown: UsageBreakdownSnapshot,
   dimension: UsageStatsDimension,
   filters: UsageFilters,
@@ -543,9 +840,11 @@ function selectRollup(
     case "source":
       return breakdown.by_source;
     case "session":
-      return breakdown.by_session ?? snapshot.getUsageRollup("session", filters);
+      return breakdown.by_session ?? source.getUsageRollup("session", filters);
     case "host":
-      return snapshot.getUsageRollup("host", filters);
+      return breakdown.by_host ?? source.getUsageRollup("host", filters);
+    case "role":
+      return breakdown.by_role ?? source.getUsageRollup("role", filters);
     case "hour":
     case "hour_of_day":
     case "day":

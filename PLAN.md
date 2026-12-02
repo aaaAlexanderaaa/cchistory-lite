@@ -1,6 +1,71 @@
 # Project work
 
-## Current work — 2026-12-01 Gemini CLI and agy session compatibility
+## Current work — 2026-12-01 Multi-host usage digests and calendar micro-treemap view
+
+Status: **implemented and verified** (working tree ready for owner review; commit/push pending authorization).
+
+Owner request & decisions (verbatim, 2026-12-01):
+> 我计划做一个stats的日历热力图的view，并且支持联动其他的数据源，主要的背景是，一年快结束了，我想看看我到底支出了多少token以何种方式支出，但是缺少一个好的统计。我有不同的主机，甚至有些主机是单纯地把数据备份下来了放在别的位置来进行rotate，所以我想要可以通过命令在其他主机/位置收集必要的摘要信息，然后在本机就可以合并展示。
+> 想想这个要怎么设计？
+>
+> 方案 B（只做 CLI + TUI 纯终端）
+> 选项 1（打通本机 + 多台主机 + 轮转备份目录的全部 21 个原生适配器摘要合并，同时在 UsageDigestV1 协议里预留 granularity: "day" 与可选 reported_cost_usd 字段并写清最小 JSON 规范）
+> 另外，`--year 2026` 这个参数不好，我认为应该是start 和end，只是year作为一种封装而已
+>
+> 我想要类似github那种砖墙一样的每列一周的网格日历热力图，TUI不好做吗？
+>
+> 同意，考虑到会有不同的来源参与计算，可以把每一个格点都变成粗略的treemap（不用太精确），而颜色代表分类吗？这样就可以像现有的组合一样按工具分类、按project分类、按model，甚至按source分类？
+> 我可以接受这个砖墙稍微大一点，另外， 我认为它应该支持不同的时间范围展示，砖墙始终居中，放不下也不换行，最大一年，那是用户的事情，让用户左右来滑动
+> 以及，砖墙下面也要有一些简单的统计信息，毕竟是作为特殊的“年度报告”的功能，它可以复用stats已有的filter和计价调整之类的。
+>
+> 同意，做吧！
+>
+> (Follow-up visual refinement approved, 2026-12-02) 方案 A / A-紧凑（1 天一格的 `3×1` 24 级 / `2×1` 16 级水平 1/8 块连续切色砖，支持按 `z` 在 `3×1`/`2×1`/`1×1` 间切换）+ 满砖画分类占比、4 档颜色明暗表当日用量（按 `u` 切全饱和纯占比）。
+>
+> (Color & perception refinement approved, 2026-12-02) 方案 1：严格 OKLCH 等亮等色度深/浅两套色板（深色 L* 19→39→59→79，浅色 L* 85→67→49→32，同档跨色相极差 ≤ 2.7 L*）+ 单色格改用 SGR 背景色避免 iTerm2 Minimum Contrast 篡改 + 补齐 TrueColor 终端识别（`getColorDepth()` / `TERM_PROGRAM`）+ `u` 键三态（`shade` / `split` 分类+纯灰热力解耦 / `flat`）+ `D` 键 / `--calendar-theme` 深浅主题切换。
+>
+> (Restrained 3-color & non-glare refinement approved, 2026-12-02) A 和 D 都可接受，收敛至最多 3 色建立清晰视觉重点（Top 1 蓝 + Top 2 暖琥珀 + 中性白作 Other，跨色极差 ≤ 0.7 L*）；`u` 键三态切换「压暗低饱和实心 1/8 砖（D，L* 13→52） / 镂空网点 `░▒▓█`（A，透明底呼吸感） / 克制等亮 `flat`」。
+>
+> (Default stipple, non-yellow 3-palette cycling, and decluttered layout approved, 2026-12-02) 把 `stipple` 设为默认；蓝色之外的第 2 配色去掉黄色，支持 `sage` 绿 / `rose` 柔粉 / `teal` 薄荷青三组等明度色板（`p` 键 / `--calendar-palette` 实时切换对比）；页面采用「清爽分层」精简周边重复文字、隐藏空筛选行与无关 Quad 栏位、合并图例与密度尺、底部收敛为 2 栏 3 行摘要。
+>
+> (Sage default & Antigravity 4x rule retirement approved, 2026-12-02) 确认 `sage` 绿作为默认配色；注释掉内置 `builtin:antigravity-agent-4x` 规则并提交当前已验证改动。
+
+Outcome:
+1. **Zero-store cross-host & rotated-backup usage digests (`cchistory-lite-usage-digest/v1`)**:
+   - Export compact, zero-transcript usage digests (`stats --export-digest <file|->`, gzip when ending in `.gz`) with `--host-id`, `--origin`, `--home <backup-home>`, repeatable same-slot `--source-root <slot>=<path>`, optional `--with-git` remote canonicalization, and unified `--start`/`--end` (plus `--from`/`--to` compatibility and `--since year|365d|90d|180d|YYYY`).
+   - Support external sources natively in the same schema (`granularity: "call" | "session" | "day"`, optional `reported_cost_usd`) without storing credentials or calling external APIs.
+   - Load one or more digest files or directories (`--digest <file|dir>`, repeatable; `--no-local` to omit local live scan) in CLI `stats` and TUI `tui --stats`, deduplicating overlapping rotated backups in memory by `(source_platform, native_session_id, first_event_ts)` while preferring the more complete/newer session copy and reporting exact dedup counts.
+   - Decode merged digests directly into canonical `UsageAggregationRow[]` so all existing pricing rules, built-in multipliers, `>200K` tiers, `host` / `role` dimensions and filters, and TUI `m:Calibrate` work uniformly.
+2. **Centered brick-wall calendar micro-treemap view (CLI & TUI)**:
+   - Pure canonical `buildUsageCalendar` over any `(start, end)` range capped at 1 year (366 days / 53 weeks per wall), computing quantile fill levels (1–4 sub-blocks), 2×2 largest-remainder category allocation across `source | model | project | host | role | mix | intensity`, active days, streaks, peak day/month, and top-6 + other color buckets.
+   - TUI `C:Calendar` tab rendering a centered `2×2` foreground-only half-block (`▄`/`▀`) brick grid with clean grout, zero-shift focus frame (`▕▄▄▏`/`▕▀▀▏`), never wrapping (panning horizontally via `←/→` and `H/L` when wider than terminal, `[`/`]` across adjacent year windows when span > 1 year), `g` color-by cycling, `u` scaled vs full fill toggle, `M` metric toggle (`Adj$`/`Tok`/`List$`/`Calls`), `z` compact 1-row toggle, `1`–`6` direct category filter toggles, `Space`/`W`/`N` day/week/month pinning, and a compact annual-report summary below the wall sharing all `stats` filters and pricing calibration.
+   - CLI `stats --calendar` (with `--calendar-by`, `--calendar-mode`, and `--json`) rendering the centered brick wall, annual highlights, spend mix, top breakdown, and digest source/dedup audit.
+
+Pre-code judgment: preserve zero-store, read-only sources, one-way layering (`domain` <- `canonical` <- `live-runtime` <- `lite-cli`/`lite-tui`), and zero HTML/CSS; verify with sanitized fixtures, unit/integration tests, real built CLI/TUI execution, `build:lite`, `pnpm test`, `verify:governance`, and `verify:lite-artifact`.
+
+Implemented slices:
+1. **Domain contracts (`@cchistory/domain`)**:
+   - `packages/domain/src/{usage-digest.ts,usage-calendar.ts,usage-pricing.ts,index.ts}`: added `cchistory-lite-usage-digest/v1` compact session & external flat-entry schema (`granularity: "call" | "session" | "day"`, optional `reported_cost_usd`), `UsageDigestMergeSummary` / `UsageDigestSourceAudit`, `UsageCalendarSnapshot` / `UsageCalendarDayCell` / `UsageCalendarHighlights`, `"role"` rollup dimension, expanded `UsageTimePreset` (`90d`, `180d`, `365d`, `year`), and optional `by_host` / `by_role` / `digest_merge` on `UsageBreakdownSnapshot`.
+2. **Canonical semantics (`@cchistory/canonical`)**:
+   - `packages/canonical/src/{usage-time.ts,usage.ts,usage-call-evaluation.ts,usage-pricing.ts,usage-breakdown.ts}`: added `90d`/`180d`/`365d`/`year`/`YYYY`/`YYYY-MM` window parsing, `roles` filter & `"role"` dimension, authoritative `reported_cost_usd` billing support, case-insensitive project label/remote filtering, and `computeUsageBreakdownFromRows`.
+   - `packages/canonical/src/{usage-digest.ts,usage-digest-merge.ts}`: pure zero-I/O `buildUsageDigestV1`, `parseUsageDigestInput`, and `mergeUsageSourcesToRows` with `(source_platform, native_session_id, first_event_ts)` overlapping-session deduplication, Git remote inheritance, viewer-timezone re-bucketing, and external flat-entry decoding.
+   - `packages/canonical/src/{usage-calendar.ts,usage-calendar-treemap.ts}`: pure `buildUsageCalendar` (capped at `MAX_CALENDAR_DAYS = 366`), quantile thresholds `[P25, P50, P75]`, top-6 + `other` palette slots, `allocateBrickBarCells` (1/8th horizontal sub-unit largest-remainder partitioning enforcing ANSI's 2-color-per-cell limit across arbitrary brick widths), streaks/peaks, and `shiftCalendarWindow`.
+3. **Runtime I/O & multi-root deduplication (`@cchistory/live-runtime`)**:
+   - `packages/live-runtime/src/{usage-digest-io.ts,index.ts}`: zero-store-guarded `loadUsageDigests` (file/dir, `.json` + `.json.gz` bounded at 256 MiB uncompressed), `writeUsageDigestFile`, `collectLocalProjectGitRemotes`, `createMergedUsageDataset`, repeatable same-slot `--source-root <slot>=<path>` resolution, and `deduplicateOverlappingMultiRootPayloads`.
+4. **CLI & TUI surfaces + schemas & docs (`@cchistory/lite-cli`, `@cchistory/lite-tui`)**:
+   - `apps/lite-cli/src/{index.ts,stats-command.ts,stats-render.ts,stats-calendar-render.ts,json-v2.ts,agent-contract.ts}`: wired `--start`/`--end` (aligned with `--from`/`--to`), `--host`, `--role`, `--by host|role`, `--home`, `--digest`, `--no-local`, `--export-digest`, `--host-id`, `--origin`, `--with-git`, `--calendar`, `--calendar-by`, `--calendar-metric`, `--calendar-fill`, `--calendar-mode` (`auto|3x1|2x1|1x1|treemap|compact`), centered 1/8th-block shaded CLI calendar + annual summary renderer, `cchistory-lite/v2` no-local JSON compliance, and TUI flag forwarding.
+   - `apps/lite-tui/src/{colors.ts,model.ts,stats-query.ts,stats-state.ts,stats-render.ts,stats-calendar-render.ts,render.ts,input.ts,index.ts}`: added `[C:Calendar]` view with centered, never-wrapping Mon–Sun 1/8th-block proportional bricks (`3×1` 24-step default, `2×1` 16-step square, `1×1` 7-row compact via `z` / `--calendar-mode`), 4-level luminance volume shading (`u` toggles flat peak brightness), horizontal panning (`←/→/↑/↓`, `H`/`L`, `PgUp`/`PgDn`), single-row zero-displacement focus frame (`▕██▌▏`), period shift (`[`/`]`), `g`/`M`/`1`–`6`/`Space`/`W`/`N` bindings, adaptive 3/2/1-col clipped annual report footer, shared filters (`H:`/`R:`/`Range:`), and live `m:Calibrate` reuse.
+   - Added `schemas/cchistory-lite-usage-digest-v1.schema.json` and updated `docs/guide/lite.md`, `ARCHITECTURE.md`, `docs/contracts/empirical-constants.md`, `CHANGELOG.md`, `README.md`, `skills/using-cchistory-lite/SKILL.md`, and `scripts/verify-lite-artifact.mjs`.
+
+Verification (2026-12-02, runtime 0.9.3):
+- `pnpm run build:lite` passed across all 6 workspace packages.
+- `pnpm test` passed **997 package tests** (`@cchistory/domain` 106, `@cchistory/canonical` 198, `@cchistory/source-adapters` 341, `@cchistory/live-runtime` 153, `@cchistory/lite-cli` 88, `@cchistory/lite-tui` 111), 4 catalog tests, and `verify-lite-boundaries.mjs` with zero projection issues.
+- `pnpm run verify:governance` passed (14 JS tests, 5 Python tests, 5 architecture rules across 201 rule-file matches, `check_docs.py`: 40 docs / 21 adapters / 37 advisories — zero new monolith advisories).
+- `pnpm run verify:lite-artifact -- --skip-build` passed (standalone tarball and local npm install, including `cchistory-lite-usage-digest-v1.schema.json`).
+- `pnpm run mock-data:validate` (234 files) and `git diff --check` passed.
+- Real built-CLI and built-TUI smoke verification exercised `--export-digest .json.gz` across overlapping Codex + Claude fixtures, merged with an external OpenRouter daily billing digest (`reported_cost_usd`), confirmed exact deduplication (`retained_sessions: 7`, `deduped_sessions: 4`), `cchistory-lite/v2` JSON output, centered CLI calendar rendering, and non-TTY TUI `C:Calendar` frame rendering.
+
+## Previous work — 2026-12-01 Gemini CLI and agy session compatibility
 
 Status: **implemented and verified**; commit and push authorized. Release pending.
 

@@ -369,6 +369,7 @@ export function renderEnhancedStats(params: {
   sourceIds: readonly string[];
   explainPricing: boolean;
   exportNotice?: string;
+  digestExportNotice?: string;
   useColor?: boolean;
   renderMeta: (line: string) => string;
   renderDashRow: (line: string) => string;
@@ -389,6 +390,7 @@ export function renderEnhancedStats(params: {
     sourceIds,
     explainPricing,
     exportNotice,
+    digestExportNotice,
     useColor = false,
     renderMeta,
     renderDashRow,
@@ -483,6 +485,21 @@ export function renderEnhancedStats(params: {
   if (exportNotice) {
     lines.push(renderDashRow(`- Exported pricing config: ${exportNotice}`));
   }
+  if (digestExportNotice) {
+    lines.push(renderDashRow(`- Exported usage digest: ${digestExportNotice}`));
+  }
+  if (breakdown.digest_merge) {
+    const m = breakdown.digest_merge;
+    const parts = [
+      m.included_local ? "local" : "digests-only",
+      ...(m.digest_file_count > 0 ? [`+${m.digest_file_count} digest file(s)`] : []),
+      `${m.host_ids.length} host(s) (${m.host_ids.join(", ")})`,
+      ...(m.deduped_overlapping_sessions > 0
+        ? [`${m.deduped_overlapping_sessions} overlapping session(s) deduped`]
+        : []),
+    ];
+    lines.push(renderDashRow(`- Digests: ${parts.join(" · ")}`));
+  }
 
   if (anomaliesOnly) {
     lines.push(
@@ -574,6 +591,12 @@ export function renderEnhancedStats(params: {
           palette,
           limit: 5,
         }),
+      );
+    }
+    if (breakdown.by_host && breakdown.by_host.rows.length > 1) {
+      lines.push(
+        "",
+        ...renderRollupSection("By host", breakdown.by_host.rows, wide, hasQuota, palette, 10),
       );
     }
     lines.push(

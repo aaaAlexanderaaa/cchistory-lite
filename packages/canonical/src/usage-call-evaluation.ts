@@ -194,7 +194,7 @@ export function evaluateUsageRowsForDiagnostics(
   // Session-aggregate rows (e.g. Hermes per-model session totals) are excluded from per-call continuity.
   const byThread = new Map<string, EvaluatedUsageRow[]>();
   for (const item of evaluated) {
-    if (item.row.usage_scope === "session") continue;
+    if (item.row.usage_scope === "session" || item.row.usage_scope === "day") continue;
     const list = byThread.get(item.threadKey) ?? [];
     list.push(item);
     byThread.set(item.threadKey, list);

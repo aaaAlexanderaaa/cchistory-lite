@@ -10,6 +10,7 @@
 import type {
   ModelCostMultipliers,
   ProjectIdentity,
+  SessionExecutionRole,
   SessionProjection,
   SessionRelatedWorkProjection,
   SessionTraceReport,
@@ -17,6 +18,10 @@ import type {
   TurnContextProjection,
   TurnSearchResult,
   UsageBreakdownSnapshot,
+  UsageCalendarColorBy,
+  UsageCalendarFillMode,
+  UsageCalendarMetric,
+  UsageCalendarSnapshot,
   UsageMatrixSort,
   UsagePricingConfig,
   UsageStatsDimension,
@@ -27,7 +32,7 @@ import type {
   UsageWeekMode,
   UserTurnProjection,
 } from "@cchistory/domain";
-import type { LiveHistorySnapshot, UsageFilters } from "@cchistory/live-runtime";
+import type { LiveHistorySnapshot, MergedUsageDataset, UsageFilters } from "@cchistory/live-runtime";
 import {
   BoundedCache,
   mergeUsagePricingConfigs,
@@ -93,6 +98,7 @@ export class LiteBrowserModel {
   readonly quotaLimitUsd?: number;
   readonly defaultTimezone: string;
   readonly directoryScope?: string;
+  readonly mergedUsage?: MergedUsageDataset;
 
   private readonly sessionsById: Map<string, SessionProjection>;
   /** Bounded cache for contexts fetched on demand after the initial scan. */
@@ -108,6 +114,7 @@ export class LiteBrowserModel {
   private readonly conversationSearchCache = new BoundedCache<string, LiteSearchPage>(32, 20_000,
     (page, query) => page.results.reduce((total, row) => total + 1 + row.highlights.length * 2, Math.ceil(query.length / 128)));
   private readonly usageBreakdownCache = new BoundedCache<string, UsageBreakdownSnapshot>(24, 24, () => 1);
+  private readonly usageCalendarCache = new BoundedCache<string, UsageCalendarSnapshot>(16, 16, () => 1);
   private readonly sessionTraceCache = new BoundedCache<string, { report: SessionTraceReport | undefined }>(16, 16, () => 1);
 
   constructor(
@@ -118,6 +125,7 @@ export class LiteBrowserModel {
       quotaLimitUsd?: number;
       timezone?: string;
       directoryScope?: string;
+      mergedUsage?: MergedUsageDataset;
     } = {},
   ) {
     this.snapshot = snapshot;
@@ -125,6 +133,7 @@ export class LiteBrowserModel {
     this.quotaLimitUsd = options.quotaLimitUsd;
     this.defaultTimezone = resolveUsageTimezone(options.timezone ?? options.pricingConfig?.timezone);
     this.directoryScope = options.directoryScope;
+    this.mergedUsage = options.mergedUsage;
     const resolvedSessions = snapshot.listResolvedSessions();
     const scopeOpt = options.directoryScope ? { directoryScope: options.directoryScope } : undefined;
     const sessions = snapshot.listTopLevelSessions(scopeOpt);
@@ -279,11 +288,11 @@ export class LiteBrowserModel {
   }
 
   getUsageOverview(): UsageStatsOverview {
-    return this.snapshot.getUsageOverview();
+    return this.mergedUsage ? this.mergedUsage.getUsageBreakdown().overview : this.snapshot.getUsageOverview();
   }
 
   getUsageRollup(dimension: UsageStatsDimension): UsageStatsRollup {
-    return this.snapshot.getUsageRollup(dimension);
+    return this.mergedUsage ? this.mergedUsage.getUsageRollup(dimension) : this.snapshot.getUsageRollup(dimension);
   }
 
   getUsageBreakdown(options: {
@@ -292,9 +301,13 @@ export class LiteBrowserModel {
     weekMode?: UsageWeekMode;
     timezone?: string;
     nowMs?: number;
+    startDate?: string;
+    endDate?: string;
     projectIds?: readonly string[];
     models?: readonly string[];
     sourceIds?: readonly string[];
+    hostIds?: readonly string[];
+    roles?: readonly SessionExecutionRole[];
     timeKeys?: readonly string[];
     matrixDimensions?: readonly UsageStatsDimension[];
     sortBy?: UsageMatrixSort;
@@ -308,14 +321,11 @@ export class LiteBrowserModel {
     const weekMode = options.weekMode ?? this.pricingConfig?.quota?.week_mode ?? "rolling_7d";
     const timePreset = options.timePreset ?? "all";
     const timeBucket = options.timeBucket ?? "day";
-    // Quantize live interactive clocks to whole minutes so cursor moves and
-    // back-to-back reduce/render passes reuse cached breakdowns instead of
-    // re-aggregating every call on each keypress. Explicit caller `nowMs` stays exact.
     const nowMs = options.nowMs ?? Math.floor(Date.now() / 60_000) * 60_000;
     const matrixDimensions = options.matrixDimensions ?? ["project", "model", "source", timeBucket];
     const sortBy = options.sortBy ?? "adjusted_cost";
     const nowCachePart =
-      timePreset === "all" && weekMode !== "rolling_7d" && timeBucket !== "week"
+      timePreset === "all" && weekMode !== "rolling_7d" && timeBucket !== "week" && !options.startDate && !options.endDate
         ? ""
         : String(nowMs);
     const cacheKey = JSON.stringify([
@@ -324,9 +334,13 @@ export class LiteBrowserModel {
       weekMode,
       timeZone,
       nowCachePart,
+      options.startDate ?? null,
+      options.endDate ?? null,
       options.projectIds ?? null,
       options.models ?? null,
       options.sourceIds ?? null,
+      options.hostIds ?? null,
+      options.roles ?? null,
       options.timeKeys ?? null,
       matrixDimensions,
       sortBy,
@@ -339,13 +353,21 @@ export class LiteBrowserModel {
     const cached = this.usageBreakdownCache.get(cacheKey);
     if (cached) return cached;
 
-    const bounds = resolveTimeWindowBounds(timePreset, {
-      timezone: timeZone,
-      week_mode: weekMode,
-      week_start_day: this.pricingConfig?.quota?.week_start_day,
-      week_reset_hour: this.pricingConfig?.quota?.week_reset_hour,
-      now_ms: nowMs,
-    });
+    const bounds =
+      options.startDate || options.endDate
+        ? {
+            after_date: options.startDate,
+            before_date: options.endDate,
+            after_ts: undefined,
+            before_ts: undefined,
+          }
+        : resolveTimeWindowBounds(timePreset, {
+            timezone: timeZone,
+            week_mode: weekMode,
+            week_start_day: this.pricingConfig?.quota?.week_start_day,
+            week_reset_hour: this.pricingConfig?.quota?.week_reset_hour,
+            now_ms: nowMs,
+          });
     const effectiveQuotaUsd = options.quotaUsdOverride ?? this.quotaLimitUsd;
     const effectivePricing = mergeUsagePricingConfigs(this.pricingConfig, {
       schema: "cchistory-lite-pricing/v2",
@@ -365,8 +387,10 @@ export class LiteBrowserModel {
       project_ids: options.projectIds?.length ? [...options.projectIds] : undefined,
       models: options.models?.length ? [...options.models] : undefined,
       source_ids: options.sourceIds?.length ? [...options.sourceIds] : undefined,
+      host_ids: options.hostIds?.length ? [...options.hostIds] : undefined,
+      roles: options.roles?.length ? [...options.roles] : undefined,
       time_keys: options.timeKeys?.length ? [...options.timeKeys] : undefined,
-      directory_scope: this.directoryScope,
+      directory_scope: this.mergedUsage ? undefined : this.directoryScope,
       time_dimension: timeBucket,
       time_preset: timePreset,
       timezone: timeZone,
@@ -379,14 +403,139 @@ export class LiteBrowserModel {
       pricing: effectivePricing,
       quota_limit_usd: resolveEffectiveQuotaLimitUsd(effectivePricing, timePreset, effectiveQuotaUsd),
     };
-    const result = this.snapshot.getUsageBreakdown({
-      filters,
-      time_dimension: timeBucket,
-      matrix_dimensions: matrixDimensions,
-      sort_by: sortBy,
-    });
+    const result = this.mergedUsage
+      ? this.mergedUsage.getUsageBreakdown({
+          filters,
+          time_dimension: timeBucket,
+          matrix_dimensions: matrixDimensions,
+          sort_by: sortBy,
+        })
+      : this.snapshot.getUsageBreakdown({
+          filters,
+          time_dimension: timeBucket,
+          matrix_dimensions: matrixDimensions,
+          sort_by: sortBy,
+        });
     this.usageBreakdownCache.set(cacheKey, result);
     return result;
+  }
+
+  getUsageCalendar(options: {
+    timePreset?: UsageTimePreset;
+    weekMode?: UsageWeekMode;
+    timezone?: string;
+    nowMs?: number;
+    startDate?: string;
+    endDate?: string;
+    projectIds?: readonly string[];
+    models?: readonly string[];
+    sourceIds?: readonly string[];
+    hostIds?: readonly string[];
+    roles?: readonly SessionExecutionRole[];
+    metric?: UsageCalendarMetric;
+    colorBy?: UsageCalendarColorBy;
+    fillMode?: UsageCalendarFillMode;
+    useBuiltinRulesOverride?: boolean;
+    ruleOverrides?: readonly import("@cchistory/domain").PricingRule[];
+    customAliases?: Readonly<Record<string, string>>;
+    multiplierOverrides?: Readonly<Record<string, ModelCostMultipliers>>;
+    quotaUsdOverride?: number;
+  } = {}): UsageCalendarSnapshot {
+    const timeZone = resolveUsageTimezone(options.timezone ?? this.defaultTimezone);
+    const weekMode = options.weekMode ?? this.pricingConfig?.quota?.week_mode ?? "rolling_7d";
+    const timePreset = options.timePreset ?? "all";
+    const nowMs = options.nowMs ?? Math.floor(Date.now() / 60_000) * 60_000;
+    const metric = options.metric ?? "adjusted_cost";
+    const colorBy = options.colorBy ?? "source";
+    const fillMode = options.fillMode ?? "scaled";
+    const nowCachePart =
+      timePreset === "all" && !options.startDate && !options.endDate ? "" : String(nowMs);
+    const cacheKey = JSON.stringify([
+      timePreset,
+      weekMode,
+      timeZone,
+      nowCachePart,
+      options.startDate ?? null,
+      options.endDate ?? null,
+      options.projectIds ?? null,
+      options.models ?? null,
+      options.sourceIds ?? null,
+      options.hostIds ?? null,
+      options.roles ?? null,
+      metric,
+      colorBy,
+      fillMode,
+      options.useBuiltinRulesOverride ?? null,
+      options.ruleOverrides ?? null,
+      options.customAliases ?? null,
+      options.multiplierOverrides ?? null,
+      options.quotaUsdOverride ?? null,
+    ]);
+    const cached = this.usageCalendarCache.get(cacheKey);
+    if (cached) return cached;
+
+    const bounds =
+      options.startDate || options.endDate
+        ? { after_date: options.startDate, before_date: options.endDate }
+        : resolveTimeWindowBounds(timePreset, {
+            timezone: timeZone,
+            week_mode: weekMode,
+            week_start_day: this.pricingConfig?.quota?.week_start_day,
+            week_reset_hour: this.pricingConfig?.quota?.week_reset_hour,
+            now_ms: nowMs,
+          });
+    const effectiveQuotaUsd = options.quotaUsdOverride ?? this.quotaLimitUsd;
+    const effectivePricing = mergeUsagePricingConfigs(this.pricingConfig, {
+      schema: "cchistory-lite-pricing/v2",
+      timezone: timeZone,
+      ...(options.useBuiltinRulesOverride !== undefined
+        ? { use_builtin_rules: options.useBuiltinRulesOverride }
+        : {}),
+      ...(options.ruleOverrides?.length ? { rules: [...options.ruleOverrides] } : {}),
+      aliases: options.customAliases ? { ...options.customAliases } : undefined,
+      multipliers: options.multiplierOverrides ? { ...options.multiplierOverrides } : undefined,
+      quota: {
+        week_mode: weekMode,
+        ...(effectiveQuotaUsd !== undefined ? { custom_usd: effectiveQuotaUsd } : {}),
+      },
+    });
+    const filters: UsageFilters = {
+      project_ids: options.projectIds?.length ? [...options.projectIds] : undefined,
+      models: options.models?.length ? [...options.models] : undefined,
+      source_ids: options.sourceIds?.length ? [...options.sourceIds] : undefined,
+      host_ids: options.hostIds?.length ? [...options.hostIds] : undefined,
+      roles: options.roles?.length ? [...options.roles] : undefined,
+      directory_scope: this.mergedUsage ? undefined : this.directoryScope,
+      time_preset: timePreset,
+      timezone: timeZone,
+      week_mode: weekMode,
+      now_ms: nowMs,
+      after_date: bounds.after_date,
+      before_date: bounds.before_date,
+      pricing: effectivePricing,
+      quota_limit_usd: resolveEffectiveQuotaLimitUsd(effectivePricing, timePreset, effectiveQuotaUsd),
+    };
+    const calendar = this.mergedUsage
+      ? this.mergedUsage.getUsageCalendar({
+          filters,
+          metric,
+          colorBy,
+          fillMode,
+          startDate: bounds.after_date,
+          endDate: bounds.before_date,
+          nowMs,
+        })
+      : this.snapshot.getUsageCalendar({
+          filters,
+          metric,
+          colorBy,
+          fillMode,
+          startDate: bounds.after_date,
+          endDate: bounds.before_date,
+          nowMs,
+        });
+    this.usageCalendarCache.set(cacheKey, calendar);
+    return calendar;
   }
 
   getSessionTrace(options: {

@@ -104,8 +104,10 @@ Storage-neutral semantics shared by every reader:
 - collection row projection, predicates, ordering, pagination and common templates (`query.ts`)
 - search matching and ranking (`search.ts`)
 - related-work projection (`related-work.ts`)
-- usage aggregation, offline pricing, and diagnostics (`usage.ts`, `usage-pricing.ts`,
-  `usage-time.ts`, `usage-diagnostics.ts`, `usage-breakdown.ts`)
+- usage aggregation, offline pricing, multi-host digest deduplication, calendar
+  micro-treemap bucketing, and diagnostics (`usage.ts`, `usage-pricing.ts`,
+  `usage-time.ts`, `usage-diagnostics.ts`, `usage-breakdown.ts`, `usage-digest.ts`,
+  `usage-digest-merge.ts`, `usage-calendar.ts`, `usage-calendar-treemap.ts`)
 - AI agent/MCP/extension activity correlation (`agent-inventory.ts`) with native
   per-tool pre-launch startup context merging (`startup_contexts`) and pure
   zero-I/O cross-host project reconciliation (`project-merge.ts`) plus shared
@@ -206,7 +208,14 @@ Additional runtime policies include:
   indexed in [`docs/contracts/empirical-constants.md`](docs/contracts/empirical-constants.md).
 - **Source-root guarding** (`assertLiteSourceRoot`): refuses any path containing a `.cchistory`
   segment, any `cchistory.sqlite`, any path overlapping `~/.cchistory`, and any Full bundle root
-  (a directory holding both `manifest.json` and `payloads`).
+  (a directory holding both `manifest.json` and `payloads`). Also guards explicit `--digest`
+  inputs and `--export-digest` outputs.
+- **Multi-root deduplication and digest I/O** (`usage-digest-io.ts`, `live-runtime/src/index.ts`):
+  repeatable `--source-root <slot>=<path>` overrides scan rotated archive directories in one
+  pass and deduplicate overlapping native sessions before snapshot materialization. Optional
+  `--digest <file|dir>` reads prompt-free `cchistory-lite-usage-digest/v1` summaries (JSON or
+  gzip, bounded at 256 MiB uncompressed) into an in-memory `MergedUsageDataset` without creating
+  or consulting any local store.
 
 ### `@cchistory/lite-cli` and `@cchistory/lite-tui`
 

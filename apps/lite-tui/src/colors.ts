@@ -39,6 +39,75 @@ export function isColorEnabled(): boolean {
   return enabled;
 }
 
+export function isTrueColorEnabled(): boolean {
+  if (!enabled) return false;
+  const ct = (process.env["COLORTERM"] ?? "").toLowerCase();
+  if (ct === "truecolor" || ct === "24bit") return true;
+  const termProgram = (process.env["TERM_PROGRAM"] ?? "").toLowerCase();
+  if (
+    termProgram === "iterm.app" ||
+    termProgram === "wezterm" ||
+    termProgram === "ghostty" ||
+    termProgram === "vscode" ||
+    termProgram === "warpterminal" ||
+    termProgram === "hyper" ||
+    termProgram === "rio" ||
+    termProgram === "alacritty" ||
+    termProgram === "kitty"
+  ) {
+    return true;
+  }
+  const term = (process.env["TERM"] ?? "").toLowerCase();
+  if (
+    term.includes("direct") ||
+    term.includes("kitty") ||
+    term.includes("ghostty") ||
+    term.includes("alacritty") ||
+    term.includes("wezterm")
+  ) {
+    return true;
+  }
+  const stdoutStream = process.stdout as NodeJS.WriteStream | undefined;
+  if (typeof stdoutStream?.getColorDepth === "function") {
+    try {
+      if (stdoutStream.getColorDepth() >= 24) return true;
+    } catch {
+      // Ignore non-TTY stream errors.
+    }
+  }
+  return false;
+}
+
+export function fgRgb(r: number, g: number, b: number, ansi256: number, text: string): string {
+  if (!enabled) return text;
+  if (isTrueColorEnabled()) return `\x1b[38;2;${r};${g};${b}m${text}\x1b[39m`;
+  return `\x1b[38;5;${ansi256}m${text}\x1b[39m`;
+}
+
+export function bgRgb(r: number, g: number, b: number, ansi256: number, text: string): string {
+  if (!enabled) return text;
+  if (isTrueColorEnabled()) return `\x1b[48;2;${r};${g};${b}m${text}\x1b[49m`;
+  return `\x1b[48;5;${ansi256}m${text}\x1b[49m`;
+}
+
+export function fgBgRgb(
+  fgR: number,
+  fgG: number,
+  fgB: number,
+  fg256: number,
+  bgR: number,
+  bgG: number,
+  bgB: number,
+  bg256: number,
+  text: string,
+): string {
+  if (!enabled) return text;
+  if (isTrueColorEnabled()) {
+    return `\x1b[38;2;${fgR};${fgG};${fgB};48;2;${bgR};${bgG};${bgB}m${text}\x1b[39;49m`;
+  }
+  return `\x1b[38;5;${fg256};48;5;${bg256}m${text}\x1b[39;49m`;
+}
+
 function ansi(open: number, close: number): ColorFn {
   return (text: string) => (enabled ? `\x1b[${open}m${text}\x1b[${close}m` : text);
 }

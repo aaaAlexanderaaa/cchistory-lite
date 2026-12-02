@@ -3,7 +3,7 @@ doc_type: contract
 status: current
 authority: reference
 contract_role: constants-registry
-last_reconciled: 2026-11-29
+last_reconciled: 2026-12-01
 ---
 
 # Empirical constants and heuristics registry
@@ -30,6 +30,7 @@ when workloads, upstream tools, or measurements change.
 | `STREAMING_BACKING_BLOCK_BYTES` / `STREAMING_TAIL_RETENTION_BYTES` | [parser.ts](../../packages/source-adapters/src/core/parser.ts) | `4 MiB` / `64 KiB` | Balances syscall count against in-flight buffer size (~25 reads per 100 MiB) and retains the tail window for timestamp watermarks. | Only on I/O benchmark evidence. |
 | Pi fork parent fallback ceiling (`64 MiB`) | [parser.ts](../../packages/source-adapters/src/core/parser.ts) | `budget.maximumUnitBytes()` (unguarded fallback `64 MiB`) | Aligned with `probe.ts`: live `SourceReadBudget` governs guarded scans; `64 MiB` applies only when unguarded. | Keep aligned with `DEFAULT_MAX_FILE_BYTES`. |
 | DeepSeek Zstd `MAX_DECODED_BYTES` / `MAX_RECORD_BYTES` | [deepseek-harness/reader.ts](../../packages/source-adapters/src/platforms/deepseek-harness/reader.ts) | `256 MiB` / `16 MiB` | Bounds decompression-bomb expansion and single-line allocations while respecting live `SourceReadBudget`. | If legitimate single compressed sessions exceed 256 MiB decoded. |
+| `MAX_USAGE_DIGEST_UNCOMPRESSED_BYTES` | [usage-digest-io.ts](../../packages/live-runtime/src/usage-digest-io.ts) | `256 MiB` | Bounds `.json.gz` usage digest decompression memory against corrupt or hostile archives. | If a single-host annual usage digest exceeds 256 MiB uncompressed JSON. |
 
 ## 2. In-memory caches and retention estimators
 
@@ -52,7 +53,7 @@ when workloads, upstream tools, or measurements change.
 | `LOOP_MAX_GAP_MS` & loop/error/fanout thresholds | [usage-tool-patterns.ts](../../packages/canonical/src/usage-tool-patterns.ts), [usage-anomalies.ts](../../packages/canonical/src/usage-anomalies.ts) | `3 min` window, `≥3` cluster execs (`≥4` or `≥$0.05`/`50k` tok anomaly); `≥3` consecutive tool errors; `≥3` subagents at `≥40%` share or `≥2` with `<60%` hit and `≥15%` drop | Separates genuine polling/retry loops and subagent cold-start tax from normal repeated status checks. | Tune against real user trace reviews. |
 | `MAX_TOOL_SUMMARIES_PER_CALL` / `MAX_TOOL_SIGNATURE_CHARS` / `MAX_SANE_TOOL_DURATION_MS` | [tool-call-summary.ts](../../packages/canonical/src/tool-call-summary.ts) | `16` / `80 chars` / `24 h` | Bounds per-call diagnostic metadata size and filters corrupt clock jumps in tool timings. | Rarely. |
 | Quota pace thresholds (`MIN_ELAPSED_FOR_PROJECTION_MS`, `0.05`, `1.15`/`0.85`, rolling `85%`/`50%`) | [usage-diagnostics.ts](../../packages/canonical/src/usage-diagnostics.ts) | `60 s`, `5%` elapsed, `±15%` pace band | Avoids noisy pace projections at the very start of a period and classifies `fast` vs `under_pace`. | If quota reporting adds custom tolerance settings. |
-| `BUILTIN_PRICING_RULES` (default quota multipliers) | [usage-pricing-rules.ts](../../packages/canonical/src/usage-pricing-rules.ts) | `antigravity` `subagent`/`custom_agent` `×4`; `codex` `gpt-6.1-sol` `cache_read ×1.5`; `codex` `gpt-6-astra` & `gpt-6.2-*` `cache_read ×2` | Platform-specific quota weighting applied to `adjusted_cost_usd` (`list_cost_usd` remains 1× API catalog rates); overridable by rule `id` or disabled via `--no-builtin-rules` / `"use_builtin_rules": false`. | Update when Antigravity or Codex changes quota multiplier policies. |
+| `BUILTIN_PRICING_RULES` (default quota multipliers) | [usage-pricing-rules.ts](../../packages/canonical/src/usage-pricing-rules.ts) | `codex` `gpt-6.1-sol` `cache_read ×1.5`; `codex` `gpt-6-astra` & `gpt-6.2-*` `cache_read ×2` (`antigravity` subagent/custom-agent `×4` retired 2026-12-02) | Platform-specific quota weighting applied to `adjusted_cost_usd` (`list_cost_usd` remains 1× API catalog rates); overridable by rule `id` or disabled via `--no-builtin-rules` / `"use_builtin_rules": false`. | Update when platform quota multiplier policies change. |
 
 ## 4. Startup token estimation and upstream product caps
 
@@ -87,3 +88,4 @@ when workloads, upstream tools, or measurements change.
 | `DEFAULT_ENVELOPE_STALE_AFTER_SECONDS` / `DEFAULT_INVENTORY_WINDOW` | [agent-inventory.ts](../../packages/domain/src/agent-inventory.ts), [canonical/agent-inventory.ts](../../packages/canonical/src/agent-inventory.ts) | `86,400 s` (24 h) / `"30d"` | Shared v1 envelope freshness hint and default MCP activity window. | Contract-level default. |
 | Antigravity live RPC timeout & preview limits | [antigravity/live.ts](../../packages/source-adapters/src/platforms/antigravity/live.ts) | `30 s` RPC timeout; `8,000` tool preview / `72` title chars | Prevents local language-server calls from hanging indefinitely. | Rarely. |
 | TUI interaction & layout defaults | [state.ts](../../apps/lite-tui/src/state.ts), [render.ts](../../apps/lite-tui/src/render.ts), [keys.ts](../../apps/lite-tui/src/keys.ts), [lite-tui/src/index.ts](../../apps/lite-tui/src/index.ts) | Search auto-run `4` Latin / `2` CJK chars; page step `15`; left column `28%` (`24–60`); `ESCAPE_FLUSH_MS = 40 ms`; `MAX_SEQUENCE_LENGTH = 20` | Interactive ergonomics and terminal escape sequence decoding. | Follow `AGENTS.md` Visual changes gate before changing UI behavior. |
+| `MAX_CALENDAR_DAYS` & 3-color palette slots | [usage-calendar.ts](../../packages/canonical/src/usage-calendar.ts), [usage-calendar-treemap.ts](../../packages/canonical/src/usage-calendar-treemap.ts) | `366 days` (53 weeks); Top `2` categories + neutral white `other` (slot 2); `P25`/`P50`/`P75` active-day quantiles | Caps each calendar brick wall at one leap year and limits wall colors to 3 restrained equal-luminance tones (Steel Blue + switchable `sage`/`rose`/`teal` + Silver, ΔL* ≤ 0.4 on dark/stipple) for clear visual focus. | If multi-year walls or configurable slot caps are explicitly requested later. |

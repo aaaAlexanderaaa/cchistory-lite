@@ -35,6 +35,7 @@ export interface UsageFilters {
   session_ids?: string[];
   source_ids?: string[];
   host_ids?: string[];
+  roles?: SessionExecutionRole[];
   models?: string[];
   model_queries?: string[];
   time_keys?: string[];
@@ -66,7 +67,10 @@ export interface UsageAggregationRow {
   preceding_tool_results?: readonly UsageToolSummary[];
   emitted_tool_calls?: readonly UsageToolSummary[];
   is_call_event?: boolean;
-  usage_scope?: "call" | "session";
+  usage_scope?: "call" | "session" | "day";
+  reported_cost_usd?: number;
+  native_session_id?: string;
+  project_repo_remote?: string | null;
   turn_id: string | null;
   session_id: string;
   session_label: string;
@@ -262,6 +266,8 @@ export function usageDimensionKey(row: UsageAggregationRow, dimension: UsageStat
       return row.source_id;
     case "host":
       return row.host_id;
+    case "role":
+      return row.execution_role;
     case "session":
       return row.session_id;
     case "hour":
@@ -287,6 +293,8 @@ export function usageDimensionLabel(row: UsageAggregationRow, dimension: UsageSt
       return row.source_label;
     case "host":
       return row.host_id;
+    case "role":
+      return formatExecutionRoleLabel(row.execution_role);
     case "session":
       return row.session_label;
     case "hour":
@@ -299,6 +307,17 @@ export function usageDimensionLabel(row: UsageAggregationRow, dimension: UsageSt
       return row.week_label;
     case "month":
       return row.month;
+  }
+}
+
+export function formatExecutionRoleLabel(role: SessionExecutionRole): string {
+  switch (role) {
+    case "main":
+      return "Main";
+    case "subagent":
+      return "Subagent";
+    case "custom_agent":
+      return "Custom Agent";
   }
 }
 
@@ -468,6 +487,8 @@ export function extractUnfilteredUsageRows(
     const baseRow: UsageAggregationRow = {
       created_at: turn.submission_started_at,
       is_call_event: false,
+      native_session_id: session?.source_session_id ?? session?.id ?? turn.session_id,
+      project_repo_remote: project?.repo_remote ?? null,
       turn_id: turn.id,
       session_id: turn.session_id,
       session_label: resolveSessionLabel(session, turn.session_id),
@@ -533,6 +554,8 @@ export function extractUnfilteredUsageRows(
         emitted_tool_calls: event.emitted_tool_calls,
         is_call_event: isCallEvent,
         usage_scope: event.usage_scope ?? "call",
+        native_session_id: session.source_session_id ?? session.id,
+        project_repo_remote: project?.repo_remote ?? null,
         turn_id: null,
         session_id: session.id,
         session_label: resolveSessionLabel(session, session.id),
@@ -576,12 +599,26 @@ export function filterUsageRows(
     }
     if (projectFilterSet) {
       const rowKey = row.project_id ?? UNASSIGNED_PROJECT_KEY;
-      if (!projectFilterSet.has(rowKey) && !(rowKey === UNASSIGNED_PROJECT_KEY && projectFilterSet.has("__unassigned__"))) {
+      const matchesExact =
+        projectFilterSet.has(rowKey) ||
+        (rowKey === UNASSIGNED_PROJECT_KEY && projectFilterSet.has("__unassigned__")) ||
+        (row.project_repo_remote ? projectFilterSet.has(row.project_repo_remote) || projectFilterSet.has(`remote:${row.project_repo_remote}`) : false);
+      const matchesLabel =
+        !matchesExact &&
+        projectFilterSet.has(row.project_label.toLowerCase());
+      if (!matchesExact && !matchesLabel) {
         return false;
       }
     }
-    if (filters.source_ids?.length && !filters.source_ids.includes(row.source_id)) return false;
+    if (
+      filters.source_ids?.length &&
+      !filters.source_ids.includes(row.source_id) &&
+      !filters.source_ids.includes(row.source_platform)
+    ) {
+      return false;
+    }
     if (filters.host_ids?.length && !filters.host_ids.includes(row.host_id)) return false;
+    if (filters.roles?.length && !filters.roles.includes(row.execution_role)) return false;
     if (modelExactSet && modelExactSet.size > 0 && !modelExactSet.has(row.model.toLowerCase())) return false;
     if (modelQueries && modelQueries.length > 0 && !matchesModelQueries(row.model, modelQueries)) return false;
     if (timeKeySet && timeKeySet.size > 0 && !timeKeySet.has(usageDimensionKey(row, timeDimension))) return false;
@@ -596,8 +633,16 @@ export function filterUsageRows(
 
 function buildProjectFilterSet(filters: UsageFilters): Set<string> | undefined {
   const keys: string[] = [];
-  if (filters.project_id) keys.push(filters.project_id);
-  if (filters.project_ids?.length) keys.push(...filters.project_ids);
+  if (filters.project_id) {
+    keys.push(filters.project_id);
+    keys.push(filters.project_id.toLowerCase());
+  }
+  if (filters.project_ids?.length) {
+    for (const id of filters.project_ids) {
+      keys.push(id);
+      keys.push(id.toLowerCase());
+    }
+  }
   return keys.length === 0 ? undefined : new Set(keys);
 }
 

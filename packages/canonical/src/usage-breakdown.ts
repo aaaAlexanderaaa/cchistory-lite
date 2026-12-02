@@ -8,6 +8,7 @@ import type {
   ModelPricingResolution,
   UsageBreakdownSnapshot,
   UsageCostBreakdown,
+  UsageDigestMergeSummary,
   UsageMatrixResult,
   UsageMatrixRow,
   UsageMatrixSort,
@@ -296,10 +297,34 @@ export function computeUsageBreakdown(
     matrix_dimensions?: readonly UsageStatsDimension[];
     sort_by?: UsageMatrixSort;
     cached_base_rows?: readonly UsageAggregationRow[];
+    digest_merge?: UsageDigestMergeSummary;
   },
 ): UsageBreakdownSnapshot {
-  const sessionsById = new Map(params.listResolvedSessions().map((session) => [session.id, session]));
   const baseRows = params.cached_base_rows ?? extractUnfilteredUsageRows(params, params.filters);
+  return computeUsageBreakdownFromRows({
+    base_rows: baseRows,
+    filters: params.filters,
+    time_dimension: params.time_dimension,
+    matrix_dimensions: params.matrix_dimensions,
+    sort_by: params.sort_by,
+    source_data: params,
+    digest_merge: params.digest_merge,
+  });
+}
+
+export function computeUsageBreakdownFromRows(params: {
+  base_rows: readonly UsageAggregationRow[];
+  filters: UsageFilters;
+  time_dimension?: UsageTimeBucket;
+  matrix_dimensions?: readonly UsageStatsDimension[];
+  sort_by?: UsageMatrixSort;
+  source_data?: UsageSourceData;
+  digest_merge?: UsageDigestMergeSummary;
+}): UsageBreakdownSnapshot {
+  const sessionsById = params.source_data
+    ? new Map(params.source_data.listResolvedSessions().map((session) => [session.id, session]))
+    : undefined;
+  const baseRows = params.base_rows;
   const rows = filterUsageRows(baseRows, params.filters, sessionsById);
   const excludedCount = params.filters.include_known_zero_token
     ? 0
@@ -323,19 +348,34 @@ export function computeUsageBreakdown(
     params.filters.quota_limit_usd,
   );
 
-  const { report: diagnostics } = computeUsageDiagnosticsReport({
-    rows,
-    filters: params.filters,
-    sourceData: params,
-  });
+  const diagnostics = params.source_data
+    ? computeUsageDiagnosticsReport({
+        rows,
+        filters: params.filters,
+        sourceData: params.source_data,
+      }).report
+    : computeUsageDiagnosticsReport({
+        rows,
+        filters: params.filters,
+        sourceData: {
+          listResolvedTurns: () => [],
+          listResolvedSessions: () => [],
+          listSources: () => [],
+          listProjects: () => [],
+        },
+      }).report;
 
   const overview = buildOverviewFromRows(rows, excludedCount, params.filters);
   const by_project = buildRollupFromRows("project", rows, excludedCount, params.filters);
   const by_model = buildRollupFromRows("model", rows, excludedCount, params.filters);
   const by_source = buildRollupFromRows("source", rows, excludedCount, params.filters);
+  const by_host = buildRollupFromRows("host", rows, excludedCount, params.filters);
+  const by_role = buildRollupFromRows("role", rows, excludedCount, params.filters);
   const by_time = buildRollupFromRows(timeDimension, rows, excludedCount, params.filters);
   const rawBySession = buildRollupFromRows("session", rows, excludedCount, params.filters);
-  const by_session = enrichSessionRollup(rawBySession, groupRowsByKey(rows, "session"), params, diagnostics);
+  const by_session = params.source_data
+    ? enrichSessionRollup(rawBySession, groupRowsByKey(rows, "session"), params.source_data, diagnostics)
+    : rawBySession;
   const matrix = params.matrix_dimensions?.length
     ? buildMatrixFromRows(params.matrix_dimensions, rows, excludedCount, params.filters, params.sort_by)
     : undefined;
@@ -378,8 +418,11 @@ export function computeUsageBreakdown(
     by_project,
     by_model,
     by_source,
+    by_host,
+    by_role,
     by_time,
     by_session,
+    ...(params.digest_merge ? { digest_merge: params.digest_merge } : {}),
     matrix,
     model_resolutions,
     applied_rules,

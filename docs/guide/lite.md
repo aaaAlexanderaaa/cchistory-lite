@@ -80,8 +80,10 @@ cchistory-lite sources \
 ```
 
 An override replaces that adapter's default root while other discovered
-defaults remain enabled. To scan only selected adapters, add repeatable
-`--source` flags:
+defaults remain enabled. Pass `--source-root <slot>=<path>` multiple times with
+distinct paths to scan rotated backup directories for the same tool in one pass
+(overlapping sessions are deduplicated automatically). To scan only selected
+adapters, add repeatable `--source` flags:
 
 ```bash
 cchistory-lite search "migration" \
@@ -103,11 +105,15 @@ tree [projects|project <ref>|session <ref>] [--dir <path>]
 search <query> [--content conversation|prompts] [--prompts-only] [--group-by session|message]
        [--project <ref>] [--source <ref>] [--dir <path>] [--no-dir] [--limit <n>] [--offset <n>]
 show project|session|turn|source <ref> [--full] [--compact]
-stats [--by source|project|model|session|family|tool|turn|hour|hour_of_day|day|week|month[,...]]
-      [--project <ref>] [--session <ref>] [--model <pattern>] [--anomalies]
-      [--since <window>] [--from <time>] [--to <time>] [--tz <zone>]
+stats [--by source|project|model|host|role|session|family|tool|turn|hour|hour_of_day|day|week|month[,...]]
+      [--project <ref>] [--session <ref>] [--model <pattern>] [--host <id>] [--role <role>] [--anomalies]
+      [--since <window>] [--start <time>] [--end <time>] [--from <time>] [--to <time>] [--tz <zone>]
       [--week-mode rolling_7d|iso_week|custom_reset] [--pricing <file>] [--no-builtin-rules] [--quota <usd>]
-      [--explain-pricing] [--export-pricing <file|->] [--dir <path>] [--no-dir]
+      [--explain-pricing] [--export-pricing <file|->] [--dir <path>] [--no-dir] [--home <path>]
+      [--digest <file|dir>] [--no-local] [--export-digest <file|->] [--host-id <name>] [--origin <label>] [--with-git]
+      [--calendar] [--calendar-by source|model|project|host|role|mix|intensity]
+      [--calendar-metric adjusted_cost|tokens|list_cost|calls] [--calendar-fill stipple|scaled|full]
+      [--calendar-mode auto|3x1|2x1|1x1] [--calendar-theme dark|light] [--calendar-palette sage|rose|teal]
 trace <session_ref|turn_ref> [--include-subagents] [--only-anomalies] [--limit <n>] [--offset <n>]
       [--pricing <file>] [--no-builtin-rules] [--tz <zone>]
 inventory [--home <path>] [--dir <path>] [--no-dir] [--since <window>] [--no-activity]
@@ -117,7 +123,10 @@ query --request <file|-> | --sql <text> | --sql-file <file|-> [--params <JSON-ar
       [--dir <path>] [--no-dir]
 shell [--dir <path>] [--no-dir] [--idle-timeout <seconds>]
 export --format jsonl|json|markdown [--out <file>|-]
-tui [--dir <path>] [--no-dir] [--stats] [--since <window>]
+tui [--dir <path>] [--no-dir] [--stats] [--calendar] [--since <window>] [--start <time>] [--end <time>]
+    [--digest <file|dir>] [--no-local] [--host <id>] [--role <role>]
+    [--calendar-by <mode>] [--calendar-metric <metric>] [--calendar-fill stipple|scaled|full]
+    [--calendar-mode 3x1|2x1|1x1] [--calendar-theme dark|light] [--calendar-palette sage|rose|teal]
     [--project <ref> | --session <ref> | --turn <ref>] [--search <query>]
     [--pricing <file>] [--no-builtin-rules] [--quota <usd>]
 help [command]
@@ -154,12 +163,17 @@ together with the session's `Resume` command and tool call statuses (`--compact`
 switches back to single-line reply previews). `show session <ref> --full` prints
 every turn's complete prompt, assistant replies, and tool calls in order.
 
-`stats` defaults to whole-machine scope (`--dir` narrows to one directory). For
-short windows (`--since today`, `--since 24h`, or `--from`/`--to` ranges within 48
+`stats` defaults to whole-machine scope (`--dir` narrows to one directory). Time
+windows use `--start <time>` and `--end <time>` (existing `--from` and `--to`
+remain equivalent aliases), or `--since <window>` (`today`, `24h`, `7d`, `14d`,
+`30d`, `90d`, `180d`, `365d`, `week`, `month`, `year`, `YYYY`, `YYYY-MM`, or
+`all`). For short windows (`today`, `24h`, or `--start`/`--end` ranges within 48
 hours), time rollups automatically switch from `day` to `hour` unless `--by`
 explicitly chooses a bucket, and zero-fill intermediate empty hours so real time
 gaps stay visible. `--by hour_of_day` aggregates all 24 clock hours (`00:00`–`23:00`).
-`--by session` ranks the highest-cost/token sessions
+`--by host` and `--by role` group usage by machine/archive host and execution role
+(`main`, `subagent`, `custom_agent`), and `--host <id>` / `--role <role>` filter
+them. `--by session` ranks the highest-cost/token sessions
 with subagent and tool counts. Terminal `stats` renders a 5-component cost-mix bar,
 a dual-marker quota pace gauge (actual spend vs elapsed period time when `--quota`
 is given), cache hit rate with estimated cache savings and `>200K` long-context
@@ -167,7 +181,70 @@ call count, a gap-filled time trend sparkline, a 24-hour `00–23` clock activit
 strip, and max-normalized 1/8th-block comparison bars with share `%` and cache-hit
 rates in rollup tables (adapting to terminal width and degrading cleanly under
 `NO_COLOR=1` or non-TTY output). JSON `stats` responses include additive
-`efficiency` and `quota_pace` fields.
+`efficiency`, `quota_pace`, `calendar` (when `--calendar` is requested), and
+`digest_merge` (when digests are loaded) fields.
+
+For multi-host reviews and rotated archive backups, `stats --export-digest`
+writes a compact, prompt-free `cchistory-lite-usage-digest/v1` summary (raw JSON
+or `.json.gz`, or `-` for stdout) containing only per-session usage metadata,
+timestamps, models, roles, and token counts (plus optional canonicalized Git
+remotes when `--with-git` is passed). Merge any combination of local history and
+exported digests in memory with repeatable `--digest <file|dir>` (pass `--no-local`
+to skip scanning the current machine):
+
+```bash
+# On another host or against rotated backup roots
+cchistory-lite stats --export-digest ./macbook-2026.usage.json.gz \
+  --host-id macbook --origin active --with-git --start 2026-01-01 --end 2026-12-31
+cchistory-lite stats --export-digest ./backup-q1.usage.json.gz \
+  --host-id macbook --origin archive-q1 --home /mnt/backups/2026-q1
+
+# Merge locally and render a centered calendar heatmap + annual summary
+cchistory-lite stats --digest ./digests/ --no-local --calendar --since year \
+  --calendar-by source --calendar-metric adjusted_cost
+```
+
+Overlapping sessions across local roots and rotated backups deduplicate
+automatically on `(source_platform, native_session_id, first_event_ts)` while
+inheriting Git remote identity when available, and all timestamps re-bucket into
+the viewer's timezone (`--tz`). External billing exports (such as OpenRouter,
+Anthropic, or OpenAI CSV/JSON converted into `cchistory-lite-usage-digest/v1`)
+can supply minimal day-level `entries[]` with optional authoritative
+`reported_cost_usd` (schema in `schemas/cchistory-lite-usage-digest-v1.schema.json`):
+
+```json
+{
+  "schema": "cchistory-lite-usage-digest/v1",
+  "host_id": "openrouter-billing",
+  "collected_at": "2026-12-01T00:00:00Z",
+  "entries": [
+    {
+      "date": "2026-11-18",
+      "source": "openrouter",
+      "model": "anthropic/claude-sonnet-4-6",
+      "project": "infra",
+      "input_tokens": 120000,
+      "output_tokens": 25000,
+      "reported_cost_usd": 1.85
+    }
+  ]
+}
+```
+
+`stats --calendar` renders a centered GitHub-style Mon–Sun brick wall (capped at
+366 days / 53 weeks per view, never wrapping). To keep clear visual focus without
+glare, every view uses at most **3 restrained OKLCH equal-luminance colors**:
+Top 1 (steel blue), Top 2 (switchable companion via `--calendar-palette sage|rose|teal`
+or TUI `p`: sage green default, muted rose, or soft teal-mint), and neutral
+white/silver for `other` (cross-color `ΔL* <= 0.4` on dark/stipple,
+`--calendar-theme dark|light`). `--calendar-fill` selects between `stipple`
+(default: transparent-background `░▒▓█` foreground density at one calm luminance
+so light days breathe naturally), `scaled` (low-glare dark 1/8th-block solid
+bricks `L* 13→52` with SGR background spaces on single-color cells), and `full`
+(flat calm equal-luminance chroma). Brick width switches via `--calendar-mode
+auto|3x1|2x1|1x1` (`3×1` = 24-step 1/8th precision, `2×1` = 16-step square,
+`1×1` = 7-row `▇` compact), followed by a concise annual report summary
+(highlights, streaks, and top contributors).
 
 `ls` shows 20 rows by default. Pass `--limit <n>` or `--all`; JSON collection
 payloads include the untruncated `total` and returned `shown` counts. Pass
@@ -397,14 +474,16 @@ do not automatically retry with broader filters or a disabled guard.
 
 `cchistory-lite-tui` (and `cchistory-lite tui`, which resolves the sibling build
 and forwards TUI flags) is a full-screen, keyboard-driven browser over one
-context-light snapshot held for the process lifetime. It accepts
-`--source-root`, `--source`, `--dir`, `--no-dir`, `--limit-files`, `--safe`,
-`--stats`, `--since`, `--pricing`, and `--quota`, and can open directly at one
-focused object, search query, or stats dashboard:
+context-light snapshot held for the process lifetime. It accepts `--source-root`, `--source`, `--dir`, `--no-dir`, `--limit-files`,
+`--safe`, `--stats`, `--calendar`, `--since`, `--start`, `--end`, `--digest`,
+`--no-local`, `--host`, `--role`, `--calendar-by`, `--calendar-metric`,
+`--calendar-fill`, `--calendar-mode`, `--pricing`, and `--quota`, and can open
+directly at one focused object, search query, stats dashboard, or calendar view:
 
 ```bash
 cchistory-lite tui --dir /path/to/project
 cchistory-lite tui --stats --since today --quota 100
+cchistory-lite tui --calendar --digest ./digests/ --no-local --since year
 cchistory-lite-tui --project <ref>
 cchistory-lite-tui --session <ref>
 cchistory-lite-tui --turn <ref>
@@ -447,16 +526,27 @@ selected row's complete untruncated labels and metrics), `S` to
 open the Top Sessions ranking (`Enter` jumps directly into that session in the
 browser, and `i` returns to the preserved stats view), `m` to open the two-pane Calibrate view (`Tab` switches between the top `Rules` pane — toggle built-in or custom rules with `Space`, step with `+`/`-`, edit with `e`, add with `a`/`n`, toggle all built-in rules with `B` — and the bottom `Models` pane, which shows editable `Base×`, blended `Avg×`, and matched-rule cost shares by default and expands `In×/CR×/CW×/Out×/R×` on `x`, plus `0`/`1`/`u`, `a` alias, `e` value, `R` reset), `E` to export a clean `cchistory-lite-pricing/v2` rule config JSON
 (checked against `.cchistory`, `cchistory.sqlite`, symlinks, and native source
-roots), and `$` to set a period USD quota.
+roots), `C` to open the Calendar brick-wall view (centered Mon–Sun horizontal
+1/8th-block bricks up to 1 year, never wrapping, horizontal pan with `←/→/↑/↓`
+or `h/j/k/l`, fast 4-week pan `H`/`L` and page `PgUp`/`PgDn`, shift
+previous/next period `[`/`]`, cycle color dimension `g` across
+`source`/`model`/`project`/`host`/`role`/`mix`/`intensity`, toggle metric `M`,
+cycle display mode `u` (`stipple` transparent-bg `░▒▓█` density default /
+`solid` low-glare 1/8th OKLCH bricks / `flat` calm equal-luminance chroma),
+cycle the 3-color companion palette `p` (`sage` green / `rose` / `teal`), toggle
+dark/light OKLCH luminance direction `D`, cycle brick size `3×1`/`2×1`/`1×1`
+with `z`, toggle Top 2 category filters `1`–`2`, and pin the focused
+day/week/month into shared stats filters with `Space`/`W`/`N`), and `$` to set a
+period USD quota.
 Both CLI `stats` and TUI use the bundled offline `models.dev/api.json` snapshot,
 supplemented with missing direct-provider models from a pinned LiteLLM snapshot,
-plus bundled default platform/model quota rules (`antigravity` subagent/custom-agent `×4`,
-`codex` `gpt-6.1-sol` `cache_read ×1.5`, and `codex` `gpt-6-astra` / `gpt-6.2-*` `cache_read ×2`;
+plus bundled default platform/model quota rules (`codex` `gpt-6.1-sol`
+`cache_read ×1.5`, and `codex` `gpt-6-astra` / `gpt-6.2-*` `cache_read ×2`;
 override by rule ID or disable with `--no-builtin-rules` / `"use_builtin_rules": false`),
 plus local `--pricing` / `CCHISTORY_PRICING_CONFIG` overrides (`cchistory-lite-pricing/v2`
 and legacy `v1`, see [pricing.example.json](pricing.example.json)) and never access the network at
 runtime. CLI `--multiplier` also accepts scoped expressions such as `antigravity:subagent=4`,
-`codex:gpt-6.2-*=2`, or `builtin:antigravity-agent-4x=2`. Generic name matching handles provider prefixes, separator spellings, dates and tool
+`codex:gpt-6.2-*=2`, or `builtin:codex-gpt-6-cache-read=2`. Generic name matching handles provider prefixes, separator spellings, dates and tool
 suffixes such as `Build` against the catalog, so `grok-4.6-build` and `grok-4.7-build` resolve
 without per-version aliases. Exact names and authored separator spellings take priority;
 numeric versions stay distinct. `Fast`, `Flex` and other rate qualifiers retain their own

@@ -94,6 +94,7 @@ async function main() {
       'cchistory-lite-error-v1.schema.json',
       'cchistory-lite-agent-v1.schema.json',
       'cchistory-lite-diagnostic-v1.schema.json',
+      'cchistory-lite-usage-digest-v1.schema.json',
     ];
     for (const schemaName of schemaNames) {
       JSON.parse(await readFile(path.join(installedRoot, 'schemas', schemaName), 'utf8'));

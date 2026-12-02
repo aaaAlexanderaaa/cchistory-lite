@@ -631,7 +631,7 @@ test("gpt-6.2-sol and gpt-6.2-astra resolve official OpenAI pricing with Astra a
   assert.ok(Math.abs(astraOverview.cost!.adjusted_cost_usd - 48.8) < 1e-12);
 });
 
-test("built-in pricing rules apply Antigravity 4x subagent/custom_agent and Codex cache_read 1.5x/2x consistently across breakdown, trace, and SQL calls", () => {
+test("built-in pricing rules apply Codex cache_read 1.5x/2x (while Antigravity subagent stays 1x) and support scoped custom rules", () => {
   const agySource = createSource({ id: "src-agy", slot_id: "antigravity", platform: "antigravity" });
   const codexSource = createSource({ id: "src-codex", slot_id: "codex", platform: "codex" });
   const claudeSource = createSource({ id: "src-claude", slot_id: "claude_code", platform: "claude_code" });
@@ -700,11 +700,12 @@ test("built-in pricing rules apply Antigravity 4x subagent/custom_agent and Code
   const bySess = new Map((breakdown.by_session?.rows ?? []).map((row) => [row.key, row]));
 
   // gemini-4-neon 1M in ($3) + 1M CR ($0.15) + 1M out ($15) = $18.15 list
+  // Antigravity subagent/custom_agent 4x built-in rule is retired; all Antigravity roles stay 1x by default
   assert.ok(Math.abs(bySess.get("sess-agy-main")!.cost!.list_cost_usd - 18.15) < 1e-12);
   assert.ok(Math.abs(bySess.get("sess-agy-main")!.cost!.adjusted_cost_usd - 18.15) < 1e-12);
   assert.ok(Math.abs(bySess.get("sess-agy-sub")!.cost!.list_cost_usd - 18.15) < 1e-12);
-  assert.ok(Math.abs(bySess.get("sess-agy-sub")!.cost!.adjusted_cost_usd - 72.6) < 1e-12);
-  assert.ok(Math.abs(bySess.get("sess-agy-custom")!.cost!.adjusted_cost_usd - 72.6) < 1e-12);
+  assert.ok(Math.abs(bySess.get("sess-agy-sub")!.cost!.adjusted_cost_usd - 18.15) < 1e-12);
+  assert.ok(Math.abs(bySess.get("sess-agy-custom")!.cost!.adjusted_cost_usd - 18.15) < 1e-12);
   assert.equal(bySess.get("sess-agy-custom")!.session_meta?.role, "custom_agent");
   // Non-Antigravity subagent stays 1x
   assert.ok(Math.abs(bySess.get("sess-claude-sub")!.cost!.adjusted_cost_usd - 18.15) < 1e-12);
@@ -719,19 +720,18 @@ test("built-in pricing rules apply Antigravity 4x subagent/custom_agent and Code
   assert.ok(Math.abs(bySess.get("sess-codex-6a")!.cost!.adjusted_cost_usd - 62) < 1e-12);
   assert.ok(Math.abs(bySess.get("sess-codex-62")!.cost!.adjusted_cost_usd - 12.2) < 1e-12);
 
-  // Applied rule summaries track hits accurately
+  // Applied rule summaries track hits accurately (Antigravity 4x built-in is retired)
   const appliedById = new Map((breakdown.applied_rules ?? []).map((rule) => [rule.id, rule]));
-  assert.equal(appliedById.get("builtin:antigravity-agent-4x")?.matched_call_count, 2);
+  assert.equal(appliedById.get("builtin:antigravity-agent-4x"), undefined);
   assert.equal(appliedById.get("builtin:codex-gpt-6.1-sol-cache-read")?.matched_call_count, 1);
   assert.equal(appliedById.get("builtin:codex-gpt-6-cache-read")?.matched_call_count, 2);
 
   // Per-component rule_adjusted_cost_usd and rule_adjusted_tokens split 1x vs adjusted portions accurately
   const byModelRow = new Map(breakdown.by_model.rows.map((row) => [row.key, row]));
   const neonRow = byModelRow.get("gemini-4-neon")!;
-  // 4 calls of 3M tokens each: 2 calls at 1x ($18.15 each), 2 calls at 4x ($72.60 each) -> $145.20 / 6M rule-adjusted
-  assert.ok(Math.abs((neonRow.cost?.adjusted_cost_usd ?? 0) - 181.5) < 1e-12);
-  assert.ok(Math.abs((neonRow.cost?.rule_adjusted_cost_usd ?? 0) - 145.2) < 1e-12);
-  assert.equal(neonRow.cost?.rule_adjusted_tokens, 6_000_000);
+  assert.ok(Math.abs((neonRow.cost?.adjusted_cost_usd ?? 0) - 72.6) < 1e-12);
+  assert.equal(neonRow.cost?.rule_adjusted_cost_usd, 0);
+  assert.equal(neonRow.cost?.rule_adjusted_tokens, 0);
   // Codex gpt-6.1-sol-high only adjusts cache_read (1M tokens, $0.10 * 1.5 = $0.15); input ($2) & output ($10) stay 1x
   const sol61Row = byModelRow.get("gpt-6.1-sol-high")!;
   assert.ok(Math.abs((sol61Row.cost?.adjusted_cost_usd ?? 0) - 12.15) < 1e-12);
@@ -742,11 +742,17 @@ test("built-in pricing rules apply Antigravity 4x subagent/custom_agent and Code
   assert.equal(other61Row.cost?.rule_adjusted_cost_usd, 0);
   assert.equal(other61Row.cost?.rule_adjusted_tokens, 0);
 
-  // Unpriced model in an Antigravity subagent still reports rule_adjusted_tokens for Token bar visualization
+  // Unpriced model matched by an explicit scoped role rule still reports rule_adjusted_tokens for Token bar visualization
   const unpricedSub = createSession(agySource, { id: "sess-agy-unpriced-sub", model: "unpriced-custom", execution_role: "subagent" });
   const unpricedTurn = make1MTurn(agySource, unpricedSub, "t-unpriced-sub", "unpriced-custom");
   const unpricedBreakdown = computeUsageBreakdown({
-    filters: { timezone: "UTC" },
+    filters: {
+      timezone: "UTC",
+      pricing: {
+        schema: "cchistory-lite-pricing/v2",
+        rules: [{ id: "custom-agy-sub", match: { source: "antigravity", role: "subagent" }, multiply: 4 }],
+      },
+    },
     listResolvedSessions: () => [unpricedSub],
     listResolvedTurns: () => [unpricedTurn],
     listSources: () => [agySource],
@@ -759,12 +765,9 @@ test("built-in pricing rules apply Antigravity 4x subagent/custom_agent and Code
   // Per-model matched_rule_details report exact call count and list-cost share (0..1)
   const resolutionByModel = new Map(breakdown.model_resolutions.map((r) => [r.raw_model, r]));
   const neonRes = resolutionByModel.get("gemini-4-neon")!;
-  // 4 equal-cost calls (main 1x, agy subagent 4x, agy custom_agent 4x, claude subagent 1x) -> 50% share, 2.5x blended Avg×
   assert.equal(neonRes.multipliers.model, 1);
-  assert.ok(Math.abs((neonRes.effective_multiplier ?? 0) - 2.5) < 1e-12);
-  assert.deepEqual(neonRes.matched_rule_details, [
-    { id: "builtin:antigravity-agent-4x", matched_call_count: 2, cost_share: 0.5 },
-  ]);
+  assert.equal(neonRes.effective_multiplier, 1);
+  assert.equal(neonRes.matched_rule_details, undefined);
   const sol61Res = resolutionByModel.get("gpt-6.1-sol-high")!;
   assert.deepEqual(sol61Res.matched_rule_details, [
     { id: "builtin:codex-gpt-6.1-sol-cache-read", matched_call_count: 1, cost_share: 1 },
@@ -810,28 +813,31 @@ test("built-in pricing rules apply Antigravity 4x subagent/custom_agent and Code
     schema: "cchistory-lite-pricing/v2",
     rules: [
       { id: "builtin:codex-gpt-6.1-sol-cache-read", enabled: false },
-      { id: "builtin:antigravity-agent-4x", multiply: 2 },
+      { id: "builtin:codex-gpt-6-cache-read", parts: { cache_read: 3 } },
+      { id: "custom:agy-sub-2x", match: { source: "antigravity", role: ["subagent", "custom_agent"] }, multiply: 2 },
       { name: "Neon 1.5x", match: { model: "gemini-4-neon" }, multiply: 1.5 },
     ],
   });
   const customBreakdown = computeUsageBreakdown({
     filters: { timezone: "UTC", pricing: parsedV2 },
-    listResolvedSessions: () => [agySub, codexSol61],
-    listResolvedTurns: () => [turns[1]!, turns[4]!],
+    listResolvedSessions: () => [agySub, codexSol61, codexSol62],
+    listResolvedTurns: () => [turns[1]!, turns[4]!, turns[6]!],
     listSources: () => [agySource, codexSource],
     listProjects: () => [],
   });
   const customBySess = new Map((customBreakdown.by_session?.rows ?? []).map((row) => [row.key, row]));
-  // Antigravity subagent overridden 2x * Neon 1.5x = 3x ($18.15 * 3 = $54.45)
+  // Custom Antigravity subagent 2x * Neon 1.5x = 3x ($18.15 * 3 = $54.45)
   assert.ok(Math.abs(customBySess.get("sess-agy-sub")!.cost!.adjusted_cost_usd - 54.45) < 1e-12);
   // Codex gpt-6.1-sol rule disabled -> list price $12.10
   assert.ok(Math.abs(customBySess.get("sess-codex-61")!.cost!.adjusted_cost_usd - 12.1) < 1e-12);
+  // Codex gpt-6.2-sol overridden cache_read 3x -> $2 + $0.10*3 + $10 = $12.30
+  assert.ok(Math.abs(customBySess.get("sess-codex-62")!.cost!.adjusted_cost_usd - 12.3) < 1e-12);
 
   // Clean v2 template export emits only modified/custom rules (no boilerplate 1x rows)
   const exported = buildPricingConfigTemplate(customBreakdown.model_resolutions, parsedV2, "UTC");
   assert.equal(exported.schema, "cchistory-lite-pricing/v2");
   assert.equal(exported.multipliers, undefined);
-  assert.equal(exported.rules?.length, 3);
-  assert.deepEqual(exported.rules?.[0], { id: "builtin:antigravity-agent-4x", multiply: 2 });
-  assert.deepEqual(exported.rules?.[1], { id: "builtin:codex-gpt-6.1-sol-cache-read", enabled: false });
+  assert.equal(exported.rules?.length, 4);
+  assert.deepEqual(exported.rules?.[0], { id: "builtin:codex-gpt-6.1-sol-cache-read", enabled: false });
+  assert.deepEqual(exported.rules?.[1], { id: "builtin:codex-gpt-6-cache-read", parts: { cache_read: 3 } });
 });

@@ -1,10 +1,11 @@
 /**
  * Role: Query/cross-filter resolution and sorting helpers for the Lite TUI statistics
- * dashboard (Project × Model × Source × Time).
+ * dashboard (Project × Model × Source × Host × Role × Time + Calendar micro-treemap).
  * Excludes state reducers (stats-state.ts) and ANSI rendering (stats-render.ts).
  */
 
 import type {
+  UsageCalendarSnapshot,
   UsageMatrixSort,
   UsageStatsDimension,
   UsageStatsRollupRow,
@@ -71,17 +72,48 @@ export function resolveStatsViewData(
   stats: LiteStatsState,
   nowMs?: number,
 ): LiteStatsResolvedViewData {
-  const baseParams = {
+  const sharedPricingParams = {
     timePreset: stats.timePreset,
-    timeBucket: stats.timeBucket,
     weekMode: stats.weekMode,
     nowMs,
-    sortBy: stats.sortBy,
     useBuiltinRulesOverride: stats.useBuiltinRulesOverride,
     ruleOverrides: stats.ruleOverrides,
     customAliases: stats.customAliases,
     multiplierOverrides: stats.multiplierOverrides,
     quotaUsdOverride: stats.quotaUsdOverride,
+  };
+
+  let calendar: UsageCalendarSnapshot | undefined;
+  let effectiveStartDate = stats.customStartDate;
+  let effectiveEndDate = stats.customEndDate;
+  if (stats.view === "calendar") {
+    calendar = model.getUsageCalendar({
+      ...sharedPricingParams,
+      startDate: stats.customStartDate,
+      endDate: stats.customEndDate,
+      projectIds: stats.filters.projectIds,
+      models: stats.filters.models,
+      sourceIds: stats.filters.sourceIds,
+      hostIds: stats.filters.hostIds,
+      roles: stats.filters.roles,
+      metric: stats.calendarMetric,
+      colorBy: stats.calendarColorBy,
+      fillMode: stats.calendarFillMode,
+    });
+    if (calendar.clamped_to_max_year) {
+      effectiveStartDate = calendar.start_date;
+      effectiveEndDate = calendar.end_date;
+    }
+  }
+
+  const baseParams = {
+    ...sharedPricingParams,
+    timeBucket: stats.timeBucket,
+    sortBy: stats.sortBy,
+    startDate: effectiveStartDate,
+    endDate: effectiveEndDate,
+    hostIds: stats.filters.hostIds,
+    roles: stats.filters.roles,
   };
   const matrixDimensions: UsageStatsDimension[] = resolveMatrixDimensions(stats.matrixGroup, stats.timeBucket);
   const breakdown = model.getUsageBreakdown({
@@ -162,6 +194,7 @@ export function resolveStatsViewData(
 
   return {
     breakdown,
+    calendar,
     quadrantRows: {
       project: sortStatsRollupRows(projectRows, stats.sortBy, false),
       model: sortStatsRollupRows(modelRows, stats.sortBy, false),

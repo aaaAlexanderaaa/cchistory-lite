@@ -30,6 +30,10 @@ import {
   type SessionSearchResult,
   type TurnSearchResult,
   type UsageBreakdownSnapshot,
+  type UsageCalendarColorBy,
+  type UsageCalendarFillMode,
+  type UsageCalendarMetric,
+  type UsageCalendarSnapshot,
   type UsageDiagnosticsReport,
   type UsageMatrixResult,
   type UsageMatrixSort,
@@ -55,6 +59,9 @@ import {
   buildProjectDisplayList,
   buildSessionRelatedWorkIndex,
   buildSessionTraceReport,
+  allocateBrickBarCells,
+  allocateBrickColumnSlots,
+  buildUsageCalendar,
   compareTurnsByChronology,
   compareTurnsByRecency,
   computeUsageBreakdown,
@@ -802,6 +809,43 @@ export class LiveHistorySnapshot {
     });
   }
 
+  extractUsageBaseRows(filters: UsageFilters = {}): readonly UsageAggregationRow[] {
+    return this.getCachedUsageBaseRows(filters);
+  }
+
+  getUsageCalendar(
+    options: {
+      filters?: UsageFilters;
+      metric?: UsageCalendarMetric;
+      colorBy?: UsageCalendarColorBy;
+      fillMode?: UsageCalendarFillMode;
+      startDate?: string;
+      endDate?: string;
+      nowMs?: number;
+    } = {},
+  ): UsageCalendarSnapshot {
+    const filters = options.filters ?? {};
+    const baseRows = this.getCachedUsageBaseRows(filters);
+    const dimensionOnlyFilters: UsageFilters = {
+      ...filters,
+      after_date: undefined,
+      before_date: undefined,
+      after_ts: undefined,
+      before_ts: undefined,
+    };
+    const filtered = filterUsageRows(baseRows, dimensionOnlyFilters, this.sessionsById);
+    return buildUsageCalendar({
+      rows: filtered,
+      filters,
+      metric: options.metric,
+      colorBy: options.colorBy,
+      fillMode: options.fillMode,
+      startDate: options.startDate,
+      endDate: options.endDate,
+      nowMs: options.nowMs,
+    });
+  }
+
   getUsageBreakdown(
     options: {
       filters?: UsageFilters;
@@ -1232,16 +1276,17 @@ async function scanResolvedSources(
 }
 
 export function buildLiveSnapshot(probe: { host: Host; sources: readonly LiveSourcePayload[] }, limitedScan = false): LiveHistorySnapshot {
-  const sources = probe.sources.map((payload) => payload.source);
-  const turns = probe.sources
+  const dedupedPayloads = deduplicateOverlappingMultiRootPayloads(probe.sources);
+  const sources = dedupedPayloads.map((payload) => payload.source);
+  const turns = dedupedPayloads
     .flatMap((payload) => payload.turns)
     .sort(compareTurnsByRecency);
   const sessions = orderSessionsByLastMessage(
-    probe.sources.flatMap((payload) => payload.sessions),
+    dedupedPayloads.flatMap((payload) => payload.sessions),
     turns,
   );
-  const candidates = probe.sources.flatMap((payload) => payload.candidates);
-  const blobs = probe.sources.flatMap((payload) => payload.blobs);
+  const candidates = dedupedPayloads.flatMap((payload) => payload.candidates);
+  const blobs = dedupedPayloads.flatMap((payload) => payload.blobs);
   const blobsById = new Map(blobs.map((blob) => [blob.id, blob]));
   const fallbackCandidates = buildFallbackProjectObservationCandidates({
     sessions,
@@ -1253,8 +1298,8 @@ export function buildLiveSnapshot(probe: { host: Host; sources: readonly LiveSou
       return blob ? [blob] : [];
     }),
   });
-  const relatedWork = probe.sources.flatMap((payload) => materializeRelatedWork(payload));
-  const family = mergeSessionFamilyInventories(probe.sources.map((payload) => familyInventoryForLivePayload(payload)));
+  const relatedWork = dedupedPayloads.flatMap((payload) => materializeRelatedWork(payload));
+  const family = mergeSessionFamilyInventories(dedupedPayloads.map((payload) => familyInventoryForLivePayload(payload)));
   const familyRelatedWork = [
     ...relatedWork,
     ...listDelegatedRelationsForFamilyChildren(sessions, family.children, relatedWork),
@@ -1275,12 +1320,71 @@ export function buildLiveSnapshot(probe: { host: Host; sources: readonly LiveSou
     session_contributions: family.contributions,
     delegated_children: family.children,
     turns: linked.turns,
-    contexts: probe.sources.flatMap((payload) => payload.contexts),
-    ask_user_question_turns: probe.sources.flatMap((payload) => payload.ask_user_question_turns),
-    loss_audits: probe.sources.flatMap((payload) => payload.loss_audits),
-    ...(probe.sources.some(p => p.conversation_evidence !== undefined)
-      ? { conversation_evidence: probe.sources.flatMap(p => p.conversation_evidence ?? []) } : {}),
+    contexts: dedupedPayloads.flatMap((payload) => payload.contexts),
+    ask_user_question_turns: dedupedPayloads.flatMap((payload) => payload.ask_user_question_turns),
+    loss_audits: dedupedPayloads.flatMap((payload) => payload.loss_audits),
+    ...(dedupedPayloads.some(p => p.conversation_evidence !== undefined)
+      ? { conversation_evidence: dedupedPayloads.flatMap(p => p.conversation_evidence ?? []) } : {}),
   }), candidates, limitedScan);
+}
+
+function deduplicateOverlappingMultiRootPayloads(
+  payloads: readonly LiveSourcePayload[],
+): readonly LiveSourcePayload[] {
+  const slotCounts = new Map<string, number>();
+  for (const p of payloads) {
+    slotCounts.set(p.source.slot_id, (slotCounts.get(p.source.slot_id) ?? 0) + 1);
+  }
+  const hasMultiRootSlot = [...slotCounts.values()].some((count) => count > 1);
+  if (!hasMultiRootSlot) return payloads;
+
+  // Choose the most complete payload copy for any duplicate session.id across multiple roots of a slot.
+  const winnerBySessionId = new Map<string, { payloadIndex: number; scoreEvents: number; scoreTurns: number; updatedAt: string }>();
+  for (let pIdx = 0; pIdx < payloads.length; pIdx += 1) {
+    const payload = payloads[pIdx]!;
+    for (const session of payload.sessions) {
+      const scoreEvents = session.usage_events?.length ?? 0;
+      const scoreTurns = session.turn_count;
+      const updatedAt = session.updated_at ?? "";
+      const prev = winnerBySessionId.get(session.id);
+      if (
+        !prev ||
+        scoreEvents > prev.scoreEvents ||
+        (scoreEvents === prev.scoreEvents && scoreTurns > prev.scoreTurns) ||
+        (scoreEvents === prev.scoreEvents && scoreTurns === prev.scoreTurns && updatedAt > prev.updatedAt)
+      ) {
+        winnerBySessionId.set(session.id, { payloadIndex: pIdx, scoreEvents, scoreTurns, updatedAt });
+      }
+    }
+  }
+
+  return payloads.map((payload, pIdx) => {
+    const keptSessions = payload.sessions.filter((s) => winnerBySessionId.get(s.id)?.payloadIndex === pIdx);
+    if (keptSessions.length === payload.sessions.length) return payload;
+    const keptSessionIds = new Set(keptSessions.map((s) => s.id));
+    const keptTurns = payload.turns.filter((t) => keptSessionIds.has(t.session_id));
+    const keptTurnIds = new Set(keptTurns.map((t) => t.id));
+    const keptContexts = payload.contexts.filter((c) => keptTurnIds.has(c.turn_id));
+    const keptAsk = payload.ask_user_question_turns.filter((a) => keptSessionIds.has(a.session_id));
+    const keptEvidence = payload.conversation_evidence?.filter((e) => keptSessionIds.has(e.session_id));
+    const keptContributions = payload.session_contributions?.filter((c) => keptSessionIds.has(c.session_ref));
+    const keptChildren = payload.delegated_children?.filter((c) => keptSessionIds.has(c.parent_session_ref));
+    return {
+      ...payload,
+      source: {
+        ...payload.source,
+        total_sessions: keptSessions.length,
+        total_turns: keptTurns.length,
+      },
+      sessions: keptSessions,
+      turns: keptTurns,
+      contexts: keptContexts,
+      ask_user_question_turns: keptAsk,
+      ...(keptEvidence !== undefined ? { conversation_evidence: keptEvidence } : {}),
+      ...(keptContributions !== undefined ? { session_contributions: keptContributions } : {}),
+      ...(keptChildren !== undefined ? { delegated_children: keptChildren } : {}),
+    };
+  });
 }
 
 interface LogicalSessionScanGroup {
@@ -2146,24 +2250,23 @@ export async function resolveLiteSources(options: ResolveLiteSourcesOptions = {}
     includeMissing: true,
   });
   const hostId = deriveHostId(options.hostname ?? os.hostname());
-  const overrideRefs = new Set<string>();
-  const overridesBySlotId = new Map<string, SourceDefinition>();
+  const seenSlotPaths = new Set<string>();
+  const overridesBySlotId = new Map<string, SourceDefinition[]>();
 
   for (const override of sourceRoots) {
-    if (overrideRefs.has(override.sourceRef)) {
-      throw new Error(`Duplicate --source-root for ${override.sourceRef}.`);
-    }
-    overrideRefs.add(override.sourceRef);
     await assertLiteSourceRoot(override.baseDir, { homeDir: options.homeDir });
     const source = findSource(completeRoster, override.sourceRef);
     if (!source) {
       throw new Error(formatUnknownLiteSourceAdapter(override.sourceRef, completeRoster));
     }
-    if (overridesBySlotId.has(source.slot_id)) {
-      throw new Error(`Duplicate --source-root for ${source.platform}.`);
-    }
     const baseDir = path.resolve(override.baseDir);
-    overridesBySlotId.set(source.slot_id, {
+    const slotPathKey = `${source.slot_id}\0${baseDir}`;
+    if (seenSlotPaths.has(slotPathKey)) {
+      throw new Error(`Duplicate --source-root for ${source.platform} at ${baseDir}.`);
+    }
+    seenSlotPaths.add(slotPathKey);
+    const list = overridesBySlotId.get(source.slot_id) ?? [];
+    list.push({
       ...source,
       base_dir: baseDir,
       id: deriveSourceInstanceId({
@@ -2172,9 +2275,10 @@ export async function resolveLiteSources(options: ResolveLiteSourcesOptions = {}
         base_dir: baseDir,
       }),
     });
+    overridesBySlotId.set(source.slot_id, list);
   }
 
-  const resolvedRoster = completeRoster.map((source) => overridesBySlotId.get(source.slot_id) ?? source);
+  const resolvedRoster = completeRoster.flatMap((source) => overridesBySlotId.get(source.slot_id) ?? [source]);
   let result: SourceDefinition[];
   if (sourceRefs.length === 0) {
     const discoveredSlots = new Set(discoveredRoster.map((source) => source.slot_id));
@@ -2184,12 +2288,19 @@ export async function resolveLiteSources(options: ResolveLiteSourcesOptions = {}
   } else {
     const selected: SourceDefinition[] = [];
     for (const ref of sourceRefs) {
-      const source = findSource(resolvedRoster, ref);
-      if (!source) {
+      const matched = resolvedRoster.filter(
+        (source) =>
+          source.id === ref ||
+          source.slot_id === ref ||
+          source.platform === (ref as SourcePlatform),
+      );
+      if (matched.length === 0) {
         throw new Error(formatUnknownLiteSourceAdapter(ref, completeRoster));
       }
-      if (!selected.some((entry) => entry.id === source.id)) {
-        selected.push(source);
+      for (const source of matched) {
+        if (!selected.some((entry) => entry.id === source.id)) {
+          selected.push(source);
+        }
       }
     }
     result = selected;
@@ -2360,6 +2471,33 @@ export {
   type ScanAgentInventoryOptions,
 } from "./inventory-and-git.js";
 export {
+  MAX_DIGEST_DECOMPRESSED_BYTES,
+  MergedUsageDataset,
+  collectLocalProjectGitRemotes,
+  createMergedUsageDataset,
+  loadUsageDigests,
+  readUsageDigestFile,
+  writeUsageDigestFile,
+  type CreateMergedUsageDatasetOptions,
+  type LoadUsageDigestsOptions,
+} from "./usage-digest-io.js";
+export {
+  CALENDAR_OTHER_COLOR_SLOT,
+  CALENDAR_TOP_CATEGORY_SLOTS,
+  MAX_CALENDAR_DAYS,
+  allocateBrickBarCells,
+  allocateBrickColumnSlots,
+  buildUsageCalendar,
+  buildUsageDigestV1,
+  computeUsageBreakdownFromRows,
+  dayKeyToUtcDayNumber,
+  formatExecutionRoleLabel,
+  isValidDayKey,
+  mergeUsageSourcesToRows,
+  parseUsageDigestInput,
+  shiftCalendarWindow,
+  utcDayNumberToDayKey,
+  utcDayNumberToIsoWeekday,
   DEFAULT_INVENTORY_WINDOW,
   buildAgentInventoryEnvelope,
   buildMergedProjectsEnvelope,
@@ -2419,10 +2557,15 @@ export {
   resolveProviderIdleTtlGapMs,
 } from "@cchistory/canonical";
 export type {
+  BuildUsageCalendarOptions,
+  BuildUsageDigestOptions,
   DenseTimePoint,
+  DigestInputRecord,
+  MergeUsageSourcesOptions,
   NormalizedPricingRule,
   PricingEvaluationContext,
   SessionTraceOptions,
+  UsageAggregationRow,
   UsageFilters,
   ResolvedModelPricing,
   UsageTimeOptions,

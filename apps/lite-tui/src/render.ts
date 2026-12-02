@@ -175,26 +175,44 @@ function renderStatusMessageLine(state: LiteBrowserState, width: number): string
 
 function renderStatusBar(model: LiteBrowserModel, state: LiteBrowserState): string {
   if (state.overlay === "stats") {
+    if (state.stats.view === "calendar") {
+      return dim(
+        [
+          "stats/calendar",
+          "←↓↑→ day",
+          "H/L pan",
+          "[/] win",
+          "g by",
+          "M metric",
+          "u mode",
+          "p pal",
+          "D theme",
+          "z size",
+          "1-2 filter",
+        ].join(" │ "),
+      );
+    }
     const modeHint =
       state.stats.view === "matrix"
-        ? "g group │ ←/→ cols"
-        : state.stats.view === "sessions"
-          ? "Enter open │ T trace"
-          : state.stats.view === "anomalies"
-            ? "g tab │ Enter trace │ O open"
-            : state.stats.view === "trace"
-              ? "f anom │ u sub │ ←/→ cols │ O open │ Esc back"
-              : "Space filter";
+          ? "g group │ ←/→ cols"
+          : state.stats.view === "sessions"
+            ? "Enter open │ T trace"
+            : state.stats.view === "anomalies"
+              ? "g tab │ Enter trace │ O open"
+              : state.stats.view === "trace"
+                ? "f anom │ u sub │ ←/→ cols │ O open │ Esc back"
+                : "Space filter";
     return dim(
       [
         `stats/${state.stats.view}`,
         modeHint,
+        "C cal",
         "o sort",
         "M bar",
         "S sess",
         "a anom",
         "v matrix",
-        "m cal",
+        "m rules",
         "t/b win",
         "c clear",
         "i/Esc close",
@@ -715,7 +733,8 @@ function renderHelpOverlay(width: number, contentHeight: number): string[] {
     `    ${bold("/")} search (${bold("Ctrl+F")} toggle +replies)   ${bold("i")} stats    ${bold("s")} sources   ${bold("?")} help`,
     `    ${bold("y")} copy resume cmd    ${bold("Y")} copy turn Q&A    ${bold("R")} quit & print resume   ${bold("T")} call trace`,
     `    ${bold("r")} refresh the snapshot from disk   ${bold("q")} quit`,
-    `    ${bold("Stats (i)")}: ${bold("←/→/Tab/1-4")} quad · ${bold("Space")} filter · ${bold("o")} sort · ${bold("M")} bar(Adj$/Tok) · ${bold("S")} sessions · ${bold("a")} anomalies · ${bold("v")} matrix · ${bold("m")} calibrate · ${bold("E")} export`,
+    `    ${bold("Stats (i)")}: ${bold("←/→/Tab/1-4")} quad · ${bold("C")} calendar · ${bold("Space")} filter · ${bold("o")} sort · ${bold("M")} bar/metric · ${bold("S")} sessions · ${bold("a")} anomalies · ${bold("v")} matrix · ${bold("m")} calibrate · ${bold("E")} export`,
+    `    ${bold("Calendar (C)")}: ${bold("←/→/↑/↓")} day · ${bold("H/L")} pan · ${bold("[/]")} shift · ${bold("g")} color · ${bold("u")} solid/stipple/flat · ${bold("D")} dark/light · ${bold("z")} 3×1/2×1/1×1 · ${bold("1-2")} filter · ${bold("Space/W/N")} pin`,
     "",
     bold("  Lite guarantees"),
     muted("    Reads native tool history only. Never opens or creates ~/.cchistory."),

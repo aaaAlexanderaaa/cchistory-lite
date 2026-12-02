@@ -281,12 +281,16 @@ test("CLI stats supports built-in rules, --no-builtin-rules, scoped --multiplier
       overview: { cost?: { list_cost_usd: number; adjusted_cost_usd: number } };
     };
     assert.equal(builtinJson.builtin_rules_enabled, true);
-    const agyRule = builtinJson.applied_rules?.find((r) => r.id === "builtin:antigravity-agent-4x");
-    assert.ok(agyRule && agyRule.matched_call_count >= 1);
-    assert.ok(Math.abs(agyRule.adjusted_cost_usd - agyRule.list_cost_usd * 4) < 1e-12);
-    assert.ok((builtinJson.overview.cost?.adjusted_cost_usd ?? 0) > (builtinJson.overview.cost?.list_cost_usd ?? 0));
+    assert.equal(
+      builtinJson.applied_rules?.find((r) => r.id === "builtin:antigravity-agent-4x"),
+      undefined,
+      "retired builtin:antigravity-agent-4x rule must not apply by default",
+    );
+    assert.ok(
+      Math.abs((builtinJson.overview.cost?.adjusted_cost_usd ?? 0) - (builtinJson.overview.cost?.list_cost_usd ?? 0)) < 1e-12,
+    );
 
-    // --no-builtin-rules disables built-in 4x and matches list cost
+    // --no-builtin-rules reports builtin_rules_enabled=false and matches list cost
     const withoutBuiltin = captureCliIo(tempDir, { scan: async () => snapshot });
     assert.equal(
       await runLiteCli(
@@ -314,7 +318,7 @@ test("CLI stats supports built-in rules, --no-builtin-rules, scoped --multiplier
           "--alias",
           "gemini-fixture=gemini-4-neon",
           "--multiplier",
-          "builtin:antigravity-agent-4x=2",
+          "antigravity:subagent,custom_agent=2",
           "--explain-pricing",
         ],
         humanExplain.io,
@@ -322,12 +326,12 @@ test("CLI stats supports built-in rules, --no-builtin-rules, scoped --multiplier
       0,
     );
     const text = humanExplain.stdout.join("");
-    assert.match(text, /- Pricing rules:.*antigravity-agent-4x \(×2/);
+    assert.match(text, /- Pricing rules:.*\(×2/);
     assert.match(text, /Rules \(built-in on\):/);
     assert.match(text, /Base×/);
     assert.match(text, /Avg×/);
     assert.match(text, /Matched Rules/);
-    assert.match(text, /antigravity-agent-4x \(\d+%\)/);
+    assert.match(text, /rule:1 \(\d+%\)/);
     assert.doesNotMatch(text, /×\d+(?:\.\d+)?x/);
 
     // Scoped shorthand --multiplier antigravity:subagent=3 with --no-builtin-rules

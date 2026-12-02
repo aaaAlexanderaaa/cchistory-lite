@@ -45,9 +45,11 @@ on `PATH`.
 CLI `search` checks titles, user prompts, and assistant replies by default (`--prompts-only`
 limits matching to titles and prompts; `--group-by message` lists every matching message).
 `stats` defaults to machine-wide usage, cost mix, cache hit rate, cache-hit distribution,
-main vs subagent role split, ranked anomalies, and hourly, session, family, tool, or turn
-rollups (`--dir <path>` scopes to one directory; `trace <session_ref|turn_ref>` inspects
-one session or turn's per-call waterfall and causal tool summaries).
+main vs subagent role split, ranked anomalies, a centered 1/8th-block proportional
+calendar heatmap (`--calendar` or TUI `C`), multi-host/rotated-backup usage digests
+(`--export-digest` / `--digest` / `--no-local`), and host, role, hourly, session, family,
+tool, or turn rollups (`--dir <path>` scopes to one directory; `trace <session_ref|turn_ref>`
+inspects one session or turn's per-call waterfall and causal tool summaries).
 
 Agents: [`skills/using-cchistory-lite/SKILL.md`](skills/using-cchistory-lite/SKILL.md).
 Copy-paste recipes: [`docs/guide/lite.md`](docs/guide/lite.md).

@@ -7,7 +7,15 @@
  * interaction is testable without a TTY.
  */
 
-import type { TurnSearchResult, UsageTimePreset } from "@cchistory/domain";
+import type {
+  TurnSearchResult,
+  UsageCalendarColorBy,
+  UsageCalendarFillMode,
+  UsageCalendarMetric,
+  UsageCalendarPalette,
+  UsageCalendarTheme,
+  UsageTimePreset,
+} from "@cchistory/domain";
 import {
   LiteBrowserModel,
   type LiteProjectEntry,
@@ -96,7 +104,19 @@ export type LiteBrowserAction =
   | { type: "open-session-ref"; ref: string }
   | { type: "open-turn-ref"; ref: string }
   | { type: "open-search"; query: string }
-  | { type: "open-stats"; timePreset?: UsageTimePreset }
+  | {
+      type: "open-stats";
+      timePreset?: UsageTimePreset;
+      view?: LiteStatsState["view"];
+      startDate?: string;
+      endDate?: string;
+      calendarColorBy?: UsageCalendarColorBy;
+      calendarMetric?: UsageCalendarMetric;
+      calendarFillMode?: UsageCalendarFillMode;
+      calendarTheme?: UsageCalendarTheme;
+      calendarPalette?: UsageCalendarPalette;
+      calendarLayout?: "3x1" | "2x1" | "1x1";
+    }
   | { type: "open-stats-session" }
   | { type: "open-stats-trace" }
   | { type: "exit-stats-trace" }
@@ -279,8 +299,19 @@ export function reduceLiteBrowserState(
         overlayScrollOffset: 0,
         stats: {
           ...state.stats,
+          ...(coreAction.view ? { view: coreAction.view } : {}),
           timePreset: preset,
           timeBucket: state.stats.timeBucketPinned ? state.stats.timeBucket : autoBucket,
+          ...(coreAction.startDate !== undefined ? { customStartDate: coreAction.startDate } : {}),
+          ...(coreAction.endDate !== undefined ? { customEndDate: coreAction.endDate } : {}),
+          ...(coreAction.calendarColorBy ? { calendarColorBy: coreAction.calendarColorBy } : {}),
+          ...(coreAction.calendarMetric ? { calendarMetric: coreAction.calendarMetric } : {}),
+          ...(coreAction.calendarFillMode ? { calendarFillMode: coreAction.calendarFillMode } : {}),
+          ...(coreAction.calendarTheme ? { calendarTheme: coreAction.calendarTheme } : {}),
+          ...(coreAction.calendarPalette ? { calendarPalette: coreAction.calendarPalette } : {}),
+          ...(coreAction.calendarLayout
+            ? { calendarLayout: coreAction.calendarLayout, calendarCompact: coreAction.calendarLayout === "1x1" }
+            : {}),
         },
       };
     }

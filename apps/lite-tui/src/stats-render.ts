@@ -36,6 +36,7 @@ import type { LiteBrowserModel } from "./model.js";
 import { viewportWindow } from "./render.js";
 import type { LiteBrowserState } from "./state.js";
 import { renderAnomaliesView } from "./stats-anomalies-render.js";
+import { renderCalendarView } from "./stats-calendar-render.js";
 import { renderMatrixView } from "./stats-matrix-render.js";
 import { renderTraceView } from "./stats-trace-render.js";
 import {
@@ -98,7 +99,12 @@ export function renderStatsDashboard(
 
   lines.push(renderHeaderLine(stats, data, width));
   lines.push(dim("─".repeat(Math.max(10, width))));
-  if (stats.view !== "trace") {
+  if (stats.view === "calendar") {
+    lines.push(renderCalendarTotalsBar(data, stats, width));
+    if (stats.editing || hasActiveCalendarOverlayFilter(stats)) {
+      lines.push(renderCalendarFilterOrEditBar(stats, width));
+    }
+  } else if (stats.view !== "trace") {
     lines.push(renderTotalsBar(data, width));
     if (contentHeight >= 15) {
       const diagLine = renderTuiDiagnosticsBar(data, width);
@@ -109,9 +115,11 @@ export function renderStatsDashboard(
     lines.push(renderFilterOrEditBar(data, stats, width));
   }
 
-  const reserveLegend = contentHeight >= 10;
+  const reserveLegend = contentHeight >= 10 && stats.view !== "calendar";
   const bodyBudget = Math.max(4, contentHeight - lines.length - (reserveLegend ? 1 : 0));
-  if (stats.view === "matrix") {
+  if (stats.view === "calendar") {
+    lines.push(...renderCalendarView(data, stats, width, bodyBudget));
+  } else if (stats.view === "matrix") {
     lines.push(...renderMatrixView(data, stats, width, bodyBudget));
   } else if (stats.view === "sessions") {
     lines.push(...renderTopSessionsView(data, stats, width, bodyBudget));
@@ -168,6 +176,7 @@ function renderAbbrevLegendLine(width: number): string {
 
 function renderHeaderLine(stats: LiteStatsState, data: LiteStatsResolvedViewData, width: number): string {
   const quadTab = stats.view === "quad" ? bold(cyan("[Quad]")) : dim("Quad");
+  const calTab = stats.view === "calendar" ? bold(cyan("[C:Calendar]")) : dim("C:Cal");
   const matrixTab = stats.view === "matrix" ? bold(cyan("[v:Matrix]")) : dim("v:Matrix");
   const sessionsTab = stats.view === "sessions" ? bold(cyan("[S:Sessions]")) : dim("S:Sessions");
   const anomCount = data.anomalies.length;
@@ -180,12 +189,28 @@ function renderHeaderLine(stats: LiteStatsState, data: LiteStatsResolvedViewData
         : dim(anomText);
   const traceTab = stats.view === "trace" ? ` ${bold(cyan("[Trace]"))}` : "";
   const multTab = stats.view === "multipliers" ? bold(cyan("[m:Calibrate]")) : dim("m:Calibrate");
-  const timeBadge = yellow(`t:${stats.timePreset}`);
+  const rangeStr =
+    data.calendar
+      ? `${data.calendar.start_date}..${data.calendar.end_date}`
+      : stats.customStartDate || stats.customEndDate
+        ? `${stats.customStartDate ?? "*"}..${stats.customEndDate ?? "*"}`
+        : stats.timePreset;
+  if (stats.view === "calendar") {
+    const leftTabs =
+      width < 92
+        ? `${activeSectionTitle("▸ Statistics")} ${calTab}`
+        : `${activeSectionTitle("▸ Statistics")}  ${quadTab} ${calTab} ${matrixTab} ${sessionsTab} ${anomTab} ${multTab}`;
+    const clampSuffix = data.calendar?.clamped_to_max_year ? dim(" (1y)") : "";
+    const rightRange = `${yellow(rangeStr)}${clampSuffix}`;
+    const gap = Math.max(2, width - displayWidth(leftTabs) - displayWidth(rightRange));
+    return clipLine(`${leftTabs}${" ".repeat(gap)}${rightRange}`, width);
+  }
+  const timeBadge = yellow(`t:${rangeStr}`);
   const bucketBadge = green(`b:${stats.timeBucket}`);
   const weekBadge = dim(`w:${stats.weekMode}`);
   const sortBadge = magenta(`o:${shortSortTag(stats.sortBy)}`);
   const barBadge = stats.barMetric === "tokens" ? cyan("M:bar(tok)") : yellow("M:bar($)");
-  if (width < 96) {
+  if (width < 102) {
     const activeTab =
       stats.view === "matrix"
         ? matrixTab
@@ -203,9 +228,97 @@ function renderHeaderLine(stats: LiteStatsState, data: LiteStatsResolvedViewData
       width,
     );
   }
-  const head = `${activeSectionTitle("▸ Statistics")}  ${quadTab} ${matrixTab} ${sessionsTab} ${anomTab}${traceTab} ${multTab}  ${timeBadge} ${bucketBadge} ${sortBadge} ${barBadge}`;
-  const tail = width >= 126 ? ` ${weekBadge}  ${dim("(i/Esc close)")}` : width >= 108 ? ` ${dim("(i close)")}` : "";
+  const head = `${activeSectionTitle("▸ Statistics")}  ${quadTab} ${calTab} ${matrixTab} ${sessionsTab} ${anomTab}${traceTab} ${multTab}  ${timeBadge} ${bucketBadge} ${sortBadge} ${barBadge}`;
+  const tail = width >= 134 ? ` ${weekBadge}  ${dim("(i/Esc close)")}` : width >= 116 ? ` ${dim("(i close)")}` : "";
   return clipLine(`${head}${tail}`, width);
+}
+
+function hasActiveCalendarOverlayFilter(stats: LiteStatsState): boolean {
+  const f = stats.filters;
+  return (
+    f.sourceIds.length > 0 ||
+    f.models.length > 0 ||
+    f.projectIds.length > 0 ||
+    f.hostIds.length > 0 ||
+    f.roles.length > 0 ||
+    f.timeKeys.length > 0
+  );
+}
+
+function renderCalendarTotalsBar(data: LiteStatsResolvedViewData, stats: LiteStatsState, width: number): string {
+  const ov = data.breakdown.overview;
+  const cost = ov.cost;
+  const eff = data.breakdown.efficiency ?? ov.efficiency;
+  const adjVal = cost?.adjusted_cost_usd ?? 0;
+  const listVal = cost?.list_cost_usd ?? 0;
+  const costPart =
+    Math.abs(adjVal - listVal) > 0.005
+      ? `Adj ${yellow(formatUsd(adjVal))} ${dim(`(List ${formatUsd(listVal)})`)}`
+      : `Adj ${yellow(formatUsd(adjVal))}`;
+  const quotaPart = formatQuotaLabel(cost);
+  const leftParts = [
+    costPart,
+    `${cyan(formatCompactCount(ov.total_tokens) || "0")} tok`,
+    `Hit ${renderTuiCacheHit(eff?.cache_hit_ratio ?? null)}`,
+    ...(quotaPart ? [quotaPart] : []),
+  ];
+  const leftStr = `  ${leftParts.join(" · ")}`;
+  const cal = data.calendar;
+  const modeTag =
+    stats.calendarFillMode === "full" ? "flat" : stats.calendarFillMode === "stipple" ? "stipple" : "solid";
+  const colorLabel =
+    stats.calendarColorBy === "mix"
+      ? "Mix"
+      : stats.calendarColorBy.charAt(0).toUpperCase() + stats.calendarColorBy.slice(1);
+  const metricLabel =
+    stats.calendarMetric === "adjusted_cost"
+      ? "Adj$"
+      : stats.calendarMetric === "list_cost"
+        ? "List$"
+        : stats.calendarMetric === "tokens"
+          ? "Tokens"
+          : "Calls";
+  const rightMeta = [
+    colorLabel,
+    metricLabel,
+    modeTag,
+    ...(stats.calendarColorBy !== "intensity" ? [stats.calendarPalette] : []),
+    stats.calendarLayout,
+    ...(stats.calendarTheme === "light" ? ["light"] : []),
+  ].join(" · ");
+  const rightStr = cal ? dim(rightMeta) : "";
+  const gap = width - displayWidth(leftStr) - displayWidth(rightStr);
+  if (rightStr && gap >= 2) {
+    return clipLine(`${leftStr}${" ".repeat(gap)}${rightStr}`, width);
+  }
+  return clipLine(leftStr, width);
+}
+
+function renderCalendarFilterOrEditBar(stats: LiteStatsState, width: number): string {
+  if (stats.editing) {
+    const label =
+      stats.editing.target === "export_path"
+        ? "Export pricing JSON"
+        : stats.editing.target === "quota"
+          ? "Quota USD"
+          : stats.editing.target;
+    return clipLine(
+      `  ${bold(cyan(`${label} ->`))} ${stats.editing.value}${cursorColor("_")}  ${dim("(Enter save · Esc cancel)")}`,
+      width,
+    );
+  }
+  const chips: string[] = [];
+  if (stats.filters.sourceIds.length > 0) chips.push(`Source:${stats.filters.sourceIds.join(",")}`);
+  if (stats.filters.models.length > 0) chips.push(`Model:${stats.filters.models.join(",")}`);
+  if (stats.filters.projectIds.length > 0) chips.push(`Project:${stats.filters.projectIds.length}`);
+  if (stats.filters.hostIds.length > 0) chips.push(`Host:${stats.filters.hostIds.join(",")}`);
+  if (stats.filters.roles.length > 0) chips.push(`Role:${stats.filters.roles.join(",")}`);
+  if (stats.filters.timeKeys.length > 0) {
+    chips.push(
+      `Pin:${stats.filters.timeKeys.slice(0, 2).join(",")}${stats.filters.timeKeys.length > 2 ? `+${stats.filters.timeKeys.length - 2}` : ""}`,
+    );
+  }
+  return clipLine(`  ${cyan(`Filters: ${chips.join(" · ")}`)}  ${dim("(c clear)")}`, width);
 }
 
 function renderTotalsBar(data: LiteStatsResolvedViewData, width: number): string {
@@ -261,11 +374,25 @@ function renderFilterOrEditBar(
   }
 
   const chips: string[] = [];
+  if (stats.filters.hostIds.length > 0) chips.push(`H:${stats.filters.hostIds.join(",")}`);
   if (stats.filters.projectIds.length > 0) chips.push(`P:${stats.filters.projectIds.length}`);
   if (stats.filters.models.length > 0) chips.push(`M:${stats.filters.models.join(",")}`);
   if (stats.filters.sourceIds.length > 0) chips.push(`S:${stats.filters.sourceIds.length}`);
-  if (stats.filters.timeKeys.length > 0) chips.push(`T:${stats.filters.timeKeys.join(",")}`);
-  if (stats.timePreset !== "all") chips.push(`Win:${stats.timePreset}`);
+  if (stats.filters.roles.length > 0) chips.push(`R:${stats.filters.roles.join(",")}`);
+  if (stats.filters.timeKeys.length > 0) chips.push(`T:${stats.filters.timeKeys.slice(0, 2).join(",")}${stats.filters.timeKeys.length > 2 ? `+${stats.filters.timeKeys.length - 2}` : ""}`);
+  if (stats.customStartDate || stats.customEndDate) {
+    chips.push(`Range:${stats.customStartDate ?? "*"}..${stats.customEndDate ?? "*"}`);
+  } else if (stats.timePreset !== "all") {
+    chips.push(`Win:${stats.timePreset}`);
+  }
+
+  const merge = data.breakdown.digest_merge;
+  const mergeTag =
+    merge && (merge.digest_file_count > 0 || !merge.included_local)
+      ? dim(
+          `Data:${merge.included_local ? "local" : "digests"}${merge.digest_file_count > 0 ? `+${merge.digest_file_count}d` : ""} (${merge.host_ids.length}h${merge.deduped_overlapping_sessions > 0 ? `, ${merge.deduped_overlapping_sessions} dedup` : ""})`,
+        )
+      : undefined;
 
   const unpriced = data.breakdown.overview.cost?.unpriced_models ?? [];
   const matchedRules = data.appliedRules.filter((r) => r.enabled && r.matched_call_count > 0);
@@ -275,24 +402,25 @@ function renderFilterOrEditBar(
       : matchedRules.length > 0
         ? cyan(`Rules: ${matchedRules.map((r) => r.id.replace(/^builtin:/u, "")).slice(0, 2).join(", ")}${matchedRules.length > 2 ? ` +${matchedRules.length - 2}` : ""}`)
         : undefined;
+  const prefixMeta = mergeTag ? `${mergeTag}  ` : "";
   if (hasActiveStatsFilters(stats)) {
-    const hint = dim(" (Space toggle · c clear · S sessions · a anom · v matrix · m calibrate · E export)");
-    return clipLine(`  ${cyan(`Filters: ${chips.join(" · ")}`)}${rulesTag ? `  ${rulesTag}` : ""}${hint}`, width);
+    const hint = dim(" (c clear · C cal · S sess · a anom · v matrix · m cal)");
+    return clipLine(`  ${prefixMeta}${cyan(`Filters: ${chips.join(" · ")}`)}${rulesTag ? `  ${rulesTag}` : ""}${hint}`, width);
   }
   if (unpriced.length > 0) {
     return clipLine(
-      `  ${warning(`Unpriced models (${unpriced.length}): ${unpriced.slice(0, 3).join(", ")}`)}${rulesTag ? `  ${rulesTag}` : ""}  ${dim("press m to calibrate · E export")}`,
+      `  ${prefixMeta}${warning(`Unpriced models (${unpriced.length}): ${unpriced.slice(0, 3).join(", ")}`)}${rulesTag ? `  ${rulesTag}` : ""}  ${dim("m calibrate · C cal · E export")}`,
       width,
     );
   }
   if (rulesTag) {
     return clipLine(
-      `  ${rulesTag}  ${dim("←/→/Tab/1-4 quad · Space filter · o sort · M bar · S sess · a anom · v matrix · m cal")}`,
+      `  ${prefixMeta}${rulesTag}  ${dim("←/→/Tab/1-4 quad · C cal · Space filter · o sort · M bar · S sess · a anom · v matrix · m cal")}`,
       width,
     );
   }
   return clipLine(
-    dim("  ←/→/Tab/1-4 quad · Space filter · o sort · M bar · S sessions · a anom · v matrix · m calibrate · E export"),
+    `${prefixMeta ? `  ${prefixMeta}` : "  "}${dim("←/→/Tab/1-4 quad · C calendar · Space filter · o sort · M bar · S sessions · a anom · v matrix · m calibrate")}`,
     width,
   );
 }

@@ -11,6 +11,38 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Retired the built-in `builtin:antigravity-agent-4x` quota rule after
+  Antigravity fixed its default 4× subagent multiplier (scoped `--multiplier
+  antigravity:subagent,custom_agent=<factor>` overrides remain supported).
+- Multi-host and rotated-backup usage digests (`cchistory-lite-usage-digest/v1`)
+  and centered `2×2` micro-treemap calendar view in CLI `stats` and TUI (`C:Calendar`):
+  - Generic `--start` / `--end` time bounds (keeping `--from` / `--to` as
+    equivalent aliases) and `--since` presets (`90d`, `180d`, `365d`, `year`,
+    `YYYY`, `YYYY-MM`).
+  - Prompt-free `stats --export-digest <file|->` (raw JSON or `.json.gz`,
+    `--host-id`, `--origin`, `--with-git`, `--home`), repeatable
+    `--source-root <slot>=<path>` scanning across rotated backup directories
+    with automatic overlapping-session deduplication, and in-memory merging via
+    `--digest <file|dir>` / `--no-local` (plus optional day-level external
+    billing `entries[]` with authoritative `reported_cost_usd`).
+  - `--host <id>`, `--role <role>`, `--by host`, and `--by role` filters and
+    rollups across CLI and TUI `stats`.
+  - Centered GitHub-style Mon–Sun calendar heatmap (`stats --calendar`, TUI
+    `C:Calendar`), capped at 1 year per wall, never wrapping, with 1/8th-block
+    horizontal proportional day bricks (`▏▎▍▌▋▊▉█` with `fg`/`bg` dual color
+    channels and SGR background spaces on solid cells: `3×1` 24-step / ~4.2%
+    resolution, `2×1` 16-step square, or `1×1` 7-row compact via `z` /
+    `--calendar-mode`), restrained 3-color OKLCH equal-luminance dark and light
+    palettes (Top 1 steel blue, Top 2 switchable `sage` green / `rose` / `teal`
+    via `p` or `--calendar-palette`, neutral white/silver `other`, cross-color
+    `ΔL* <= 0.4` on dark/stipple, `D` / `--calendar-theme dark|light`), 3-way
+    display mode (`u` / `--calendar-fill stipple|scaled|full`: transparent-bg
+    `░▒▓█` stipple density by default, low-glare dark 1/8th solid bricks
+    `L* 13→52`, or flat calm chroma), category color dimensions (`source`,
+    `model`, `project`, `host`, `role`, `mix`, `intensity`), horizontal panning
+    (`←/→/↑/↓`, `H`/`L`, `PgUp`/`PgDn`), period stepping (`[`/`]`), Top 2
+    category toggles (`1`–`2`), shared stats filter pinning (`Space`/`W`/`N`),
+    and a clean 2-column annual summary footer.
 - Antigravity `agy` CLI (`~/.gemini/antigravity-cli`) and Antigravity IDE
   (`~/.gemini/antigravity-ide`) store discovery alongside the existing desktop
   app root (`~/.gemini/antigravity`), reusing the read-only SQLite/protobuf

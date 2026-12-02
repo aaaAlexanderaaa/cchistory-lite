@@ -34,15 +34,17 @@ export interface NormalizedPricingRule {
 }
 
 export const BUILTIN_PRICING_RULES: readonly NormalizedPricingRule[] = [
-  {
-    id: "builtin:antigravity-agent-4x",
-    name: "Antigravity subagent / custom agent 4x",
-    enabled: true,
-    origin: "builtin",
-    match: { source: "antigravity", role: ["subagent", "custom_agent"] },
-    multiply: 4,
-    mode: "multiply",
-  },
+  // Retired 2026-12-02: Antigravity fixed its default 4x subagent/custom-agent multiplier.
+  // Historical sessions can still opt in via `--multiplier antigravity:subagent,custom_agent=4`.
+  // {
+  //   id: "builtin:antigravity-agent-4x",
+  //   name: "Antigravity subagent / custom agent 4x",
+  //   enabled: true,
+  //   origin: "builtin",
+  //   match: { source: "antigravity", role: ["subagent", "custom_agent"] },
+  //   multiply: 4,
+  //   mode: "multiply",
+  // },
   {
     id: "builtin:codex-gpt-6.1-sol-cache-read",
     name: "Codex gpt-6.1-sol cache read 1.5x",

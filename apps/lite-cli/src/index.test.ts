@@ -1887,11 +1887,12 @@ test("Lite CLI agent contract flags match the parser in both directions", async 
   const parserFlags = [
     "--source-root", "--source", "--limit-files", "--limit", "--offset", "--project",
     "--session", "--turn", "--search", "--content", "--group-by", "--prompts-only",
-    "--full", "--compact", "--stats", "--color", "--no-color",
+    "--full", "--compact", "--stats", "--calendar", "--no-local", "--color", "--no-color",
     "--by", "--anomalies", "--include-subagents", "--only-anomalies",
-    "--model", "--from", "--to", "--since", "--tz", "--week-mode", "--sort",
+    "--model", "--host", "--role", "--start", "--end", "--from", "--to", "--since", "--tz", "--week-mode", "--sort",
     "--pricing", "--alias", "--multiplier", "--cache-read-multiplier", "--cache-write-multiplier",
-    "--no-builtin-rules", "--quota", "--export-pricing", "--explain-pricing",
+    "--no-builtin-rules", "--quota", "--export-pricing", "--export-digest", "--digest", "--origin",
+    "--calendar-by", "--calendar-metric", "--calendar-fill", "--calendar-mode", "--calendar-theme", "--calendar-palette", "--explain-pricing",
     "--format", "--out", "--dir", "--home", "--agent", "--host-id", "--no-activity", "--envelope", "--with-git",
     "--request", "--safe", "--json", "--all", "--no-dir",
     "--help", "--version", "--sql", "--sql-file", "--params", "--complete", "--idle-timeout", "--diagnostics",
@@ -1901,6 +1902,12 @@ test("Lite CLI agent contract flags match the parser in both directions", async 
   const tempMergeDir = await mkdtemp(path.join(os.tmpdir(), "cchistory-contract-merge-"));
   const tempMergeFile = path.join(tempMergeDir, "host-a.json");
   await writeFile(tempMergeFile, JSON.stringify({ host_id: "host-a", projects: [] }), "utf8");
+  const tempDigestFile = path.join(tempMergeDir, "host-a.usage.json");
+  await writeFile(
+    tempDigestFile,
+    JSON.stringify({ schema: "cchistory-lite-usage-digest/v1", host_id: "host-a", collected_at: "2026-12-01T00:00:00Z", entries: [] }),
+    "utf8",
+  );
   const emptyHomeDir = path.join(tempMergeDir, "empty-home");
   await mkdir(emptyHomeDir, { recursive: true });
   try {
@@ -1938,6 +1945,10 @@ test("Lite CLI agent contract flags match the parser in both directions", async 
       case "--group-by": return [name, "session"];
       case "--by": return [name, "source"];
       case "--model": return [name, "gpt"];
+      case "--host": return [name, "host-a"];
+      case "--role": return [name, "main"];
+      case "--start": return [name, "2026-01-01"];
+      case "--end": return [name, "2026-12-31"];
       case "--from": return [name, "2026-01-01"];
       case "--to": return [name, "2026-12-31"];
       case "--since": return [name, "all"];
@@ -1951,6 +1962,15 @@ test("Lite CLI agent contract flags match the parser in both directions", async 
       case "--cache-write-multiplier": return [name, "gpt-5=1"];
       case "--quota": return [name, "100"];
       case "--export-pricing": return [name, "-"];
+      case "--export-digest": return [name, "-"];
+      case "--digest": return [name, tempDigestFile];
+      case "--origin": return [name, "rotate-2026Q1"];
+      case "--calendar-by": return [name, "source"];
+      case "--calendar-metric": return [name, "adjusted_cost"];
+      case "--calendar-fill": return [name, "stipple"];
+      case "--calendar-mode": return [name, "auto"];
+      case "--calendar-theme": return [name, "dark"];
+      case "--calendar-palette": return [name, "sage"];
       case "--format": return [name, "jsonl"];
       case "--out": return [name, "-"];
       case "--dir": return [name, repoRoot];
@@ -1997,6 +2017,9 @@ test("Lite CLI agent contract flags match the parser in both directions", async 
       if (name === "ls" && flag === "--complete") argv = ["ls", "sources", "--complete"];
       if (name === "ls" && ["--with-git", "--envelope", "--host-id"].includes(flag)) {
         argv = ["ls", "projects", ...flagArgs(flag)];
+      }
+      if (name === "stats" && flag === "--no-local") {
+        argv = ["stats", "--digest", tempDigestFile, "--no-local"];
       }
       const code = await run(argv);
       if (accepted.has(flag)) {
