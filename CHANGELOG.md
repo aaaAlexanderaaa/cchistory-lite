@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-12-03
+
 ### Added
 
 - Unified `Tab` `More Actions` bottom drawer and unambiguous `0:Overview`
