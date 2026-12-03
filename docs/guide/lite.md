@@ -204,6 +204,10 @@ cchistory-lite stats --digest ./digests/ --no-local --calendar --since year \
   --calendar-by source --calendar-metric adjusted_cost
 ```
 
+Native calls retain recorded USD amounts and the one-hour subset of cache writes when available.
+Turn and session aggregates use base rates because they contain no individual request context size.
+Lite can reprice earlier version 1 digests with the evidence present in those files.
+
 Overlapping sessions across local roots and rotated backups deduplicate
 automatically on `(source_platform, native_session_id, first_event_ts)` while
 inheriting Git remote identity when available, and all timestamps re-bucket into

@@ -669,3 +669,13 @@ describe("canonicalizeGitRemote", () => {
     assert.equal(canonicalizeGitRemote("file:///Users/mock_user/repo.git"), undefined);
   });
 });
+
+test("native cost-only records and Claude cache-creation TTLs survive token extraction", () => {
+  assert.equal(extractTokenUsage({ total_tokens: 0, reported_cost_usd: 0.04 })?.reported_cost_usd, 0.04);
+  for (const aggregate of [undefined, 0, 3000]) {
+    const usage = extractTokenUsage({ cache_creation_input_tokens: aggregate,
+      cache_creation: { ephemeral_5m_input_tokens: 1000, ephemeral_1h_input_tokens: 2000 } });
+    assert.equal(usage?.total_tokens, 3000);
+    assert.equal(usage?.cache_creation_1h_input_tokens, 2000);
+  }
+});

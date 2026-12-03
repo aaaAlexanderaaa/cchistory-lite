@@ -67,7 +67,7 @@ export interface UsageAggregationRow {
   preceding_tool_results?: readonly UsageToolSummary[];
   emitted_tool_calls?: readonly UsageToolSummary[];
   is_call_event?: boolean;
-  usage_scope?: "call" | "session" | "day";
+  usage_scope?: "call" | "turn" | "session" | "day";
   reported_cost_usd?: number;
   native_session_id?: string;
   project_repo_remote?: string | null;
@@ -95,6 +95,7 @@ export interface UsageAggregationRow {
   zero_token_reason?: string;
   input_tokens: number;
   cache_read_input_tokens: number;
+  cache_creation_1h_input_tokens?: number;
   cache_creation_input_tokens: number;
   cached_input_tokens: number;
   output_tokens: number;
@@ -512,7 +513,7 @@ export function extractUnfilteredUsageRows(
     const events = eventsByTurn.get(turn.id);
     if (!events?.length) return [baseRow];
     return events.map((event) => {
-      const isCallEvent = event.usage_scope !== "session";
+      const isCallEvent = (event.usage_scope ?? "call") === "call";
       const eventAgentName = resolveRowAgentName(session, turn.session_id, event.subagent_key);
       return {
         ...baseRow,
@@ -540,7 +541,7 @@ export function extractUnfilteredUsageRows(
     const project = session.primary_project_id ? projectsById.get(session.primary_project_id) : undefined;
     for (const event of session.usage_events ?? []) {
       if (event.turn_id !== null) continue;
-      const isCallEvent = event.usage_scope !== "session";
+      const isCallEvent = (event.usage_scope ?? "call") === "call";
       const time = bucketTime(event.created_at);
       const eventAgentName = resolveRowAgentName(session, session.id, event.subagent_key);
       rows.push({
@@ -679,6 +680,8 @@ function usageAmounts(usage: TokenUsageSummary, nativeCall = false) {
   const non_reasoning_output_tokens = Math.max(0, billable_output_tokens - reasoning_for_billing_tokens);
 
   return {
+    reported_cost_usd: usage.reported_cost_usd,
+    cache_creation_1h_input_tokens: usage.cache_creation_1h_input_tokens,
     context_input_tokens: nativeCall ? input_tokens + cacheForSum : undefined,
     input_tokens,
     cache_read_input_tokens,

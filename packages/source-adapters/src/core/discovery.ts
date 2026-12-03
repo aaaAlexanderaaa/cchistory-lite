@@ -67,7 +67,7 @@ const SOURCE_FORMAT_PROFILES: Record<SupportedSourcePlatform, SourceFormatProfil
     id: "codex:jsonl:v1",
     family: DEFAULT_SOURCE_FAMILY,
     platform: "codex",
-    parser_version: "codex-parser@2026-11-17.1",
+    parser_version: "codex-parser@2026-12-03.1",
     description: "Codex local JSONL sessions with session_meta, turn_context, response items, tool records, and token_count events.",
     capabilities: ["session_meta", "workspace_signal", "model_signal", ...COMMON_PARSER_CAPABILITIES],
   },
@@ -164,7 +164,7 @@ const SOURCE_FORMAT_PROFILES: Record<SupportedSourcePlatform, SourceFormatProfil
     id: "zcode:sqlite:v1",
     family: DEFAULT_SOURCE_FAMILY,
     platform: "zcode",
-    parser_version: "zcode-parser@2026-07-02.1",
+    parser_version: "zcode-parser@2026-12-04.1",
     description: "ZCode local CLI SQLite session store under ~/.zcode/cli/db, with message/part rows normalized into generic conversation records.",
     capabilities: ["session_meta", "title_signal", "workspace_signal", "model_signal", ...COMMON_PARSER_CAPABILITIES],
   },
@@ -172,8 +172,8 @@ const SOURCE_FORMAT_PROFILES: Record<SupportedSourcePlatform, SourceFormatProfil
     id: "kimi:wire-jsonl:v1",
     family: "local_coding_agent",
     platform: "kimi",
-    parser_version: "kimi-parser@2026-07-18.1",
-    description: "Kimi Code main-agent wire JSONL under ~/.kimi-code/sessions, with state, index, user-history, and subagent wires retained as companion evidence.",
+    parser_version: "kimi-parser@2026-12-04.1",
+    description: "Kimi Code main and delegated wire JSONL under $KIMI_CODE_HOME/sessions or ~/.kimi-code/sessions, including migrated sessions and fork boundaries.",
     capabilities: ["session_meta", "title_signal", "workspace_signal", "model_signal", ...COMMON_PARSER_CAPABILITIES],
   },
   cursor_agent: {
@@ -212,7 +212,7 @@ const SOURCE_FORMAT_PROFILES: Record<SupportedSourcePlatform, SourceFormatProfil
     id: "hermes:state-sqlite:v1",
     family: "local_coding_agent",
     platform: "hermes",
-    parser_version: "hermes-parser@2026-11-23.1",
+    parser_version: "hermes-parser@2026-12-04.1",
     description: "Hermes Agent profile SQLite stores ($HERMES_HOME/state.db, default ~/.hermes/state.db, named profiles under profiles/*): live session rows, full message history with reasoning and OpenAI-style tool calls, per-model session usage, and model_config lineage markers (delegate, branch, compression reset).",
     capabilities: ["session_meta", "title_signal", "workspace_signal", "model_signal", ...COMMON_PARSER_CAPABILITIES],
   },
@@ -470,17 +470,14 @@ export function getDefaultSourcesForHost(
     if (!options.includeMissing && !discovery?.selected_exists) {
       return [];
     }
-    return [
-      {
-        ...source,
-        id: deriveSourceInstanceId({
-          host_id: hostId,
-          slot_id: slotId,
-          base_dir: baseDir,
-        }),
-        base_dir: baseDir,
-      },
-    ];
+    const roots = (source.platform === "kimi" || source.platform === "codex") && discovery?.selected_exists
+      ? discovery.candidates.filter(candidate => candidate.kind === "default" && candidate.exists).map(candidate => candidate.path)
+      : [baseDir];
+    return [...new Set(roots)].map(root => ({
+      ...source,
+      id: deriveSourceInstanceId({ host_id: hostId, slot_id: slotId, base_dir: root }),
+      base_dir: root,
+    }));
   });
 }
 

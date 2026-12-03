@@ -24,6 +24,15 @@ export function accumulateTokenUsageMetrics(
     target.cache_creation_input_tokens,
     source.cache_creation_input_tokens,
   );
+  if (source.cache_creation_1h_input_tokens !== undefined) {
+    target.cache_creation_1h_input_tokens = sumDefinedNumbers(target.cache_creation_1h_input_tokens, source.cache_creation_1h_input_tokens);
+  }
+  // A partial sum of recorded costs cannot price a mixed set of calls.
+  if (target.reported_cost_usd !== undefined && source.reported_cost_usd !== undefined) {
+    target.reported_cost_usd += source.reported_cost_usd;
+  } else {
+    delete target.reported_cost_usd;
+  }
   target.cached_input_tokens = sumDefinedNumbers(
     target.cached_input_tokens,
     source.cached_input_tokens,
@@ -158,13 +167,21 @@ export function normalizeTokenUsageObject(value: Record<string, unknown>): Token
     asNumber(value.cacheReadTokens) ??
     asNumber(value.cachedReadTokens) ??
     asNumber(value.cache_read_tokens);
-  const rawCacheCreation =
+  const ttl = isObject(value.cache_creation) ? value.cache_creation : undefined;
+  const hourWrites = asNumber(value.cache_creation_1h_input_tokens) ?? asNumber(ttl?.ephemeral_1h_input_tokens);
+  const declaredWrites =
     asNumber(value.cache_creation_input_tokens) ??
     asNumber(value.cacheCreationInputTokens) ??
     asNumber(value.cacheCreationTokens) ??
     asNumber(value.cache_creation_tokens) ??
     asNumber(value.cacheWriteTokens) ??
     asNumber(value.cache_write_tokens);
+  const shortWrites = asNumber(ttl?.ephemeral_5m_input_tokens);
+  const rawCacheCreation = shortWrites !== undefined || hourWrites !== undefined
+    ? Math.max(declaredWrites ?? 0, (shortWrites ?? 0) + (hourWrites ?? 0))
+    : declaredWrites;
+  const reportedCost = asNumber(value.reported_cost_usd);
+  const hasReportedCost = reportedCost !== undefined && Number.isFinite(reportedCost) && reportedCost >= 0;
   const rawCachedInput = asNumber(value.cached_input_tokens) ?? asNumber(value.cachedInputTokens);
   const reasoningOutput =
     asNumber(value.reasoning_output_tokens) ??
@@ -181,7 +198,7 @@ export function normalizeTokenUsageObject(value: Record<string, unknown>): Token
     rawCacheRead === undefined &&
     rawCacheCreation === undefined &&
     rawCachedInput === undefined &&
-    reasoningOutput === undefined
+    reasoningOutput === undefined && !hasReportedCost
   ) {
     return undefined;
   }
@@ -194,7 +211,13 @@ export function normalizeTokenUsageObject(value: Record<string, unknown>): Token
   let input = rawInput;
   let cachedInput = rawCachedInput;
 
-  if (cachedInput !== undefined && cacheRead === undefined && cacheCreation === undefined) {
+  const codexWrite = asNumber(value.cache_write_input_tokens);
+  if (codexWrite !== undefined && rawCacheRead === undefined && rawCacheCreation === undefined) {
+    cacheRead = rawCachedInput ?? 0;
+    cacheCreation = codexWrite;
+    cachedInput = cacheRead + cacheCreation;
+    if (input !== undefined) input = Math.max(0, input - cachedInput);
+  } else if (cachedInput !== undefined && cacheRead === undefined && cacheCreation === undefined) {
     cacheRead = cachedInput;
     if (input !== undefined) {
       input = input - cachedInput;
@@ -222,10 +245,12 @@ export function normalizeTokenUsageObject(value: Record<string, unknown>): Token
     cache_creation_input_tokens: cacheCreation,
     cached_input_tokens: cachedInput,
     reasoning_output_tokens: reasoningOutput,
+    ...(hourWrites !== undefined ? { cache_creation_1h_input_tokens: Math.max(0, Math.min(hourWrites, cacheCreation ?? 0)) } : {}),
+    ...(hasReportedCost ? { reported_cost_usd: reportedCost } : {}),
     model: asString(value.model),
   };
 
-  if (TOKEN_USAGE_NUMERIC_FIELDS.every((field) => (metrics[field] ?? 0) === 0)) {
+  if (!(hasReportedCost && reportedCost > 0) && TOKEN_USAGE_NUMERIC_FIELDS.every((field) => (metrics[field] ?? 0) === 0)) {
     return undefined;
   }
 

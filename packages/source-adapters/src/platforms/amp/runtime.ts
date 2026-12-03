@@ -104,7 +104,7 @@ export function parseAmpRecord(
         actorKind,
         text,
         localSeq,
-        { usage, stopReason, usageApplied },
+        { usage, stopReason, usageApplied, usageEventId: record.id },
       );
       localSeq = appended.nextSeq;
       usageApplied = appended.usageApplied;
@@ -123,7 +123,7 @@ export function parseAmpRecord(
     );
   }
   if (!usageApplied && usage && actorKind === "assistant") {
-    fragments.push(helpers.createTokenUsageFragment(context, record, localSeq++, timeKey, usage, stopReason));
+    fragments.push(helpers.createTokenUsageFragment(context, record, localSeq++, timeKey, usage, stopReason, { scope: "call", independent_usage_event_id: record.id }));
   }
   return { fragments, lossAudits };
 }

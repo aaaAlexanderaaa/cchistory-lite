@@ -1,3 +1,4 @@
+import { asNumber, asString, isObject, safeJsonParse } from "../../core/type-guards.js";
 import type { LossAuditRecord, RawRecord, SourceFragment } from "@cchistory/domain";
 import type {
   CommonParseRuntimeHelpers,
@@ -6,6 +7,30 @@ import type {
   SessionDraftLike,
   TokenUsageLike,
 } from "../runtime-types.js";
+
+/** Keep every physical record, while indexing the copied prefix only as raw fork evidence. */
+export function markKimiInheritedRecords(records: RawRecord[]): RawRecord[] {
+  const state = safeJsonParse(records.find(record => record.record_path_or_offset === "state")?.raw_json);
+  const forkTime = isObject(state) && asString(state.forkedFrom)
+    ? asNumber(state.createdAt) ?? Date.parse(asString(state.createdAt) ?? "")
+    : undefined;
+  let marker = -1;
+  for (let i = records.length - 1; i >= 0; i--) {
+    const record = records[i]!;
+    if (!record.raw_json.includes('"forked"')) continue;
+    const value = safeJsonParse(record.raw_json);
+    if (isObject(value) && value.type === "forked") { marker = i; break; }
+  }
+  if (marker < 0 && !Number.isFinite(forkTime)) return records;
+  for (const [index, record] of records.entries()) {
+    if (record.record_path_or_offset === "state") continue;
+    const value = marker < 0 ? safeJsonParse(record.raw_json) : undefined;
+    if (index <= marker || (isObject(value) && typeof value.time === "number" && value.time < forkTime!)) {
+      record.record_path_or_offset = `inherited:${record.record_path_or_offset}`;
+    }
+  }
+  return records;
+}
 
 const EVIDENCE_ONLY_RECORD_TYPES = new Set([
   "llm.request",
@@ -29,11 +54,22 @@ export function parseKimiRecord(
   const fragments: SourceFragment[] = [];
   const lossAudits: LossAuditRecord[] = [];
 
+  const agentParts = context.sessionId.split("/agents/");
+  const agent = agentParts[1];
+  if (agent && record.ordinal === 0) {
+    const parent = agentParts[0]!;
+    draft.delegated_parent_session_id = parent;
+    draft.delegated_agent_key = agent;
+    fragments.push(helpers.createFragment(context, record, fragments.length, "session_relation", record.observed_at, {
+      parent_uuid: parent, child_session_id: context.sessionId, agent_id: agent, is_sidechain: true,
+    }));
+  }
+  if (record.record_path_or_offset.startsWith("inherited:")) return { fragments, lossAudits };
   if (record.record_path_or_offset === "state") {
-    const createdAt = helpers.coerceIso(parsed.createdAt);
-    const updatedAt = helpers.coerceIso(parsed.updatedAt);
-    const title = helpers.asString(parsed.title);
-    const workDir = helpers.asString(parsed.workDir);
+    const createdAt = helpers.epochMillisToIso(helpers.asNumber(parsed.createdAt)) ?? helpers.coerceIso(parsed.createdAt);
+    const updatedAt = helpers.epochMillisToIso(helpers.asNumber(parsed.updatedAt)) ?? helpers.coerceIso(parsed.updatedAt);
+    const title = agent ?? helpers.asString(parsed.title);
+    const workDir = helpers.asString(parsed.cwd) ?? helpers.asString(parsed.workDir);
     draft.created_at = createdAt ?? draft.created_at;
     draft.updated_at = updatedAt ?? draft.updated_at;
     draft.title = title ?? draft.title;
@@ -58,15 +94,15 @@ export function parseKimiRecord(
   const timeKey = helpers.epochMillisToIso(helpers.asNumber(parsed.time)) ?? record.observed_at ?? helpers.nowIso();
 
   if (recordType === "metadata") {
-    fragments.push(helpers.createFragment(context, record, 0, "session_meta", timeKey, parsed));
+    fragments.push(helpers.createFragment(context, record, fragments.length, "session_meta", timeKey, parsed));
     return { fragments, lossAudits };
   }
 
-  if (recordType === "config.update") {
+  if (recordType === "config.update" || recordType === "profile.bind") {
     const model = helpers.asString(parsed.modelAlias) ?? helpers.asString(parsed.model);
     if (model) {
       draft.model = model;
-      fragments.push(helpers.createFragment(context, record, 0, "model_signal", timeKey, { model }));
+      fragments.push(helpers.createFragment(context, record, fragments.length, "model_signal", timeKey, { model }));
     }
     return { fragments, lossAudits };
   }
@@ -105,7 +141,7 @@ export function parseKimiRecord(
       const partType = helpers.asString(part?.type);
       const text = partType === "think" ? helpers.asString(part?.think) : helpers.asString(part?.text);
       if (text && (partType === "text" || partType === "think")) {
-        fragments.push(helpers.createFragment(context, record, 0, "text", timeKey, {
+        fragments.push(helpers.createFragment(context, record, fragments.length, "text", timeKey, {
           actor_kind: "assistant",
           origin_kind: "assistant_authored",
           text,
@@ -118,7 +154,7 @@ export function parseKimiRecord(
       return unhandledKimiRecord(context, record, `${recordType}:${eventType}:${partType ?? "unknown"}`, parsed, timeKey, helpers);
     }
     if (eventType === "tool.call") {
-      fragments.push(helpers.createFragment(context, record, 0, "tool_call", timeKey, {
+      fragments.push(helpers.createFragment(context, record, fragments.length, "tool_call", timeKey, {
         call_id: helpers.asString(event.toolCallId) ?? helpers.asString(event.uuid),
         tool_name: helpers.asString(event.name) ?? "tool.call",
         input: helpers.isObject(event.args) ? event.args : {},
@@ -128,7 +164,7 @@ export function parseKimiRecord(
     }
     if (eventType === "tool.result") {
       const result = helpers.isObject(event.result) ? event.result : undefined;
-      fragments.push(helpers.createFragment(context, record, 0, "tool_result", timeKey, {
+      fragments.push(helpers.createFragment(context, record, fragments.length, "tool_result", timeKey, {
         call_id: helpers.asString(event.toolCallId) ?? helpers.asString(event.parentUuid),
         output: helpers.stringifyToolContent(result?.output ?? event.result),
       }));
@@ -139,9 +175,14 @@ export function parseKimiRecord(
 
   if (recordType === "usage.record") {
     const usage = extractKimiUsage(parsed, helpers);
-    if (usage) {
-      fragments.push(helpers.createTokenUsageFragment(context, record, 0, timeKey, usage, undefined, {
-        scope: helpers.asString(parsed.usageScope) ?? "turn",
+    if (!usage && parsed.usage !== null) {
+      return unhandledKimiRecord(context, record, recordType, parsed, timeKey, helpers);
+    }
+    if (usage && usage.total_tokens! > 0) {
+      fragments.push(helpers.createTokenUsageFragment(context, record, fragments.length, timeKey, usage, undefined, {
+        scope: "call",
+        independent_usage_event_id: record.id,
+        usage_unassigned: parsed.usageScope === "session",
         source_event_type: recordType,
       }));
     }
@@ -215,7 +256,7 @@ function appendKimiInputFragments(
       `Kimi ${recordType} did not contain a text input item`,
       { diagnosticCode: "kimi_input_text_missing" },
     ));
-    fragments.push(helpers.createFragment(context, record, 0, "unknown", timeKey, parsed));
+    fragments.push(helpers.createFragment(context, record, fragments.length, "unknown", timeKey, parsed));
   }
 }
 
@@ -232,7 +273,7 @@ function extractKimiUsage(
   const cacheCreationTokens = helpers.asNumber(raw.inputCacheCreation);
   const outputTokens = helpers.asNumber(raw.output);
   const values = [inputTokens, cacheReadTokens, cacheCreationTokens, outputTokens];
-  if (values.every((value) => value === undefined)) {
+  if (values.every((value) => value === undefined) || values.some(value => value !== undefined && (!Number.isSafeInteger(value) || value < 0))) {
     return undefined;
   }
   return {

@@ -134,9 +134,11 @@ export function parseAccioRecord(
   // Extract metadata
   const metadata = helpers.isObject(parsed.metadata) ? parsed.metadata : undefined;
   const usageRaw = helpers.isObject(metadata?.usage) ? (metadata.usage as Record<string, unknown>) : undefined;
-  const usage = usageRaw
+  const extracted = usageRaw
     ? helpers.extractTokenUsage(usageRaw)
     : undefined;
+  const model = helpers.asString(metadata?.model) ?? helpers.asString(parsed.model) ?? draft.model;
+  const usage = extracted && model ? { ...extracted, model } : extracted;
   const isError = metadata ? helpers.asBoolean(metadata.is_error) ?? helpers.asBoolean(metadata.isError) : undefined;
 
   // Tool calls from the toolCalls array
@@ -166,7 +168,7 @@ export function parseAccioRecord(
         actorKind,
         content,
         localSeq,
-        { usage, stopReason, usageApplied },
+        { usage, stopReason, usageApplied, usageEventId: record.id },
       );
       localSeq = appended.nextSeq;
       usageApplied = appended.usageApplied;
@@ -211,7 +213,7 @@ export function parseAccioRecord(
   // Token usage (only on assistant messages)
   if (!usageApplied && usage && actorKind === "assistant") {
     fragments.push(
-      helpers.createTokenUsageFragment(context, record, localSeq++, timeKey, usage),
+      helpers.createTokenUsageFragment(context, record, localSeq++, timeKey, usage, undefined, { scope: "call", independent_usage_event_id: record.id }),
     );
   }
 

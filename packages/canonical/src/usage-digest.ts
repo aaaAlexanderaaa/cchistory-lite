@@ -24,8 +24,8 @@ import { localWallTimeToEpochMs } from "./usage-time.js";
 
 const ROLE_TO_CODE: Record<SessionExecutionRole, 0 | 1 | 2> = { main: 0, subagent: 1, custom_agent: 2 };
 export const CODE_TO_ROLE: readonly SessionExecutionRole[] = ["main", "subagent", "custom_agent"];
-const SCOPE_TO_CODE: Record<UsageDigestGranularity, 0 | 1 | 2> = { call: 0, session: 1, day: 2 };
-export const CODE_TO_SCOPE: readonly UsageDigestGranularity[] = ["call", "session", "day"];
+const SCOPE_TO_CODE: Record<UsageDigestGranularity, 0 | 1 | 2 | 3> = { call: 0, session: 1, day: 2, turn: 3 };
+export const CODE_TO_SCOPE: readonly UsageDigestGranularity[] = ["call", "session", "day", "turn"];
 
 export const KNOWN_SOURCE_PLATFORMS = new Set<string>([
   "codex", "claude_code", "factory_droid", "amp", "cursor", "antigravity", "openclaw", "opencode",
@@ -182,37 +182,15 @@ export function buildUsageDigestV1(options: BuildUsageDigestOptions): UsageDiges
     }
 
     const scope: UsageDigestGranularity = row.usage_scope ?? (row.is_call_event ? "call" : "session");
-    const baseTuple: UsageDigestEventTuple =
-      row.reported_cost_usd !== undefined
-        ? [
-            ts,
-            internModel(row.model),
-            ROLE_TO_CODE[row.execution_role] ?? 0,
-            internAgent(row.agent_name),
-            SCOPE_TO_CODE[scope] ?? 0,
-            compactTurnKey,
-            row.input_tokens,
-            row.cache_read_input_tokens,
-            row.cache_creation_input_tokens,
-            row.output_tokens,
-            row.reasoning_output_tokens,
-            row.total_tokens,
-            row.reported_cost_usd,
-          ]
-        : [
-            ts,
-            internModel(row.model),
-            ROLE_TO_CODE[row.execution_role] ?? 0,
-            internAgent(row.agent_name),
-            SCOPE_TO_CODE[scope] ?? 0,
-            compactTurnKey,
-            row.input_tokens,
-            row.cache_read_input_tokens,
-            row.cache_creation_input_tokens,
-            row.output_tokens,
-            row.reasoning_output_tokens,
-            row.total_tokens,
-          ];
+    const baseTuple: UsageDigestEventTuple = [
+      ts, internModel(row.model), ROLE_TO_CODE[row.execution_role] ?? 0, internAgent(row.agent_name),
+      SCOPE_TO_CODE[scope], compactTurnKey, row.input_tokens, row.cache_read_input_tokens,
+      row.cache_creation_input_tokens, row.output_tokens, row.reasoning_output_tokens, row.total_tokens,
+    ];
+    if (row.reported_cost_usd !== undefined || row.cache_creation_1h_input_tokens !== undefined) {
+      baseTuple[12] = row.reported_cost_usd ?? null;
+    }
+    if (row.cache_creation_1h_input_tokens !== undefined) baseTuple[13] = row.cache_creation_1h_input_tokens;
     sess.events.push(baseTuple);
     sess.totalTokens += row.total_tokens;
   }
@@ -443,6 +421,7 @@ export function decodeFlatEntry(
     input_tokens: inTok,
     cache_read_input_tokens: crTok,
     cache_creation_input_tokens: cwTok,
+    cache_creation_1h_input_tokens: Math.min(cwTok, nonNeg(entry.cache_creation_1h_input_tokens ?? 0)),
     cached_input_tokens: tokenParts.cachedTok,
     output_tokens: outTok,
     reasoning_output_tokens: reasTok,

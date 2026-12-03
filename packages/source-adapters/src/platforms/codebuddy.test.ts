@@ -5,9 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-import { 
-  createSourceDefinition 
-} from "../test-helpers.js";
+import { createSourceDefinition, getRepoMockDataRoot } from "../test-helpers.js";
 
 test("runSourceProbe ingests CodeBuddy transcript JSONL while keeping skipRun echoes and empty siblings out of turns", async () => {
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), "cchistory-source-adapters-"));
@@ -59,4 +57,14 @@ test("runSourceProbe ingests CodeBuddy transcript JSONL while keeping skipRun ec
   } finally {
     await rm(tempRoot, { recursive: true, force: true });
   }
+});
+
+test("CodeBuddy retains the final counters of each provider response including tool-only calls", async () => {
+  const root = path.join(getRepoMockDataRoot(), "fixtures", "codebuddy-usage");
+  const source = createSourceDefinition("src-codebuddy", "codebuddy", root);
+  const [payload] = (await runSourceProbe({}, [source])).sources;
+  const events = payload?.sessions[0]?.usage_events ?? [];
+  assert.deepEqual(events.map(event => [event.model, event.token_usage.input_tokens, event.token_usage.total_tokens]),
+    [["mock-a", 40, 110], ["mock-b", 28, 42]]);
+  assert.equal(payload?.turns[0]?.context_summary.total_tokens, 152);
 });

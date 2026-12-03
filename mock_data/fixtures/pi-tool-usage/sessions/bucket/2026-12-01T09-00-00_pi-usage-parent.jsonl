@@ -1,0 +1,4 @@
+{"timestamp":"2026-12-01T09:00:00Z","type":"session","version":1,"id":"pi-usage-parent","cwd":"/workspace/pi"}
+{"timestamp":"2026-12-01T09:00:01Z","type":"message","id":"q","message":{"role":"user","content":"Check attached fixture."}}
+{"timestamp":"2026-12-01T09:00:02Z","type":"message","id":"a","message":{"role":"assistant","model":"gpt-5","content":"Checking.","usage":{"input":15,"output":5}}}
+{"timestamp":"2026-12-01T09:00:03Z","type":"message","id":"result","message":{"role":"toolResult","toolName":"subagent","content":"Finished.","usage":{"input":18,"output":2,"cost":{"total":1}},"details":{"results":[{"sessionFile":"/original/sessions/bucket/2026-12-01T09-00-00_pi-usage-parent/run/run-0/session.jsonl"}]}}}

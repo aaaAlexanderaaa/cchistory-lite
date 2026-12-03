@@ -1,3 +1,6 @@
+import { antigravityNativeId } from "../platforms/antigravity/profiles.js";
+import { antigravityTranscriptId } from "../platforms/antigravity.js";
+import { decodePackedRollout, isPackedCodexRollout } from "../platforms/codex/packed-rollout.js";
 import { createReadStream } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
@@ -14,6 +17,7 @@ export interface SourceFileLogicalSessionMetadata {
   workingDirectoryState: "known" | "absent" | "uncertain";
   workingDirectory?: string;
   relatedSessionRefs?: string[];
+  forkParentKey?: string;
 }
 
 interface SessionMetadataWorkerResponse {
@@ -49,9 +53,11 @@ export async function deriveSourceFileLogicalSessionKey(
   filePath: string,
 ): Promise<string> {
   if (platform === "antigravity") {
+    const transcript = antigravityTranscriptId(filePath);
+    if (transcript) return `sess:${platform}:${antigravityNativeId(filePath, transcript)}`;
     const basename = path.basename(filePath);
     if (basename === "task.md" || /^Conversation_.*_History\.md$/u.test(basename)) {
-      return `sess:${platform}:${path.basename(path.dirname(filePath))}`;
+      return `sess:${platform}:${antigravityNativeId(filePath, path.basename(path.dirname(filePath)))}`;
     }
   }
   if (platform === "amp" || (platform === "gemini" && !filePath.endsWith(".jsonl")) || platform === "opencode") {
@@ -68,7 +74,7 @@ export async function deriveSourceFileLogicalSessionKey(
       return deriveSessionId(platform, filePath, Buffer.alloc(0));
     }
   }
-  const input = createReadStream(filePath);
+  const input = isPackedCodexRollout(platform, filePath) ? decodePackedRollout(createReadStream(filePath)) : createReadStream(filePath);
   try {
     for await (const line of streamBoundedJsonlLines(input, SESSION_METADATA_MAX_LINE_BYTES)) {
       if (!hasNonWhitespaceBytes(line.buffer) && !line.oversized) continue;
@@ -115,7 +121,7 @@ export async function inspectSourceFileLogicalSessionMetadata(
   }
 
   try {
-    const input = createReadStream(filePath);
+    const input = isPackedCodexRollout(platform, filePath) ? decodePackedRollout(createReadStream(filePath)) : createReadStream(filePath);
     let firstLine = Buffer.alloc(0);
     let firstLineOversized = false;
     const workspaceState: WorkspaceScanState = {
@@ -143,9 +149,9 @@ export async function inspectSourceFileLogicalSessionMetadata(
       filePath,
       firstLine,
     );
-    const relatedSessionRefs = platform === "codex"
+    const relations = platform === "codex"
       ? extractCodexRelatedSessionRefs(firstLine)
-      : undefined;
+      : {};
     const sessionKeyState = firstLineOversized ? "uncertain" as const : "known" as const;
     const workspace = options.includeWorkspaceMetadata === false
       ? { state: "absent" as const }
@@ -156,13 +162,13 @@ export async function inspectSourceFileLogicalSessionMetadata(
           sessionKeyState,
           workingDirectoryState: "known",
           workingDirectory: workspace.workingDirectory,
-          ...(relatedSessionRefs ? { relatedSessionRefs } : {}),
+          ...relations,
         }
       : {
           sessionKey,
           sessionKeyState,
           workingDirectoryState: workspace.state,
-          ...(relatedSessionRefs ? { relatedSessionRefs } : {}),
+          ...relations,
         };
   } catch {
     return {
@@ -213,17 +219,21 @@ async function inspectPiFamilyFileLogicalSessionMetadata(
   }
 }
 
-function extractCodexRelatedSessionRefs(firstLine: Buffer): string[] | undefined {
+function extractCodexRelatedSessionRefs(firstLine: Buffer): Pick<SourceFileLogicalSessionMetadata, "relatedSessionRefs" | "forkParentKey"> {
   try {
     const parsed = JSON.parse(firstLine.toString("utf8")) as Record<string, unknown>;
     const payload = isObjectRecord(parsed.payload) ? parsed.payload : undefined;
     const source = isObjectRecord(payload?.source) ? payload.source : undefined;
     const subagent = isObjectRecord(source?.subagent) ? source.subagent : undefined;
     const threadSpawn = isObjectRecord(subagent?.thread_spawn) ? subagent.thread_spawn : undefined;
-    const parentRef = firstString(threadSpawn?.parent_thread_id);
-    return parentRef ? [parentRef, `sess:codex:${parentRef}`] : undefined;
+    const fork = firstString(payload?.forked_from_id);
+    const parentRef = firstString(threadSpawn?.parent_thread_id, subagent ? payload?.parent_thread_id : undefined);
+    return {
+      ...(parentRef ? { relatedSessionRefs: [parentRef, `sess:codex:${parentRef}`] } : {}),
+      ...(fork ? { forkParentKey: `sess:codex:${fork}` } : {}),
+    };
   } catch {
-    return undefined;
+    return {};
   }
 }
 

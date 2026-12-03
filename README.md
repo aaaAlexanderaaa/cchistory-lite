@@ -74,13 +74,13 @@ Each adapter is referenced by its slot id.
 
 | Slot | Tool | Default root | Tier |
 | --- | --- | --- | --- |
-| `codex` | Codex | `~/.codex/sessions`, `~/.codex/archived_sessions` | stable |
+| `codex` | Codex | `sessions` and `archived_sessions` under `CODEX_HOME` or `~/.codex`, plus discovered account homes | stable |
 | `claude_code` | Claude Code | `~/.claude/projects` | stable |
 | `factory_droid` | Factory Droid | `~/.factory/sessions` | stable |
 | `amp` | AMP | `~/.local/share/amp/threads` | stable |
 | `cursor` | Cursor | `~/.cursor/projects`, platform Cursor `User` dir, `~/.cursor/chats` | stable |
 | `cursor_agent` | Cursor Agent | `~/.cursor/projects` | experimental |
-| `antigravity` | Antigravity | App `~/.gemini/antigravity`, agy CLI `~/.gemini/antigravity-cli`, IDE `~/.gemini/antigravity-ide`: `conversations/*.db`, summary DBs, brain artifacts; platform Antigravity `User` dir | stable |
+| `antigravity` | Antigravity | App, CLI, IDE and Insiders homes under `~/.gemini`, platform Antigravity `User` dir, and native agy profiles in T3 Code and Cindy. Reads conversation and summary databases, brain artifacts and `transcript_full.jsonl`. | stable |
 | `gemini` | Gemini CLI | `~/.gemini/tmp/*/chats/**/*.json[l]`, project markers and registry; `GEMINI_CLI_HOME` overrides the parent of `.gemini` | stable |
 | `openclaw` | OpenClaw | `~/.openclaw/agents` | stable |
 | `opencode` | OpenCode | `~/.local/share/opencode` (SQLite), `~/.local/share/opencode/storage` (legacy JSON) | stable |
@@ -88,13 +88,13 @@ Each adapter is referenced by its slot id.
 | `lobechat` | LobeChat | `~/.config/lobehub-storage` | experimental |
 | `accio` | Accio Work | `~/.accio/accounts/<id>/agents` | experimental |
 | `zcode` | ZCode | `~/.zcode` | experimental |
-| `kimi` | Kimi Code | `~/.kimi-code` | experimental |
-| `grok` | Grok CLI | `~/.grok` | experimental |
+| `kimi` | Kimi Code | `$KIMI_CODE_HOME` or `~/.kimi-code`, plus Kimi Work’s embedded Daimon homes in the default or configured share directory | experimental |
+| `grok` | Grok CLI | `~/.grok/sessions` or `$GROK_HOME/sessions`. Reads chat history and independent per-model usage in `updates.jsonl`. | experimental |
 | `grok_bot` | Grok Bot | `~/agent-data`, `~/sand-data` | experimental |
 | `deepseek_harness` | DeepSeek Harness | `$DSH_HOME/sessions`, `~/.dsh/sessions` | experimental |
 | `hermes` | Hermes Agent | `$HERMES_HOME/state.db`, `~/.hermes`, `%LOCALAPPDATA%/hermes` (profiles under `profiles/*`) | experimental |
-| `pi` | Pi | `~/.pi/agent/sessions`, `$PI_CODING_AGENT_DIR/sessions` | experimental |
-| `oh_my_pi` | Oh My Pi | `~/.omp/agent/sessions`, `profiles/*/agent/sessions` | experimental |
+| `pi` | Pi | `~/.pi/agent/sessions`, `$PI_CODING_AGENT_DIR/sessions`, and configured session directories | experimental |
+| `oh_my_pi` | Oh My Pi | `~/.omp/agent/sessions`, `profiles/*/agent/sessions` and `$XDG_DATA_HOME/omp/sessions` | experimental |
 
 `cursor` still merges Agent CLI transcripts with composer/chat-store evidence
 when they share a native agent id.

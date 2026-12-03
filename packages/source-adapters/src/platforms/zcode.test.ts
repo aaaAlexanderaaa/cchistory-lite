@@ -49,7 +49,10 @@ test("[zcode] reads ~/.zcode CLI SQLite messages, parts, tools, and token usage"
     assert.ok(mainContext);
     assert.equal(mainContext.assistant_replies[0]?.content, "The ZCode adapter can use SQLite rows.");
     assert.equal(mainContext.tool_calls[0]?.tool_name, "Read");
-    assert.equal(mainContext.assistant_replies[0]?.token_usage?.total_tokens, 18);
+    assert.equal(mainContext.assistant_replies[0]?.token_usage?.total_tokens, 14);
+    assert.equal(mainContext.assistant_replies[0]?.token_usage?.input_tokens, 7);
+    assert.equal(mainContext.assistant_replies[0]?.token_usage?.cache_read_input_tokens, 3);
+    assert.equal(mainSession.usage_events?.[0]?.token_usage.total_tokens, 14);
 
     const relation = payload.fragments.find(
       (fragment) =>
@@ -647,3 +650,67 @@ function createEmptyZcodeFixtureDb(dbPath: string): void {
     db.close();
   }
 }
+
+test("[zcode] fork copies and modern model IDs retain independent native costs and cache splits", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cchistory-zcode-cost-"));
+  try {
+    const dir = path.join(root, ".zcode", "cli", "db");
+    await mkdir(dir, { recursive: true });
+    const dbPath = path.join(dir, "db.sqlite");
+    createZcodeFixtureDb(dbPath);
+    const db = new DatabaseSync(dbPath);
+    try {
+      const insert = db.prepare("INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)");
+      const reply = { role: "assistant", modelId: "mock-modern", cost: 0.28, tokens: { input: 5000, output: 10, reasoning: 3, cache: { read: 3000, write: 1500 } } };
+      insert.run("original", "sess_zcode_main", 1780000007000, 1780000007000, JSON.stringify(reply));
+      insert.run("copied", "sess_zcode_child", 1780000017000, 1780000017000, JSON.stringify({ ...reply, metadata: { forkOrigin: { messageId: "original" } } }));
+      insert.run("own", "sess_zcode_child", 1780000018000, 1780000018000, JSON.stringify({ ...reply, modelId: undefined, model: { id: "mock-modern" } }));
+    } finally {
+      db.close();
+    }
+    const source = getDefaultSourcesForHost({ homeDir: root }).find(source => source.platform === "zcode")!;
+    const [payload] = (await runSourceProbe({ source_ids: [source.id] }, [source])).sources;
+    assert.ok(payload);
+    const events = payload.sessions.flatMap(session => session.usage_events ?? []).filter(event => event.model === "mock-modern");
+    assert.equal(events.length, 2);
+    for (const { token_usage: usage } of events) {
+      assert.equal(usage.total_tokens, 5010);
+      assert.equal(usage.input_tokens, 500);
+      assert.equal(usage.cache_read_input_tokens, 3000);
+      assert.equal(usage.cache_creation_input_tokens, 1500);
+      assert.equal(usage.reported_cost_usd, 0.28);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("[zcode] a partially migrated message or session preserves each recorded response and its content", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cchistory-zcode-migration-"));
+  try {
+    const dir = path.join(root, ".zcode", "cli", "db");
+    await mkdir(dir, { recursive: true });
+    const file = path.join(dir, "db.sqlite");
+    createZcodeFixtureDb(file);
+    const db = new DatabaseSync(file);
+    try {
+      db.exec(`CREATE TABLE session_message (id TEXT, session_id TEXT, time_created INTEGER, type TEXT, data TEXT);
+        CREATE TABLE session_part (id TEXT, session_id TEXT, message_id TEXT, data TEXT);`);
+      const insert = db.prepare("INSERT INTO session_message VALUES (?, 'sess_zcode_main', ?, 'assistant', ?)");
+      insert.run("msg_zcode_assistant", 1780000003000, JSON.stringify({ model: { id: "fresh-model" }, tokens: { input: 5, output: 3, cache: { read: 2 } } }));
+      insert.run("current-only", 1780000007000, JSON.stringify({ model: { id: "fresh-model" }, tokens: { input: 4, output: 1 } }));
+    } finally {
+      db.close();
+    }
+    const source = getDefaultSourcesForHost({ homeDir: root }).find(source => source.platform === "zcode")!;
+    const [payload] = (await runSourceProbe({ source_ids: [source.id] }, [source])).sources;
+    assert.ok(payload);
+    const main = payload.sessions.find(session => session.source_session_id === "sess_zcode_main");
+    assert.deepEqual(main?.usage_events?.map(event => event.token_usage.total_tokens).sort((a, b) => a! - b!), [5, 8]);
+    assert.ok(payload.contexts.some(context => context.assistant_replies.some(reply => reply.content === "The ZCode adapter can use SQLite rows.")));
+    assert.ok(payload.turns.some(turn => turn.canonical_text === "Review the ZCode adapter shape."));
+    assert.ok(payload.sessions.some(session => session.source_session_id === "sess_zcode_child"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { getDefaultSourcesForHost, listSourceFiles} from "../index.js";
 import { createSourceDefinition } from "../test-helpers.js";
 
-test("[kimi] main wire sessions produce user turns while history and subagent wires stay companion evidence", async () => {
+test("[kimi] main and delegated wires retain their own billed calls and source evidence", async () => {
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), "cchistory-kimi-"));
 
   try {
@@ -129,19 +129,21 @@ test("[kimi] main wire sessions produce user turns while history and subagent wi
 
     const source = createSourceDefinition("src-kimi", "kimi", kimiRoot);
     const sourceFiles = await listSourceFiles("kimi", kimiRoot);
-    assert.deepEqual(sourceFiles, [wirePath]);
+    assert.deepEqual(sourceFiles.sort(), [wirePath, path.join(childAgentDir, "wire.jsonl")].sort());
 
     const [payload] = (await runSourceProbe({ source_ids: [source.id] }, [source])).sources;
     assert.ok(payload);
     assert.equal(payload.source.sync_status, "healthy");
-    assert.equal(payload.sessions.length, 1);
-    assert.equal(payload.sessions[0]?.id, `sess:kimi:${sessionId}`);
-    assert.equal(payload.sessions[0]?.source_session_id, sessionId);
-    assert.equal(payload.sessions[0]?.title, "Kimi adapter fixture");
-    assert.equal(payload.sessions[0]?.working_directory, "/workspace/kimi-fixture");
-    assert.equal(payload.sessions[0]?.model, "kimi-code/k3");
-    assert.equal(payload.sessions[0]?.created_at, "2026-03-09T06:00:00.000Z");
-    assert.equal(payload.sessions[0]?.updated_at, "2026-03-09T06:10:00.000Z");
+    assert.equal(payload.sessions.length, 2);
+    const main = payload.sessions.find(session => session.source_session_id === sessionId);
+    assert.ok(main);
+    assert.equal(main.id, `sess:kimi:${sessionId}`);
+    assert.equal(main.source_session_id, sessionId);
+    assert.equal(main.title, "Kimi adapter fixture");
+    assert.equal(main.working_directory, "/workspace/kimi-fixture");
+    assert.equal(main.model, "kimi-code/k3");
+    assert.equal(main.created_at, "2026-03-09T06:00:00.000Z");
+    assert.equal(main.updated_at, "2026-03-09T06:10:00.000Z");
     assert.equal(payload.turns.length, 2);
     assert.equal(
       payload.turns.filter((turn) => turn.canonical_text.includes("Review the Kimi adapter boundary.")).length,
@@ -170,7 +172,7 @@ test("[kimi] main wire sessions produce user turns while history and subagent wi
       )
     ).sources;
     assert.ok(targeted);
-    assert.deepEqual(targeted.sessions.map((session) => session.source_session_id), [sessionId]);
+    assert.deepEqual(targeted.sessions.map((session) => session.source_session_id).sort(), [sessionId, `${sessionId}/agents/agent-0`]);
     assert.deepEqual(targeted.turns.map((turn) => turn.id), payload.turns.map((turn) => turn.id));
     await assert.rejects(
       runSourceProbe(
@@ -198,4 +200,68 @@ test("[kimi] default discovery selects ~/.kimi-code when present", () => {
   assert.equal(sources[0]?.platform, "kimi");
   assert.equal(sources[0]?.family, "local_coding_agent");
   assert.equal(sources[0]?.base_dir, kimiRoot);
+});
+
+test("[kimi] migrated and forked wires bill each owned response once, including out-of-turn compactions", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cchistory-kimi-calls-"));
+  try {
+    const session = (id: string) => path.join(root, "sessions", "wd_fixture", id);
+    const at = 1_773_000_000_000;
+    const call = (time: number, output: number, usageScope = "turn") => ({
+      type: "usage.record", model: "kimi-code/k3", time, usageScope, usage: { inputOther: 10, output },
+    });
+    const prompt = { type: "turn.prompt", input: [{ type: "text", text: "Check usage." }], time: at };
+    async function wire(id: string, agent: string, records: object[]) {
+      const dir = path.join(session(id), "agents", agent);
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, "wire.jsonl"), records.map(record => JSON.stringify(record)).join("\n"));
+    }
+    const original = [prompt, call(at + 1, 1), call(at + 2, 2, "session")];
+    await wire("ses_parent", "main", original);
+    await wire("ses_parent", "agent-0", [call(at + 1, 1)]);
+    await wire("session_fork", "main", [...original, { type: "forked", time: at + 3 }, call(at + 4, 4)]);
+    await wire("session_oldfork", "main", [...original, call(at + 4, 5)]);
+    await writeFile(path.join(session("session_oldfork"), "state.json"), JSON.stringify({ forkedFrom: "ses_parent", createdAt: at + 3 }));
+    const source = createSourceDefinition("src-kimi-calls", "kimi", root);
+    const [payload] = (await runSourceProbe({ source_ids: [source.id] }, [source])).sources;
+    assert.ok(payload);
+    const events = payload.sessions.flatMap(session => session.usage_events ?? []);
+    assert.equal(events.length, 5);
+    assert.equal(events.reduce((sum, event) => sum + (event.token_usage.total_tokens ?? 0), 0), 63);
+    assert.equal(payload.turns.length, 1);
+    assert.equal(payload.turns[0]?.context_summary.total_tokens, 11);
+    const compaction = events.find(event => event.token_usage.total_tokens === 12);
+    assert.equal(compaction?.turn_id, null);
+    assert.ok(compaction && compaction.usage_scope !== "session");
+    assert.ok(events.every(event => event.model === "kimi-code/k3"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("[kimi] default discovery includes the CLI and moved desktop Work home and resolves its local model alias", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "cchistory-kimi-work-"));
+  try {
+    const desktop = path.join(home, ".config", "kimi-desktop");
+    const share = path.join(home, "Moved Share");
+    const runtime = path.join(share, "daimon", "runtime", "kimi-code");
+    const work = path.join(runtime, "home");
+    const cli = path.join(home, ".kimi-code");
+    await mkdir(cli, { recursive: true });
+    await mkdir(desktop, { recursive: true });
+    await writeFile(path.join(desktop, "daimon-storage.json"), JSON.stringify({ shareDir: share }));
+    const wire = path.join(work, "sessions", "wd_fixture", "session_work", "agents", "main", "wire.jsonl");
+    await mkdir(path.dirname(wire), { recursive: true });
+    await writeFile(path.join(runtime, "config.toml"), '[models."daimon-kimi-code"]\nmodel = "k2p6-agent"\n');
+    const call = { type: "usage.record", model: "daimon-kimi-code", time: 1773000000000, usage: { inputOther: 7, output: 2 } };
+    await writeFile(wire, JSON.stringify(call));
+    const sources = getDefaultSourcesForHost({ homeDir: home, platform: "linux", env: {} }).filter(source => source.platform === "kimi");
+    assert.deepEqual(sources.map(source => source.base_dir), [cli, work]);
+    const [probe] = (await runSourceProbe({ source_ids: [sources[1]!.id] }, sources)).sources;
+    assert.equal(probe?.sessions[0]?.usage_events?.[0]?.model, "k2p6-agent");
+    assert.equal(probe?.sessions[0]?.usage_events?.[0]?.token_usage.total_tokens, 9);
+    assert.ok(probe?.records.some(record => record.raw_json.includes("daimon-kimi-code")));
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
 });

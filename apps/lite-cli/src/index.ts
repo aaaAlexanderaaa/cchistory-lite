@@ -60,7 +60,7 @@ import { buildAgentContract } from "./agent-contract.js";
 import { renderLiteHelp } from "./help.js";
 import { runInventoryCommand } from "./inventory-command.js";
 import { formatProjectGitLine, runMergeProjectsCommand } from "./project-git-command.js";
-import { runStatsCommand } from "./stats-command.js";
+import { resolveSourceFilterIds, runStatsCommand } from "./stats-command.js";
 import { runTraceCommand } from "./trace-command.js";
 import { VERSION } from "./version.js";
 
@@ -826,7 +826,7 @@ function runSearch(parsed: ParsedArgs, snapshot: LiveHistorySnapshot, io: LiteCl
   const groupBy = resolveSearchGroupBy(parsed, contentMode);
   const projectRef = value(parsed, "project");
   const projectId = projectRef ? requireProject(snapshot, projectRef).project_id : undefined;
-  const sourceIds = values(parsed, "source").map((ref) => requireSource(snapshot, ref).id);
+  const sourceIds = values(parsed, "source").flatMap(ref => resolveSourceFilterIds(snapshot, ref, requireSource));
   const limit = optionalInteger(parsed, "limit", 1) ?? 50;
   const offset = optionalInteger(parsed, "offset", 0) ?? 0;
   const directoryScope = resolveDirectoryScope(parsed, io);

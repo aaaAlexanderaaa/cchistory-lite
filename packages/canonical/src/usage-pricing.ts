@@ -42,6 +42,7 @@ export interface UsageTokenQuantities {
   input_tokens: number;
   cache_read_input_tokens: number;
   cache_creation_input_tokens: number;
+  cache_creation_1h_input_tokens?: number;
   non_reasoning_output_tokens: number;
   reasoning_for_billing_tokens: number;
   total_tokens: number;
@@ -99,7 +100,10 @@ export function resolveModelPricing(
     context,
   });
 
-  if (!matched) {
+  // A bundled subscription entry with zero token tariffs provides no per-token price.
+  const planOnly = matched && matched.kind !== "custom" && matched.entry.provider?.includes("-plan")
+    && Object.values(matched.entry.prices).every(rate => rate === 0);
+  if (!matched || planOnly) {
     return {
       raw_model: trimmed,
       match_kind: "unpriced",
@@ -236,7 +240,7 @@ export function addResolvedModelUsageToCostBreakdown(
     return resolved;
   }
 
-  if (!resolved.unit_prices) {
+  if (!resolved.unit_prices || (partTokenSum === 0 && tokens.total_tokens > 0)) {
     target.unpriced_tokens += tokens.total_tokens;
     if (!target.unpriced_models.includes(resolved.raw_model)) {
       target.unpriced_models.push(resolved.raw_model);
@@ -260,7 +264,9 @@ export function addResolvedModelUsageToCostBreakdown(
 
   const inList = (tokens.input_tokens / 1_000_000) * prices.input;
   const crList = (tokens.cache_read_input_tokens / 1_000_000) * cacheReadRate;
-  const cwList = (tokens.cache_creation_input_tokens / 1_000_000) * cacheWriteRate;
+  const hourWrites = Math.min(tokens.cache_creation_input_tokens, tokens.cache_creation_1h_input_tokens ?? 0);
+  const hourWriteRate = prices.cache_write_1h ?? 2 * prices.input;
+  const cwList = ((tokens.cache_creation_input_tokens - hourWrites) * cacheWriteRate + hourWrites * hourWriteRate) / 1_000_000;
   const outList = (tokens.non_reasoning_output_tokens / 1_000_000) * prices.output;
   const reasonList = (tokens.reasoning_for_billing_tokens / 1_000_000) * reasoningRate;
 

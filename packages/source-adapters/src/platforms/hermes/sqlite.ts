@@ -158,6 +158,8 @@ const SESSION_SELECT_COLUMNS = [
   "ended_at",
   "last_activity_at",
   "message_count",
+  "api_call_count",
+  "billing_provider",
   "input_tokens",
   "output_tokens",
   "cache_read_tokens",
@@ -388,6 +390,10 @@ function appendUsageRecords(
   // instead of attributing the whole session to the last reply.
   const usageObservedAt = epochSecondsIso(sessionRow.started_at) ?? lastMessageObservedAt;
 
+  const totals = ["input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
+    "reasoning_tokens", "actual_cost_usd", "estimated_cost_usd", "api_call_count"] as const;
+  const mainAttributed = new Map<string, number>();
+
   if (hasUsageTable) {
     const selected = [
       "model",
@@ -413,6 +419,12 @@ function appendUsageRecords(
           "session_model_usage rows",
         );
         for (const [index, row] of rows.entries()) {
+          // Hermes' sessions row covers the main loop. Auxiliary tasks have their own ledger.
+          if (!asString(row.task)?.trim()) {
+            for (const field of totals) {
+              mainAttributed.set(field, (mainAttributed.get(field) ?? 0) + (asNumber(row[field]) ?? 0));
+            }
+          }
           records.push({
             pointer: `sqlite:session_model_usage[${index}]`,
             observedAt: usageObservedAt,
@@ -432,9 +444,6 @@ function appendUsageRecords(
             }),
           });
         }
-        if (rows.length > 0) {
-          return;
-        }
       } catch (error) {
         if (error instanceof SourceReadBudgetExceededError) {
           throw error;
@@ -447,25 +456,20 @@ function appendUsageRecords(
     }
   }
 
-  const sessionUsage = {
-    input_tokens: asNumber(sessionRow.input_tokens),
-    output_tokens: asNumber(sessionRow.output_tokens),
-    cache_read_tokens: asNumber(sessionRow.cache_read_tokens),
-    cache_write_tokens: asNumber(sessionRow.cache_write_tokens),
-    reasoning_tokens: asNumber(sessionRow.reasoning_tokens),
-  };
-  if (Object.values(sessionUsage).some((value) => value !== undefined && value > 0)) {
+  const sessionUsage = Object.fromEntries(totals.map(field => {
+    const total = asNumber(sessionRow[field]);
+    return [field, total === undefined ? undefined : Math.max(0, total - (mainAttributed.get(field) ?? 0))];
+  }));
+  if (Object.values(sessionUsage).some(value => value !== undefined && value > 0)) {
     records.push({
       pointer: "sqlite:sessions:usage",
       observedAt: usageObservedAt,
       rawJson: JSON.stringify({
         kind: "usage",
         model: asString(sessionRow.model),
-        provider: null,
+        provider: asString(sessionRow.billing_provider),
         task: null,
-        api_calls: null,
-        estimated_cost_usd: asNumber(sessionRow.estimated_cost_usd),
-        actual_cost_usd: asNumber(sessionRow.actual_cost_usd),
+        api_calls: sessionUsage.api_call_count,
         ...sessionUsage,
       }),
     });

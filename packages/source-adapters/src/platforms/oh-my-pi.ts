@@ -60,6 +60,7 @@ export const ohMyPiAdapter: PlatformAdapter = {
     if (homeDir) {
       candidates.push(path.join(defaultAgentDir, "sessions"));
     }
+    if (env.XDG_DATA_HOME && options.platform !== "win32") candidates.push(path.join(env.XDG_DATA_HOME, "omp", "sessions"));
     return [...new Set(candidates)];
   },
   getSourceRoots: (baseDir) => {
@@ -72,6 +73,12 @@ export const ohMyPiAdapter: PlatformAdapter = {
       roots.push(path.join(configRoot, "profiles"));
     }
     return [...new Set(roots)];
+  },
+  getSupplementalSourceRoots: (baseDir, options) => {
+    if (options?.explicitBaseDir || process.platform === "win32" || !process.env.XDG_DATA_HOME ||
+        !baseDir.endsWith(path.join("agent", "sessions"))) return [];
+    const xdg = path.join(process.env.XDG_DATA_HOME, "omp", "sessions");
+    return (options?.pathExists ?? existsSync)(xdg) ? [xdg] : [];
   },
   matchesSourceFile: (filePath) => {
     const normalized = normalizePathSeparators(filePath);

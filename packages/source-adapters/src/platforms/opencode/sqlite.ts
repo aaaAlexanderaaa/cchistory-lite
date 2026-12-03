@@ -1,3 +1,4 @@
+import { normalizeZcodeTokenUsage, zcodeModel } from "../zcode/usage.js";
 import { DatabaseSync } from "node:sqlite";
 import { readBudgetedSqliteRows, SourceReadBudgetExceededError, type SourceReadBudget } from "../../core/read-budget.js";
 import type { ExtractedSessionSeed } from "../../core/conversation-seeds.js";
@@ -36,6 +37,7 @@ interface SessionRow {
 }
 
 export interface OpenCodeSqliteReadOptions {
+  platform?: "opencode" | "zcode";
   targetSessionRefs?: readonly string[];
   budget?: SourceReadBudget;
 }
@@ -47,20 +49,9 @@ export function extractOpenCodeSqliteSeeds(
   const db = new DatabaseSync(dbPath, { readOnly: true });
   let transactionOpen = false;
   try {
-    const schema = detectSchema(db, dbPath);
     db.exec("BEGIN");
     transactionOpen = true;
-    const seeds: ExtractedSessionSeed[] = [];
-    for (const sessionRow of listSessions(db, schema, options)) {
-      const rawSessionId = asString(sessionRow.id);
-      if (!rawSessionId) {
-        continue;
-      }
-      const seed = buildSessionSeed(db, schema, sessionRow, rawSessionId, options);
-      if (seed) {
-        seeds.push(seed);
-      }
-    }
+    const seeds = [...openCodeSessionReaders(db, dbPath, options).values()].flatMap(read => read() ?? []);
     db.exec("COMMIT");
     transactionOpen = false;
     return seeds;
@@ -74,6 +65,17 @@ export function extractOpenCodeSqliteSeeds(
     }
     db.close();
   }
+}
+
+/** Index session metadata once and read each session's messages under the caller's transaction. */
+export function openCodeSessionReaders(db: DatabaseSync, dbPath: string, options: OpenCodeSqliteReadOptions) {
+  const schema = detectSchema(db, dbPath);
+  const sessions = new Map<string, () => ExtractedSessionSeed | undefined>();
+  for (const row of listSessions(db, schema, options)) {
+    const id = asString(row.id);
+    if (id) sessions.set(id, () => buildSessionSeed(db, schema, row, id, options));
+  }
+  return sessions;
 }
 
 function detectSchema(db: DatabaseSync, dbPath: string): OpenCodeSqliteSchema {
@@ -161,8 +163,8 @@ function pickColumns(columns: ReadonlySet<string>, wanted: readonly string[]): s
   return wanted.filter((column) => columns.has(column));
 }
 
-function matchesSessionRef(ref: string, rawSessionId: string): boolean {
-  const canonical = `sess:opencode:${rawSessionId}`;
+function matchesSessionRef(ref: string, rawSessionId: string, platform = "opencode"): boolean {
+  const canonical = `sess:${platform}:${rawSessionId}`;
   return ref === canonical || ref === rawSessionId || canonical.startsWith(ref) || rawSessionId.startsWith(ref);
 }
 
@@ -199,7 +201,7 @@ function listSessions(
   const matchedIds = new Set<string>();
   for (const row of rows) {
     const id = asString(row.id);
-    if (id && targetRefs.some((ref) => matchesSessionRef(ref, id))) {
+    if (id && targetRefs.some((ref) => matchesSessionRef(ref, id, options.platform))) {
       matchedIds.add(id);
     }
   }
@@ -231,6 +233,7 @@ function buildSessionSeed(
   rawSessionId: string,
   options: OpenCodeSqliteReadOptions,
 ): ExtractedSessionSeed | undefined {
+  const platform = options.platform ?? "opencode";
   const diagnostics: OpenCodeSeedDiagnostic[] = [];
   const workingDirectory = normalizeDirectory(asString(session.directory));
   const title = asString(session.title)?.trim() || undefined;
@@ -253,22 +256,23 @@ function buildSessionSeed(
     const parts = (messageId ? partsByMessage.get(messageId) : undefined) ?? [];
     const role = schema.version === 2 ? asString(message.type) : asString(parsed.role);
     const messageModel =
-      asString(parsed.modelID) ??
+      (platform === "zcode" ? zcodeModel(parsed) : undefined) ?? asString(parsed.modelID) ??
       (isObject(parsed.model) ? asString(parsed.model.id) : undefined);
     const effectiveModel = messageModel ?? sessionModel ?? firstAssistantModel;
     const effectiveParsed = { ...parsed };
     if (role === "assistant") {
-      const assistantUsage = normalizeOpenCodeUsage(parsed.tokens);
+      const assistantUsage = platform === "zcode" ? normalizeZcodeTokenUsage(parsed.tokens, parsed) : normalizeOpenCodeUsage(parsed.tokens, parsed.cost);
       if (assistantUsage) {
         records.push({
           pointer: `sqlite:assistant-usage[${index}]`,
           observedAt: epochMillisIso(message.time_created) ?? createdAt,
           rawJson: JSON.stringify({
             usage_only: true,
+            ...(platform === "zcode" ? { id: messageId } : {}),
             usage: assistantUsage,
             ...(effectiveModel ? { model: effectiveModel } : {}),
             ...(asString(parsed.finish) ? { stop_reason: asString(parsed.finish) } : {}),
-            source_event_type: "opencode_assistant_message",
+            source_event_type: `${platform}_assistant_message`,
             call_kind: "assistant",
           }),
         });
@@ -278,16 +282,17 @@ function buildSessionSeed(
       }
     }
     if (role === "compaction") {
-      const compactionUsage = normalizeOpenCodeUsage(parsed.tokens);
+      const compactionUsage = platform === "zcode" ? normalizeZcodeTokenUsage(parsed.tokens, parsed) : normalizeOpenCodeUsage(parsed.tokens, parsed.cost);
       if (compactionUsage) {
         records.push({
           pointer: `sqlite:compaction-usage[${index}]`,
           observedAt: epochMillisIso(message.time_created) ?? createdAt,
           rawJson: JSON.stringify({
             usage_only: true,
+            ...(platform === "zcode" ? { id: messageId } : {}),
             usage: compactionUsage,
             ...(effectiveModel ? { model: effectiveModel } : {}),
-            source_event_type: "opencode_compaction",
+            source_event_type: `${platform}_compaction`,
             call_kind: "compaction",
           }),
         });
@@ -315,7 +320,7 @@ function buildSessionSeed(
       pointer: "sqlite:session",
       observedAt: createdAt ?? updatedAt,
       rawJson: JSON.stringify({
-        id: `sess:opencode:${rawSessionId}`,
+        id: `sess:${platform}:${rawSessionId}`,
         title,
         model,
         cwd: workingDirectory,
@@ -325,7 +330,7 @@ function buildSessionSeed(
   }
 
   return {
-    sessionId: `sess:opencode:${rawSessionId}`,
+    sessionId: `sess:${platform}:${rawSessionId}`,
     ...(title ? { title } : {}),
     ...(createdAt ? { createdAt } : {}),
     ...(updatedAt ? { updatedAt } : {}),

@@ -419,6 +419,7 @@ function extractCatalogOverridesFromModelsDev(rawApi: Record<string, unknown>): 
           input: asNonNeg(cost.input) ?? 0,
           output: asNonNeg(cost.output) ?? 0,
           ...(asNonNeg(cost.cache_read) !== undefined ? { cache_read: asNonNeg(cost.cache_read) } : {}),
+          ...(asNonNeg(cost.cache_write_1h) !== undefined ? { cache_write_1h: asNonNeg(cost.cache_write_1h) } : {}),
           ...(asNonNeg(cost.cache_write) !== undefined ? { cache_write: asNonNeg(cost.cache_write) } : {}),
           ...(asNonNeg(cost.reasoning) !== undefined ? { reasoning: asNonNeg(cost.reasoning) } : {}),
           ...parseContextTiers(cost),
@@ -442,6 +443,7 @@ function parseCatalogEntry(id: string, value: unknown): ModelCatalogEntry | unde
       input: input ?? 0,
       output: output ?? 0,
       ...(asNonNeg(priceObj.cache_read) !== undefined ? { cache_read: asNonNeg(priceObj.cache_read) } : {}),
+      ...(asNonNeg(priceObj.cache_write_1h) !== undefined ? { cache_write_1h: asNonNeg(priceObj.cache_write_1h) } : {}),
       ...(asNonNeg(priceObj.cache_write) !== undefined ? { cache_write: asNonNeg(priceObj.cache_write) } : {}),
       ...(asNonNeg(priceObj.reasoning) !== undefined ? { reasoning: asNonNeg(priceObj.reasoning) } : {}),
       ...parseContextTiers(priceObj),
@@ -458,7 +460,7 @@ function parseContextTiers(raw: Record<string, unknown>): { context_tiers?: Mode
     const threshold = asNonNeg(entry.above_input_tokens ?? nativeTier?.size);
     if (threshold === undefined) continue;
     const tier: ModelContextPriceTier = { above_input_tokens: threshold };
-    for (const field of ["input", "output", "cache_read", "cache_write", "reasoning"] as const) {
+    for (const field of ["input", "output", "cache_read", "cache_write", "cache_write_1h", "reasoning"] as const) {
       const rate = asNonNeg(entry[field]);
       if (rate !== undefined) tier[field] = rate;
     }

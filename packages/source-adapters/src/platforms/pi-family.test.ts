@@ -145,6 +145,7 @@ test("[oh_my_pi] title slot, model_usage, compaction, reset boundary, and task/f
   const task = payload.sessions.find((session) => session.id === "sess:oh_my_pi:omp-fixture-task");
   const fork = payload.sessions.find((session) => session.id === "sess:oh_my_pi:omp-fixture-fork");
   assert.ok(task && fork);
+  assert.deepEqual([task, fork].map(owner => owner.usage_events?.map(event => event.token_usage.total_tokens)), [[148], [148]]);
   const relations = payload.fragments.filter((fragment) => fragment.fragment_kind === "session_relation");
   assert.equal(relations.length, 1, "only taskPromptCacheKey lineage is delegated work");
   assert.equal(relations[0]?.session_ref, "sess:oh_my_pi:omp-fixture-task");
@@ -428,4 +429,22 @@ test("[pi/oh_my_pi] custom roots match session files, v1 id-less usage is counte
     await rm(root, { recursive: true, force: true });
     await rm(outside, { recursive: true, force: true });
   }
+});
+
+
+test("[pi] default discovery follows native sessionDir and subagent defaultSessionDir within the read plan", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cchistory-pi-config-"));
+  try {
+    const agent = path.join(root, ".pi", "agent");
+    const normal = path.join(agent, "sessions");
+    const custom = path.join(root, "history");
+    const child = path.join(root, "delegated");
+    for (const dir of [normal, custom, child, path.join(agent, "extensions", "subagent")]) await mkdir(dir, { recursive: true });
+    await writeFile(path.join(agent, "settings.json"), `{ // native setting\n "sessionDir": ${JSON.stringify(custom)} }`);
+    await writeFile(path.join(agent, "extensions/subagent/config.json"), JSON.stringify({ defaultSessionDir: child }));
+    for (const dir of [normal, custom, child]) await writeFile(path.join(dir, "fixture.jsonl"), "{}\n");
+    const discovered = await listSourceFiles("pi", normal);
+    assert.equal(discovered.length, 3);
+    assert.deepEqual(await listSourceFiles("pi", normal, undefined, { explicitBaseDir: true }), [path.join(normal, "fixture.jsonl")]);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

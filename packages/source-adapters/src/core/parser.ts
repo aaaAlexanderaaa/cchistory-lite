@@ -1,3 +1,4 @@
+import { isPackedCodexRollout } from "../platforms/codex/packed-rollout.js";
 import { SourceReadBudgetExceededError, type SourceReadBudget } from "./read-budget.js";
 import { getPlatformAdapter } from "../platforms/registry.js";
 import { promises as fs } from "node:fs";
@@ -19,6 +20,8 @@ import type {
 import { parseAccioRecord as parseAccioRuntimeRecord } from "../platforms/accio/runtime.js";
 import { parseAmpRecord as parseAmpRuntimeRecord } from "../platforms/amp/runtime.js";
 import { isAntigravityBrainSourceFile, isAntigravityHistoryIndexFile, isAntigravityConversationDatabase } from "../platforms/antigravity.js";
+import { extractAntigravityTranscriptSeeds } from "../platforms/antigravity/transcript.js";
+import { antigravityTranscriptId } from "../platforms/antigravity.js";
 import { extractAntigravitySqliteSeeds, extractAntigravitySummarySeeds } from "../platforms/antigravity/sqlite.js";
 import {
   extractAntigravityBrainSeed,
@@ -33,7 +36,7 @@ import {
   interleaveGrokTurnCompletedRecords,
   parseGrokRecord as parseGrokRuntimeRecord,
 } from "../platforms/grok/runtime.js";
-import { parseFactoryRecord as parseFactoryRuntimeRecord } from "../platforms/factory-droid/runtime.js";
+import { parseFactoryRecord as parseFactoryRuntimeRecord, reconcileFactorySessionUsage } from "../platforms/factory-droid/runtime.js";
 import {
   extractGenericContentItems as extractGenericContentItemsRuntime,
   extractGenericRole as extractGenericRoleRuntime,
@@ -41,13 +44,16 @@ import {
   normalizeToolInput as normalizeToolInputRuntime,
   parseGenericConversationRecord as parseGenericConversationRuntimeRecord,
 } from "../platforms/generic/runtime.js";
+import { normalizeCodeBuddyMessage, retainFinalCodeBuddyUsage } from "../platforms/codebuddy/message.js";
 import { parseOpenClawCronRunRecord as parseOpenClawCronRunRuntimeRecord } from "../platforms/openclaw/runtime.js";
 import { extractGeminiProjectKey, resolveGeminiRoot } from "../platforms/gemini.js";
 import { readGeminiConversation } from "../platforms/gemini/reader.js";
 import { parseGeminiRecord } from "../platforms/gemini/runtime.js";
 import { resolveKimiSessionDir } from "../platforms/kimi.js";
-import { parseKimiRecord as parseKimiRuntimeRecord } from "../platforms/kimi/runtime.js";
+import { resolveKimiWorkModels } from "../platforms/kimi/work.js";
+import { markKimiInheritedRecords, parseKimiRecord as parseKimiRuntimeRecord } from "../platforms/kimi/runtime.js";
 import { iterateZcodeSqliteSeeds } from "../platforms/zcode/runtime.js";
+import { normalizeOpenCodeUsage } from "../platforms/opencode/sqlite-records.js";
 import { extractOpenCodeSqliteSeeds } from "../platforms/opencode/sqlite.js";
 import { extractHermesSqliteSeeds } from "../platforms/hermes/sqlite.js";
 import { parseHermesRecord as parseHermesRuntimeRecord } from "../platforms/hermes/runtime.js";
@@ -102,7 +108,6 @@ import {
   buildTextChunks,
   inferDisplayPolicy,
   firstDefinedNumber,
-  sumDefinedNumbers,
   minIso,
   maxIso,
 } from "./utils.js";
@@ -145,8 +150,10 @@ export async function extractRecords(
   fileBuffer: Buffer,
   retainRawRecords = true,
   decodedRoot?: { value: unknown },
+  budget?: SourceReadBudget,
 ): Promise<AdapterRecordInput[]> {
-  const text = context.source.platform === "amp" && decodedRoot && isObject(decodedRoot.value) ? "" : fileBuffer.toString("utf8");
+  const grokUpdatesPrimary = context.source.platform === "grok" && path.basename(context.filePath) === "updates.jsonl";
+  const text = grokUpdatesPrimary || context.source.platform === "amp" && decodedRoot && isObject(decodedRoot.value) ? "" : fileBuffer.toString("utf8");
   const records: RawRecord[] = [];
   const baseRecordId = (ordinal: number, pointer: string) =>
     stableId("record", context.source.id, context.sessionId, blobId, String(ordinal), pointer);
@@ -286,6 +293,9 @@ export async function extractRecords(
       nowIso,
     },
   );
+  if (context.source.platform === "kimi") {
+    return resolveKimiWorkModels(markKimiInheritedRecords(collected), resolveKimiSessionDir(context.filePath));
+  }
   if (context.source.platform === "factory_droid") {
     return normalizeFactoryRecordObservedTimes(collected, fallbackObservedAt);
   }
@@ -295,6 +305,8 @@ export async function extractRecords(
       collected.push(
         ...await collectGrokTurnCompletedUpdateRecords({
           filePath: updatesSidecar.filePath,
+          fileBuffer: grokUpdatesPrimary ? fileBuffer : undefined,
+          admitLineBytes: budget ? bytes => budget.admit(bytes, `${updatesSidecar.filePath}:JSONL record`) : undefined,
           identity: {
             sourceId: context.source.id,
             blobId,
@@ -481,9 +493,7 @@ export function parseRecord(
       };
     }
 
-    const normalizedParsed = providerData && providerData.usage !== undefined && parsed.usage === undefined
-      ? { ...parsed, usage: providerData.usage }
-      : parsed;
+    const normalizedParsed = normalizeCodeBuddyMessage(parsed);
     return parseGenericConversationRuntimeRecord(context, record, normalizedParsed, draft, {
       ...buildCommonParseRuntimeHelpers(),
       safeJsonParse,
@@ -550,6 +560,9 @@ export async function extractMultiSessionSeeds(
 ): Promise<ExtractedSessionSeed[] | undefined> {
   if (source.platform === "antigravity" && path.basename(filePath) === "conversation_summaries.db") {
     return extractAntigravitySummarySeeds(filePath, budget);
+  }
+  if (source.platform === "antigravity" && antigravityTranscriptId(filePath)) {
+    return extractAntigravityTranscriptSeeds(filePath, fileBuffer);
   }
   if (source.platform === "antigravity" && isAntigravityConversationDatabase(filePath)) {
     return extractAntigravitySqliteSeeds(filePath, budget);
@@ -667,7 +680,7 @@ export async function extractMultiSessionSeeds(
       }
       return [];
     }
-    return [await dropInheritedPiForkPrefix(seed, filePath, source, budget)];
+    return [await dropInheritedPiForkPrefix(seed, filePath, fileBuffer, source, budget)];
   }
   if (source.platform === "opencode" || source.platform === "gemini") {
     const exportSeeds = await extractConversationExportSeeds(source, filePath, fileBuffer, blobId);
@@ -827,6 +840,8 @@ export function createAdapterBlobBuilder(
   };
 
   const finish = (): AdapterBlobResult => {
+    if (source.platform === "factory_droid") reconcileFactorySessionUsage(fragments);
+    if (source.platform === "codebuddy") retainFinalCodeBuddyUsage(fragments);
     if (source.platform === "claude_code") {
       dedupeClaudeCodeTokenUsageFragments(fragments);
     }
@@ -923,7 +938,7 @@ export async function captureBlob(
   })();
   const fileIdentityStable = fileIdentityFromStats(beforeStats, afterStats, fileBuffer.byteLength);
   const checksum = sha1(fileBuffer);
-  const content_max_timestamp = isIncrementalJsonlPlatform(source.platform)
+  const content_max_timestamp = !isPackedCodexRollout(source.platform, filePath) && isIncrementalJsonlPlatform(source.platform)
     ? extractContentMaxTimestamp(fileBuffer)
     : undefined;
   return {
@@ -995,7 +1010,7 @@ export async function captureBlobStreaming(
         break;
       }
       const slice = bytesRead === blockBytes ? block : block.subarray(0, bytesRead);
-      if (incrementalAdmission && budget) {
+      if (incrementalAdmission && budget && !isPackedCodexRollout(source.platform, filePath)) {
         let start = 0;
         let nextLf = slice.indexOf(10), nextCr = slice.indexOf(13);
         while (nextLf !== -1 || nextCr !== -1) {
@@ -1022,7 +1037,7 @@ export async function captureBlobStreaming(
   const afterStats = await fs.stat(filePath);
   const fileIdentityStable = fileIdentityFromStats(fileIdentityStableBefore, afterStats, totalBytes);
   const checksum = hasher.digest("hex");
-  const content_max_timestamp = isIncrementalJsonlPlatform(source.platform)
+  const content_max_timestamp = !isPackedCodexRollout(source.platform, filePath) && isIncrementalJsonlPlatform(source.platform)
     ? extractContentMaxTimestamp(tail)
     : undefined;
 
@@ -1377,6 +1392,7 @@ export function appendChunkedTextFragments(
     usage?: TokenUsageMetrics;
     stopReason?: AssistantStopReason;
     usageApplied?: boolean;
+    usageEventId?: string;
     messageId?: string;
     model?: string;
   } = {},
@@ -1387,6 +1403,8 @@ export function appendChunkedTextFragments(
     const firstAssistantChunk = actorKind === "assistant" && !usageApplied;
     fragments.push(
       createFragment(context, record, nextSeq++, "text", timeKey, {
+        ...(firstAssistantChunk && options.usage && options.usageEventId
+          ? { independent_usage_event_id: options.usageEventId, scope: "call" } : {}),
         ...buildTextFragmentPayload(actorKind, chunk, {
           usage: firstAssistantChunk ? options.usage : undefined,
           stopReason: firstAssistantChunk ? options.stopReason : undefined,
@@ -1679,7 +1697,7 @@ export async function readOptionalTextFile(targetPath: string): Promise<string |
 /**
  * Pi/OMP forks copy the parent session's entries (including their ids,
  * timestamps, and usage) into a new file. Those inherited entries are not new
- * work: drop records whose native `(entry_id, timestamp)` matches the parent
+ * work: match the complete native entry (short entry ids can collide) in the parent
  * file so the fork does not duplicate conversation or billing. Only `.jsonl`
  * parent paths inside the source's own roots are read, under the shared read
  * budget.
@@ -1687,6 +1705,7 @@ export async function readOptionalTextFile(targetPath: string): Promise<string |
 async function dropInheritedPiForkPrefix(
   seed: ExtractedSessionSeed,
   filePath: string,
+  fileBuffer: Buffer,
   source: SourceDefinition,
   budget?: SourceReadBudget,
 ): Promise<ExtractedSessionSeed> {
@@ -1694,12 +1713,16 @@ async function dropInheritedPiForkPrefix(
   if (!parentPath) {
     return seed;
   }
-  const resolvedPath = path.isAbsolute(parentPath)
+  let resolvedPath = path.isAbsolute(parentPath)
     ? parentPath
     : path.resolve(path.dirname(filePath), parentPath);
   if (!resolvedPath.toLowerCase().endsWith(".jsonl")) {
     return seed;
   }
+  // A relocated rollout retains an absolute path from the original machine.
+  // A sibling with the same basename is only admitted after matching the
+  // complete native entry below, inside the selected roots.
+  if (!(await pathExists(resolvedPath))) resolvedPath = path.join(path.dirname(filePath), path.basename(parentPath));
   const adapter = getPlatformAdapter(source.platform);
   const candidateRoots = [
     source.base_dir,
@@ -1781,38 +1804,20 @@ async function dropInheritedPiForkPrefix(
     }
     return seed;
   }
-  const inheritedById = new Map<string, Set<string>>();
+  const signatures = new Set<string>();
+  const signature = (value: Record<string, unknown>) => sha1(Buffer.from(JSON.stringify(value)));
   for (const line of parentText.split("\n")) {
-    if (!line.trim()) {
-      continue;
-    }
-    const parsed = safeJsonParse(line);
-    if (isObject(parsed)) {
-      const id = asString(parsed.id);
-      if (id) {
-        const ts = coerceIso(parsed.timestamp) ?? "";
-        const set = inheritedById.get(id) ?? new Set<string>();
-        set.add(ts);
-        inheritedById.set(id, set);
-      }
-    }
+    const entry = safeJsonParse(line);
+    if (isObject(entry) && entry.id && entry.timestamp) signatures.add(signature(entry));
   }
-  if (inheritedById.size === 0) {
-    return seed;
+  const copiedPointers = new Set<string>();
+  for (const [index, line] of fileBuffer.toString("utf8").split("\n").entries()) {
+    const entry = safeJsonParse(line);
+    if (!isObject(entry) || !entry.id || !entry.timestamp || !signatures.has(signature(entry))) continue;
+    copiedPointers.add(`entry:${index + 1}`);
+    copiedPointers.add(`inactive-usage:${index + 1}`);
   }
-  const records = seed.records.filter((record) => {
-    const parsed = safeJsonParse(record.rawJson);
-    const entryId = isObject(parsed) ? asString(parsed.entry_id) : undefined;
-    if (entryId === undefined) {
-      return true;
-    }
-    const parentTimestamps = inheritedById.get(entryId);
-    if (!parentTimestamps) {
-      return true;
-    }
-    const recordTs = record.observedAt ?? coerceIso(isObject(parsed) ? parsed.timestamp : undefined) ?? "";
-    return !parentTimestamps.has(recordTs);
-  });
+  const records = seed.records.filter(record => !copiedPointers.has(record.pointer));
   if (records.length === seed.records.length) {
     return seed;
   }
@@ -1993,7 +1998,7 @@ export async function normalizeOpenCodeMessageEnvelope(
       asString(info?.agentId) ??
       asString(info?.agent),
     role: asString(value.role) ?? asString(info?.role),
-    model: asString(value.modelID) ?? asString(value.model) ?? asString(info?.model),
+    model: asString(value.modelID) ?? asString(value.model) ?? asString(info?.modelID) ?? asString(info?.model),
     cwd: workingDirectory,
     timestamp,
     stopReason:
@@ -2002,8 +2007,8 @@ export async function normalizeOpenCodeMessageEnvelope(
       asString(info?.stopReason) ??
       partPayload?.stopReason,
     usage:
-      normalizeOpenCodeUsagePayload(value.tokens) ??
-      normalizeOpenCodeUsagePayload(value.usage) ??
+      normalizeOpenCodeUsage(value.tokens ?? info?.tokens, value.cost ?? info?.cost) ??
+      normalizeOpenCodeUsage(value.usage, value.cost) ??
       partPayload?.usage,
     parts: [...inlineParts, ...(partPayload?.items ?? [])],
   };
@@ -2060,45 +2065,12 @@ export async function readOpenCodePartPayload(
     }
 
     if (partType === "step-finish") {
-      usage = normalizeOpenCodeUsagePayload(parsedPart.tokens) ?? usage;
+      usage = normalizeOpenCodeUsage(parsedPart.tokens, parsedPart.cost) ?? usage;
       stopReason = asString(parsedPart.reason) ?? stopReason;
     }
   }
 
   return { items, usage, stopReason };
-}
-
-export function normalizeOpenCodeUsagePayload(value: unknown): Record<string, unknown> | undefined {
-  if (!isObject(value)) {
-    return undefined;
-  }
-
-  const cache = isObject(value.cache) ? value.cache : undefined;
-  const inputTokens = asNumber(value.input);
-  const outputTokens = asNumber(value.output);
-  const reasoningTokens = asNumber(value.reasoning);
-  const cacheReadTokens = asNumber(cache?.read);
-  const cacheCreationTokens = asNumber(cache?.write);
-  const totalTokens = sumDefinedNumbers(inputTokens, outputTokens, reasoningTokens, cacheReadTokens, cacheCreationTokens);
-
-  if (
-    inputTokens === undefined &&
-    outputTokens === undefined &&
-    reasoningTokens === undefined &&
-    cacheReadTokens === undefined &&
-    cacheCreationTokens === undefined
-  ) {
-    return undefined;
-  }
-
-  return {
-    inputTokens,
-    outputTokens,
-    reasoningTokens,
-    cacheReadTokens,
-    cacheCreationTokens,
-    totalTokens,
-  };
 }
 
 export function extractRichTextText(value: string): string | undefined {

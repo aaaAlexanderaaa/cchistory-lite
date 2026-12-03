@@ -25,6 +25,8 @@ test("[opencode] sanitized real-layout fixtures preserve part content and ignore
     ["Plan requirements review for ESQL notes", "Queued implementation checklist"],
   );
   assert.equal(payload.turns.length, 1);
+  assert.equal(payload.turns[0]?.context_summary.total_tokens, 3600);
+  assert.equal(payload.sessions.flatMap(session => session.usage_events ?? []).length, 2);
   assert.equal(payload.contexts.length, 1);
   assert.ok(payload.turns[0]?.canonical_text.includes("Review the task requirements"));
   assert.ok(payload.sessions.some((session) => session.working_directory === "/Users/mock_user/workspace/esql-lab"));

@@ -152,7 +152,7 @@ test("[hermes] fixture sessions project turns, collapsed reasoning, tools, linea
     assert.ok(payload.loss_audits.some((audit) => audit.diagnostic_code === "hermes_lineage_continuation"));
 
     const usage = payload.fragments.filter((fragment) => fragment.fragment_kind === "token_usage_signal");
-    assert.equal(usage.length, 4);
+    assert.equal(usage.length, 5);
     assert.equal(usage.every((fragment) => fragment.payload.scope === "session"), true);
     assert.equal(
       usage.every((fragment) => typeof fragment.payload.independent_usage_event_id === "string"),
@@ -162,12 +162,12 @@ test("[hermes] fixture sessions project turns, collapsed reasoning, tools, linea
     const mainUsage = usage
       .filter((fragment) => fragment.session_ref === "sess:hermes:sess_fixture_hermes_main")
       .map((fragment) => fragment.payload.token_usage as Record<string, number>);
-    assert.equal(mainUsage.length, 2);
+    assert.equal(mainUsage.length, 3);
     const mainTokens = mainUsage.reduce((sum, item) => sum + (item.total_tokens ?? 0), 0);
-    assert.equal(mainTokens, 2_960, "reasoning is a subset of output and must not be added twice");
-    assert.equal(mainUsage.reduce((sum, item) => sum + (item.input_tokens ?? 0), 0), 300);
-    assert.equal(mainUsage.reduce((sum, item) => sum + (item.cache_read_input_tokens ?? 0), 0), 2_500);
-    assert.equal(mainUsage.reduce((sum, item) => sum + (item.reasoning_output_tokens ?? 0), 0), 40);
+    assert.equal(mainTokens, 3_540, "reasoning is a subset of output and must not be added twice");
+    assert.equal(mainUsage.reduce((sum, item) => sum + (item.input_tokens ?? 0), 0), 350);
+    assert.equal(mainUsage.reduce((sum, item) => sum + (item.cache_read_input_tokens ?? 0), 0), 3_000);
+    assert.equal(mainUsage.reduce((sum, item) => sum + (item.reasoning_output_tokens ?? 0), 0), 50);
 
     assert.ok(payload.loss_audits.some((audit) => audit.diagnostic_code === "hermes_image_content_not_projected"));
     const hidden = payload.fragments.filter((fragment) => String(fragment.payload.text ?? "").includes("hidden audit note"));

@@ -152,7 +152,7 @@ export function extractPiFamilySessionSeed(
   const parentSession = resolveParentSessionRef(rawParentSession);
   const nestedParent = nestedSessionParent(filePath);
   const taskPromptCacheKey = asString(header.taskPromptCacheKey);
-  const delegated = platform === "oh_my_pi" && Boolean(nestedParent ?? taskPromptCacheKey);
+  const delegated = Boolean(nestedParent) || (platform === "oh_my_pi" && Boolean(taskPromptCacheKey));
   const startedAt = normalizeIso(asString(header.timestamp)) ?? firstEntryIso(activeEntries);
 
   const output: ExtractedSessionSeed["records"] = [];
@@ -165,7 +165,7 @@ export function extractPiFamilySessionSeed(
       version,
       title,
       cwd: workingDirectory,
-      parent_session: nestedParent ?? parentSession,
+      parent_session: parentSession ?? nestedParent,
       parent_session_path: rawParentSession && (rawParentSession.includes("/") || rawParentSession.endsWith(".jsonl"))
         ? rawParentSession
         : undefined,
@@ -241,6 +241,8 @@ export function extractPiFamilySessionSeed(
           entry_id: asString(entry.value.id),
           summary: asString(entry.value.summary),
           usage: entry.value.usage,
+          model: asString(entry.value.model),
+          provider: asString(entry.value.provider),
           first_kept_entry_id: asString(entry.value.firstKeptEntryId),
         }),
       });
@@ -311,7 +313,7 @@ function appendInactiveUsage(
 ): void {
   const entryType = asString(entry.value.type);
   const timestamp = normalizeIso(asString(entry.value.timestamp));
-  const pushUsage = (usage: unknown, model: string | undefined, purpose: string): void => {
+  const pushUsage = (usage: unknown, model: string | undefined, purpose: string, details?: unknown): void => {
     if (!isObject(usage)) {
       return;
     }
@@ -323,6 +325,7 @@ function appendInactiveUsage(
         usage,
         model,
         purpose,
+        details,
         entry_id: asString(entry.value.id),
         timestamp,
       }),
@@ -335,8 +338,9 @@ function appendInactiveUsage(
       if (role === "assistant" || role === "toolResult") {
         pushUsage(
           message.usage,
-          asString(message.model) ?? asString(message.responseModel),
+          asString(message.responseModel) ?? asString(message.model),
           role === "assistant" ? "inactive_assistant" : "inactive_tool",
+          role === "toolResult" ? message.details : undefined,
         );
       }
     }
@@ -347,7 +351,7 @@ function appendInactiveUsage(
     return;
   }
   if (entryType === "compaction" || entryType === "branch_summary") {
-    pushUsage(entry.value.usage, undefined, entryType);
+    pushUsage(entry.value.usage, asString(entry.value.model), entryType);
     return;
   }
   if (entryType !== undefined && !NON_USAGE_INACTIVE_ENTRY_TYPES.has(entryType)) {
@@ -475,7 +479,7 @@ function lastMessageIso(entries: readonly ParsedRecord[]): string | undefined {
 function nestedSessionParent(filePath: string): string | undefined {
   const normalized = filePath.replace(/\\/gu, "/");
   const match = normalized.match(
-    /\/sessions\/[^/]+\/\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(?:[.-]\d+)?Z?_([^/]+)\/[^/]+\.jsonl$/u,
+    /\/sessions\/[^/]+\/\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(?:[.-]\d+)?Z?_([^/]+)\/(?:[^/]+\/)*[^/]+\.jsonl$/u,
   );
   return match?.[1] ?? undefined;
 }
@@ -559,8 +563,8 @@ export function inspectPiFamilyHeaderPrefix(
   const parentSession = resolveParentSessionRef(rawParentSession);
   const nestedParent = nestedSessionParent(filePath);
   const taskPromptCacheKey = asString(header?.taskPromptCacheKey);
-  const delegated = platform === "oh_my_pi" && Boolean(nestedParent ?? taskPromptCacheKey);
-  const delegatedParentId = delegated ? (nestedParent ?? parentSession) : undefined;
+  const delegated = Boolean(nestedParent) || (platform === "oh_my_pi" && Boolean(taskPromptCacheKey));
+  const delegatedParentId = delegated ? (parentSession ?? nestedParent) : undefined;
   return {
     sessionId: `sess:${platform}:${rawSessionId}`,
     ...(workingDirectory ? { workingDirectory } : {}),

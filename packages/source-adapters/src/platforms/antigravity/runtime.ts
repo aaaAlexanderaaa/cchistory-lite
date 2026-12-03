@@ -1,3 +1,4 @@
+import { antigravityNativeId } from "./profiles.js";
 import path from "node:path";
 import { promises as fs } from "node:fs";
 import type { ExtractedSessionSeed } from "../../core/conversation-seeds.js";
@@ -90,7 +91,7 @@ async function extractAntigravityTaskSeed(
   }
 
   return {
-    sessionId: `sess:antigravity:${sessionId}`,
+    sessionId: `sess:antigravity:${antigravityNativeId(filePath, sessionId)}`,
     title,
     createdAt: updatedAt,
     updatedAt,
@@ -165,7 +166,7 @@ export async function extractAntigravityHistorySeed(
     : undefined;
 
   return {
-    sessionId: `sess:antigravity:${sessionId}`,
+    sessionId: `sess:antigravity:${antigravityNativeId(filePath, sessionId)}`,
     title,
     createdAt: records[0]?.observedAt,
     updatedAt: records[records.length - 1]?.observedAt,
@@ -220,7 +221,7 @@ async function extractAntigravityConversationHistorySeed(
   }
 
   return {
-    sessionId: `sess:antigravity:${sessionId}`,
+    sessionId: `sess:antigravity:${antigravityNativeId(filePath, sessionId)}`,
     title,
     createdAt: observedAt,
     updatedAt: observedAt,

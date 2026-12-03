@@ -1,3 +1,4 @@
+import { diffTokenUsageMetrics, extractTokenUsageFromPayload, mergeTokenUsageMetrics, type TokenUsageMetrics } from "@cchistory/domain";
 import type { LossAuditRecord, RawRecord, SourceFragment } from "@cchistory/domain";
 import type {
   FactoryParseRuntimeHelpers,
@@ -30,7 +31,9 @@ export function parseFactoryRecord(
     const tokenUsage = helpers.extractTokenUsage(parsed.tokenUsage ?? parsed.usage);
     if (tokenUsage) {
       fragments.push(
-        helpers.createTokenUsageFragment(context, record, fragments.length, timeKey, tokenUsage, undefined, {
+        helpers.createTokenUsageFragment(context, record, fragments.length, timeKey, { ...tokenUsage, model: draft.model }, undefined, {
+          independent_usage_event_id: record.id,
+          usage_unassigned: true,
           scope: "session",
           source_event_type: "settings_token_usage",
         }),
@@ -66,7 +69,7 @@ export function parseFactoryRecord(
     const actorKind = helpers.mapRoleToActor(role);
     const content = helpers.asArray(message.content);
     const extractedUsage = helpers.extractTokenUsage(message);
-    const messageModel = helpers.asString(message.model) ?? extractedUsage?.model;
+    const messageModel = helpers.asString(message.modelId) ?? helpers.asString(message.model) ?? extractedUsage?.model;
     const parentSessionRef =
       helpers.asString(parsed.callingSessionId) ??
       helpers.asString(parsed.calling_session_id) ??
@@ -155,7 +158,7 @@ export function parseFactoryRecord(
           actorKind,
           text,
           localSeq,
-          { usage, stopReason, usageApplied },
+          { usage, stopReason, usageApplied, usageEventId: record.id },
         );
         localSeq = appended.nextSeq;
         usageApplied = appended.usageApplied;
@@ -174,7 +177,7 @@ export function parseFactoryRecord(
       );
     }
     if (!usageApplied && usage && actorKind === "assistant") {
-      fragments.push(helpers.createTokenUsageFragment(context, record, localSeq++, timeKey, usage, stopReason));
+      fragments.push(helpers.createTokenUsageFragment(context, record, localSeq++, timeKey, usage, stopReason, { scope: "call", independent_usage_event_id: record.id }));
     }
     return { fragments, lossAudits };
   }
@@ -330,4 +333,24 @@ function summarizeFactoryTodoStatuses(
 function previewFactoryLifecycleText(text: string): string {
   const normalized = text.replace(/\s+/gu, " ").trim();
   return normalized.length <= 240 ? normalized : `${normalized.slice(0, 237)}...`;
+}
+
+// Settings cover the entire session. Keep only the share not already present on native replies.
+export function reconcileFactorySessionUsage(fragments: SourceFragment[]): void {
+  const settingsIndex = fragments.findIndex(fragment => fragment.payload.source_event_type === "settings_token_usage");
+  if (settingsIndex < 0) return;
+  const settings = fragments[settingsIndex]!;
+  const calls = fragments.filter(fragment => fragment !== settings && fragment.payload.independent_usage_event_id);
+  if (!calls.length) return;
+  const usage = extractTokenUsageFromPayload(settings.payload);
+  if (!usage) return;
+  let observed: TokenUsageMetrics | undefined;
+  for (const call of calls) observed = mergeTokenUsageMetrics(observed, extractTokenUsageFromPayload(call.payload));
+  const residual = diffTokenUsageMetrics(usage, observed);
+  if (!residual.total_tokens) {
+    fragments.splice(settingsIndex, 1);
+    return;
+  }
+  settings.payload.token_usage = residual;
+  settings.payload.token_count = residual.total_tokens;
 }

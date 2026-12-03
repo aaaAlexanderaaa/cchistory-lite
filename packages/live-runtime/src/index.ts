@@ -1599,6 +1599,7 @@ async function prepareLogicalSessionGroups(
     if (group) {
       group.files.push(filePath);
       for (const ref of metadata.relatedSessionRefs ?? []) group.relatedSessionRefs.add(ref);
+      if (metadata.forkParentKey) group.relatedSessionRefs.add(metadata.forkParentKey);
       if (
         group.workingDirectoryState === "uncertain" ||
         metadata.workingDirectoryState === "uncertain" ||
@@ -1619,7 +1620,7 @@ async function prepareLogicalSessionGroups(
         files: [filePath],
         workingDirectoryState: metadata.workingDirectoryState,
         workingDirectory: metadata.workingDirectory,
-        relatedSessionRefs: new Set(metadata.relatedSessionRefs ?? []),
+        relatedSessionRefs: new Set([...(metadata.relatedSessionRefs ?? []), ...(metadata.forkParentKey ? [metadata.forkParentKey] : [])]),
       });
     }
   }
@@ -1644,21 +1645,36 @@ async function prepareLogicalSessionGroups(
   const targetGroups = requestedSessionRefs.length === 0 || matchingGroupEntries.length === 0
     ? [...filesByGroup.entries()]
     : matchingGroupEntries;
-  const selectedGroupFiles = targetGroups
-    .filter(([, group]) =>
-      !options.directoryScope ||
-      group.workingDirectoryState !== "known" ||
-      !group.workingDirectory ||
-      pathMatchesDirectoryScope(group.workingDirectory, options.directoryScope),
-    )
-    .map(([, group]) => ({
-      files: group.files,
-      targetSessionRefs: matchingGroupEntries.length > 0
-        ? []
-        : requestedSessionRefs.length > 0
-          ? []
-          : undefined,
-    }));
+  // Read forks alongside their already-selected parent so copied native usage
+  // checkpoints can be compared before projecting either session.
+  const selected = targetGroups.filter(([, group]) =>
+    !options.directoryScope || group.workingDirectoryState !== "known" || !group.workingDirectory ||
+    pathMatchesDirectoryScope(group.workingDirectory, options.directoryScope));
+  const selectedKeys = new Set(selected.map(([key]) => key));
+  const roots = new Map<string, string>();
+  const rootOf = (key: string) => {
+    let root = key;
+    while (roots.has(root)) root = roots.get(root)!;
+    if (root !== key) roots.set(key, root);
+    return root;
+  };
+  for (const meta of inspectedFiles) {
+    if (meta.forkParentKey && selectedKeys.has(meta.sessionKey) && selectedKeys.has(meta.forkParentKey)) {
+      const child = rootOf(meta.sessionKey);
+      const parent = rootOf(meta.forkParentKey);
+      if (child !== parent) roots.set(child, parent);
+    }
+  }
+  const filesByFamily = new Map<string, string[]>();
+  for (const [key, group] of selected) {
+    const root = rootOf(key);
+    const family = filesByFamily.get(root);
+    if (family) family.push(...group.files);
+    else filesByFamily.set(root, [...group.files]);
+  }
+  const selectedGroupFiles = Array.from(filesByFamily.values(), files => ({
+    files, targetSessionRefs: requestedSessionRefs.length > 0 ? [] : undefined,
+  }));
 
   if (selectedGroupFiles.length === 0) {
     return { files: [], discoveredPrimaryFiles: listedFiles.length };
@@ -2234,7 +2250,7 @@ function isExplicitSourceRootOverride(
 }
 
 export async function resolveLiteSources(options: ResolveLiteSourcesOptions = {}): Promise<SourceDefinition[]> {
-  const { getDefaultSourcesForHost } = await import("@cchistory/source-adapters");
+  const { getDefaultSourcesForHost, listPlatformAdapters } = await import("@cchistory/source-adapters");
   const sourceRoots = options.sourceRoots ?? [];
   const sourceRefs = options.sourceRefs ?? [];
   const discoveryOptions = {
@@ -2278,7 +2294,10 @@ export async function resolveLiteSources(options: ResolveLiteSourcesOptions = {}
     overridesBySlotId.set(source.slot_id, list);
   }
 
-  const resolvedRoster = completeRoster.flatMap((source) => overridesBySlotId.get(source.slot_id) ?? [source]);
+  const resolvedRoster = [
+    ...completeRoster.filter(source => !overridesBySlotId.has(source.slot_id)),
+    ...Array.from(overridesBySlotId.values()).flat(),
+  ];
   let result: SourceDefinition[];
   if (sourceRefs.length === 0) {
     const discoveredSlots = new Set(discoveredRoster.map((source) => source.slot_id));
@@ -2308,6 +2327,11 @@ export async function resolveLiteSources(options: ResolveLiteSourcesOptions = {}
 
   for (const source of result) {
     await assertLiteSourceRoot(source.base_dir, { homeDir: options.homeDir });
+    if (source.platform === "pi" || source.platform === "oh_my_pi") {
+      const adapter = listPlatformAdapters().find(item => item.platform === source.platform);
+      const roots = adapter?.getSupplementalSourceRoots?.(source.base_dir, { explicitBaseDir: isExplicitSourceRootOverride(source, options) });
+      for (const root of roots ?? []) await assertLiteSourceRoot(root, { homeDir: options.homeDir });
+    }
   }
   return result;
 }

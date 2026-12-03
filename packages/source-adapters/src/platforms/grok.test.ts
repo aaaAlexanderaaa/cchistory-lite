@@ -43,9 +43,9 @@ test("interleaveGrokTurnCompletedRecords places each turn_completed after its us
     }),
   ];
   const ordered = interleaveGrokTurnCompletedRecords(records);
-  assert.deepEqual(ordered.map((record) => record.record_path_or_offset), ["0", "1", "2", "3"]);
-  assert.equal(JSON.parse(ordered[1]!.raw_json).usage.totalTokens, 120);
-  assert.equal(JSON.parse(ordered[3]!.raw_json).usage.totalTokens, 58);
+  assert.deepEqual(ordered.map((record) => record.record_path_or_offset), ["0", "1", "updates:0", "2", "3", "updates:1"]);
+  assert.equal(JSON.parse(ordered[2]!.raw_json).params.update.usage.totalTokens, 120);
+  assert.equal(JSON.parse(ordered[5]!.raw_json).params.update.usage.totalTokens, 58);
 });
 
 test("collectGrokTurnCompletedUpdateRecords keeps only turn_completed lines from a noisy sidecar", async () => {
@@ -394,7 +394,7 @@ test("[grok] chat_history sessions produce user turns and keep synthetic rows as
       [
         {
           method: "session/update",
-          timestamp: 1_773_000_183,
+          timestamp: 1_773_036_183,
           params: {
             sessionId: SESSION_ID,
             update: {
@@ -412,7 +412,7 @@ test("[grok] chat_history sessions produce user turns and keep synthetic rows as
         },
         {
           method: "session/update",
-          timestamp: 1_773_000_300,
+          timestamp: 1_773_036_300,
           params: {
             sessionId: SESSION_ID,
             update: {
@@ -464,7 +464,7 @@ test("[grok] chat_history sessions produce user turns and keep synthetic rows as
       usageTotals.filter((value) => value !== undefined).sort((left, right) => (left ?? 0) - (right ?? 0)),
       [58, 120],
     );
-    assert.equal(payload.turns[0]?.last_context_activity_at, new Date(1_773_000_183 * 1000).toISOString());
+    assert.equal(payload.turns[0]?.last_context_activity_at, new Date(1_773_036_183 * 1000).toISOString());
     assert.equal(
       payload.turns.filter((turn) => turn.canonical_text.includes("Review the Grok adapter boundary.")).length,
       1,
@@ -771,4 +771,38 @@ test("[grok] default discovery selects ~/.grok when present", () => {
   assert.equal(sources[0]?.platform, "grok");
   assert.equal(sources[0]?.family, "local_coding_agent");
   assert.equal(sources[0]?.base_dir, grokRoot);
+});
+
+test("[grok] updates-only forks count each new model and retain unmatched completions once", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "grok-fork-usage-"));
+  const dir = path.join(root, "sessions", "%2Ffixture", SESSION_ID);
+  try {
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "summary.json"), JSON.stringify({
+      created_at: "2026-01-01T00:00:00.500Z", parent_session_id: CHILD_SESSION_ID, current_model_id: "fallback-model",
+    }));
+    const usage = { inputTokens: 100, cachedReadTokens: 20, cacheCreationTokens: 5, outputTokens: 8 };
+    const rows = [
+      { timestamp: 1767225599, usage },
+      { timestamp: 1767225600, usage: { ...usage, modelUsage: {
+        "first-model": { ...usage, modelCalls: 2 }, "other-model": { inputTokens: 3, outputTokens: 1, modelCalls: 1 },
+      } } },
+      { timestamp: 1767225602, usage },
+    ];
+    await writeFile(path.join(dir, "updates.jsonl"), rows.map(({ timestamp, usage }) =>
+      JSON.stringify({ timestamp, params: { update: { sessionUpdate: "turn_completed", usage } } })).join("\n"));
+    const src = createSourceDefinition("src-grok", "grok", root);
+    for (const withChat of [false, true]) {
+      if (withChat) await writeFile(path.join(dir, "chat_history.jsonl"), JSON.stringify({ type: "user", content: "hello" }));
+      const [payload] = (await runSourceProbe({}, [src])).sources;
+      const events = payload?.sessions[0]?.usage_events ?? [];
+      assert.deepEqual(events.map(event => [event.model, event.turn_id, event.token_usage.total_tokens]), [
+        ["first-model", null, 108], ["other-model", null, 4], ["fallback-model", null, 108],
+      ]);
+      assert.equal(events[0]?.usage_scope, "turn");
+      assert.equal(events[0]?.token_usage.input_tokens, 75);
+      assert.equal(events[0]?.token_usage.cache_creation_input_tokens, 5);
+      assert.equal(payload?.turns.length, withChat ? 1 : 0);
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

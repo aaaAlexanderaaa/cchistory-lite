@@ -103,6 +103,7 @@ export function parsePiFamilyRecord(
     appendUsageRecord(context, record, parsed, timeKey, fragments, helpers, {
       sourceEventType: "pi_family_usage_entry",
       callKind: helpers.asString(parsed.purpose) ?? "usage_entry",
+      childFiles: piResultSessionFiles(parsed.details),
     });
     return { fragments, lossAudits };
   }
@@ -120,7 +121,7 @@ export function parsePiFamilyRecord(
         text: summary,
       });
     }
-    appendUsageRecord(context, record, parsed, timeKey, fragments, helpers, {
+    appendUsageRecord(context, record, { ...parsed, model: parsed.model ?? draft.model }, timeKey, fragments, helpers, {
       sourceEventType: `pi_family_${kind}`,
       callKind: kind,
     });
@@ -154,6 +155,7 @@ interface UsageAppendOptions {
   sourceEventType: string;
   callKind: string;
   messageId?: string;
+  childFiles?: string[];
 }
 
 function mapPiStopReason(value: string | undefined): string | undefined {
@@ -174,7 +176,7 @@ function appendUsageRecord(
   helpers: CommonParseRuntimeHelpers,
   options: UsageAppendOptions,
 ): void {
-  const usage = normalizeUsage(parsed.usage, helpers.asString(parsed.model), helpers);
+  const usage = normalizePiUsage(parsed.usage, helpers.asString(parsed.model), helpers);
   if (!usage) {
     return;
   }
@@ -190,6 +192,7 @@ function appendUsageRecord(
       independent_usage_event_id: record.id,
       source_event_type: options.sourceEventType,
       call_kind: options.callKind,
+      ...(options.childFiles?.length ? { child_session_files: options.childFiles } : {}),
       ...(options.messageId ? { message_id: options.messageId } : {}),
       ...(helpers.asString(parsed.provider) ? { billing_provider: helpers.asString(parsed.provider) } : {}),
     },
@@ -301,11 +304,12 @@ function appendMessage(
     // part of the assistant reply that requested the tool.
     appendUsageRecord(context, record, {
       usage: message.usage,
-      model: helpers.asString(message.model),
+      model: helpers.asString(message.model) ?? draft.model,
       provider: helpers.asString(message.provider),
     }, messageTimeKey, fragments, helpers, {
       sourceEventType: "pi_tool_result_usage",
       callKind: "tool_nested",
+      childFiles: piResultSessionFiles(message.details),
     });
     return;
   }
@@ -455,7 +459,7 @@ function contentToText(content: unknown, helpers: CommonParseRuntimeHelpers): st
   return parts.join("\n");
 }
 
-function normalizeUsage(
+export function normalizePiUsage(
   raw: unknown,
   model: string | undefined,
   helpers: CommonParseRuntimeHelpers,
@@ -469,11 +473,13 @@ function normalizeUsage(
   const cacheWrite = helpers.asNumber(raw.cacheWrite);
   const reasoning = helpers.asNumber(raw.reasoning);
   const total = helpers.asNumber(raw.totalTokens);
-  const values = [input, output, cacheRead, cacheWrite, reasoning];
+  const values = [input, output, cacheRead, cacheWrite, reasoning, total];
   if (values.every((value) => value === undefined)) {
     return undefined;
   }
+  const cost = helpers.isObject(raw.cost) ? helpers.asNumber(raw.cost.total) : undefined;
   return {
+    ...(cost !== undefined && cost > 0 ? { reported_cost_usd: cost } : {}),
     input_tokens: input,
     output_tokens: output,
     cache_read_input_tokens: cacheRead,
@@ -494,4 +500,10 @@ function isPiObject(value: unknown): value is Record<string, unknown> {
 
 function asPiString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value : undefined;
+}
+
+
+function piResultSessionFiles(details: unknown): string[] {
+  if (!isPiObject(details) || !Array.isArray(details.results)) return [];
+  return details.results.flatMap(result => isPiObject(result) && typeof result.sessionFile === "string" ? [result.sessionFile] : []);
 }

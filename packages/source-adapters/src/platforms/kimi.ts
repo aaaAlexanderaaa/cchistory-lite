@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { normalizePathSeparators } from "../core/utils.js";
+import { kimiWorkHomes } from "./kimi/work.js";
 import type { PlatformAdapter } from "./types.js";
 
 export function resolveKimiRoot(baseDir: string): string {
@@ -8,9 +8,18 @@ export function resolveKimiRoot(baseDir: string): string {
 }
 
 export function resolveKimiSessionDir(filePath: string): string | undefined {
-  const normalized = normalizePathSeparators(filePath);
-  const match = normalized.match(/^(.*\/sessions\/[^/]+\/session_[^/]+)\/agents\/main\/wire\.jsonl$/u);
+  const normalized = filePath.replace(/\\/gu, "/");
+  const match = normalized.match(/^(.*\/sessions\/[^/]+\/(?:session_|ses_)[^/]+)\/agents\/[^/]+\/wire\.jsonl$/u);
   return match?.[1] ? path.normalize(match[1]) : undefined;
+}
+
+/** Each wire owns one agent, including wires without a main agent alongside them. */
+export function kimiAgentSessionId(filePath: string): string | undefined {
+  const directory = resolveKimiSessionDir(filePath);
+  if (!directory) return undefined;
+  const agent = path.basename(path.dirname(filePath));
+  const session = path.basename(directory);
+  return agent === "main" ? session : `${session}/agents/${agent}`;
 }
 
 export function listKimiSourceRoots(baseDir: string): string[] {
@@ -27,14 +36,6 @@ export async function listKimiCompanionEvidencePaths(baseDir: string, filePath: 
 
   if (sessionDir) {
     companions.add(path.join(sessionDir, "state.json"));
-    const agentsDir = path.join(sessionDir, "agents");
-    try {
-      for (const entry of await fs.readdir(agentsDir, { withFileTypes: true })) {
-        if (entry.isDirectory() && entry.name !== "main") {
-          companions.add(path.join(agentsDir, entry.name, "wire.jsonl"));
-        }
-      }
-    } catch {}
   }
 
   try {
@@ -54,7 +55,10 @@ export const kimiAdapter: PlatformAdapter = {
   supportTier: "experimental",
   sessionTargeting: "file",
   projectionBoundary: "source",
-  getDefaultBaseDirCandidates: (options) => [path.join(options.homeDir ?? "", ".kimi-code")],
+  getDefaultBaseDirCandidates: (options) => [
+    (options.env ?? process.env).KIMI_CODE_HOME?.trim() || path.join(options.homeDir ?? "", ".kimi-code"),
+    ...kimiWorkHomes(options),
+  ],
   getSourceRoots: (baseDir) => listKimiSourceRoots(baseDir),
   matchesSourceFile: (filePath) => resolveKimiSessionDir(filePath) !== undefined,
   getCompanionEvidencePaths: (baseDir, filePath) => listKimiCompanionEvidencePaths(baseDir, filePath),

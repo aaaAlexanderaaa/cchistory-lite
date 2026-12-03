@@ -4,6 +4,7 @@ import { USAGE_DIGEST_SCHEMA, type UsageDigestV1 } from "@cchistory/domain";
 import {
   CALENDAR_OTHER_COLOR_SLOT,
   MAX_CALENDAR_DAYS,
+  addModelUsageToCostBreakdown, createEmptyCostBreakdown,
   allocateBrickBarCells,
   allocateBrickColumnSlots,
   buildUsageCalendar,
@@ -391,4 +392,21 @@ test("allocateBrickBarCells splits 3x1 (24-step) and 2x1 (16-step) bars with <=2
     ),
     [0, 0, 1],
   );
+});
+
+test("one-hour cache writes, recorded costs and turn granularity survive digest rotation", () => {
+  const row = makeRow({ model: "claude-sonnet-4-6", input_tokens: 0, cache_read_input_tokens: 0,
+    cache_creation_input_tokens: 3000, cache_creation_1h_input_tokens: 2000, output_tokens: 0,
+    non_reasoning_output_tokens: 0, total_tokens: 3000, usage_scope: "turn", is_call_event: false });
+  const digest = buildUsageDigestV1({ hostId: "test", originLabel: "test", collectedAt: row.created_at!,
+    rows: [row, { ...row, reported_cost_usd: 0.0045 }] });
+  const { rows } = mergeUsageSourcesToRows({ digests: [{ digest: parseUsageDigestInput(digest), filePath: "rotation" }] });
+  assert.equal(rows.length, 2);
+  const cost = createEmptyCostBreakdown();
+  for (const restored of rows) {
+    assert.equal(restored.usage_scope, "turn");
+    assert.equal(restored.context_input_tokens, undefined);
+    addModelUsageToCostBreakdown(cost, restored.model, restored);
+  }
+  assert.ok(Math.abs(cost.list_cost_usd - (0.00375 + 0.012 + 0.0045)) < 1e-10);
 });

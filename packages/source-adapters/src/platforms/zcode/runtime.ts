@@ -1,5 +1,8 @@
 import { readBudgetedSqliteRows, SQLITE_ROW_OVERHEAD_BYTES, type SourceReadBudget } from "../../core/read-budget.js";
 import { encodeRecordValue as encodeRecord } from "../../core/decoded-record.js";
+import { zcodeModel, normalizeZcodeTokenUsage } from "./usage.js";
+import { mergeZcodeStoreGenerations } from "./migration.js";
+import { openCodeSessionReaders } from "../opencode/sqlite.js";
 import { DatabaseSync } from "node:sqlite";
 import { maxIso } from "@cchistory/domain";
 import type { SourcePlatform } from "@cchistory/domain";
@@ -13,6 +16,7 @@ interface TokenUsageLike {
   output_tokens?: number;
   reasoning_output_tokens?: number;
   total_tokens?: number;
+  reported_cost_usd?: number;
   model?: string;
 }
 
@@ -87,18 +91,29 @@ export function* iterateZcodeSqliteSeeds(
   const db = new DatabaseSync(filePath, { readOnly: true });
   try {
     db.exec("BEGIN");
+    const v2Sessions = tableExists(db, "session_message") && tableExists(db, "session_part")
+      ? openCodeSessionReaders(db, filePath, { platform: "zcode", targetSessionRefs, budget })
+      : new Map<string, () => ExtractedSessionSeed | undefined>();
     if (!tableExists(db, "session") || !tableExists(db, "message") || !tableExists(db, "part")) {
-      return undefined;
+      for (const read of v2Sessions.values()) {
+        const seed = read();
+        if (seed) yield seed;
+      }
+      return;
     }
 
     const targetIds = targetSessionRefs.map((ref) => ref.replace(/^sess:zcode:/u, ""));
     const placeholders = targetIds.map(() => "?").join(", ");
+    const columns = new Set(db.prepare("PRAGMA table_info(session)").all().map(row => row.name));
+    const sessionColumns = ["id", "parent_id", "directory", "path", "title", "task_type", "time_created", "time_updated", "time_archived", "trace_id"]
+      .filter(column => columns.has(column));
+    const originalMessage = db.prepare("SELECT 1 FROM message WHERE id = ? LIMIT 1");
     const sessionRows = readBudgetedSqliteRows(db, `
-      SELECT id, parent_id, directory, path, title, task_type, time_created, time_updated, time_archived, trace_id
+      SELECT ${sessionColumns.join(", ")}
       FROM session
       ${targetIds.length > 0 ? `WHERE id IN (${placeholders})` : ""}
       ORDER BY time_created, id
-    `, ["id", "parent_id", "directory", "path", "title", "task_type", "time_created", "time_updated", "time_archived", "trace_id"], targetIds, budget, `${filePath}:session`) as unknown as ZcodeSessionRow[];
+    `, sessionColumns, targetIds, budget, `${filePath}:session`) as unknown as ZcodeSessionRow[];
     let locator = "rowid";
     try { db.prepare("SELECT rowid FROM part LIMIT 0"); } catch { locator = "id"; }
     const partColumns = ["id", "message_id", "session_id", "time_created", "time_updated", "data"];
@@ -151,12 +166,21 @@ export function* iterateZcodeSqliteSeeds(
             budget?.admit(Number(entry.native_bytes), `${filePath}:part:${messageId}`);
             return readPart.get(entry.native_locator!) as unknown as ZcodePartRow;
           }),
+          id => Boolean(originalMessage.get(id)),
           relationByChildSessionId,
           relationsByParentSessionId,
           targetIdSet,
           helpers,
           retainRawRecords,
         );
+      if (seed) {
+        const current = v2Sessions.get(id)?.();
+        yield current ? mergeZcodeStoreGenerations(seed, current, retainRawRecords) : seed;
+        v2Sessions.delete(id);
+      }
+    }
+    for (const read of v2Sessions.values()) {
+      const seed = read();
       if (seed) yield seed;
     }
   } finally {
@@ -169,6 +193,7 @@ function buildZcodeSessionSeed(
   session: ZcodeSessionRow,
   messages: readonly ZcodeMessageRow[],
   readParts: (messageId: string) => ZcodePartRow[],
+  originalMessageExists: (id: string) => boolean,
   relationByChildSessionId: Map<string, ZcodeSessionTaskLinkRow>,
   relationsByParentSessionId: Map<string, ZcodeSessionTaskLinkRow[]>,
   targetIds: ReadonlySet<string>,
@@ -236,7 +261,7 @@ function buildZcodeSessionSeed(
   let latestActivityAt = updatedAt;
   for (const message of messages) {
     const messageParts = readParts(helpers.asString(message.id) ?? "");
-    const messageRecord = buildZcodeMessageRecord(message, messageParts, workingDirectory, helpers, retainRawRecords);
+    const messageRecord = buildZcodeMessageRecord(message, messageParts, workingDirectory, helpers, retainRawRecords, originalMessageExists);
     if (!messageRecord) {
       continue;
     }
@@ -269,12 +294,13 @@ function buildZcodeMessageRecord(
   defaultWorkingDirectory: string | undefined,
   helpers: ZcodeRuntimeHelpers,
   retainRawRecords: boolean,
+  originalMessageExists: (id: string) => boolean,
 ): ExtractedSessionSeed["records"][number] | undefined {
   const messageId = helpers.asString(message.id);
   const parsedMessage = parseJsonObject(helpers.asString(message.data), helpers);
   const role = helpers.asString(parsedMessage.role);
   const content: Record<string, unknown>[] = [];
-  let usage: TokenUsageLike | undefined = normalizeZcodeTokenUsage(parsedMessage.tokens, parsedMessage, helpers);
+  let usage: TokenUsageLike | undefined = normalizeZcodeTokenUsage(parsedMessage.tokens, parsedMessage);
   let stopReason = helpers.asString(parsedMessage.finish);
 
   for (const part of parts) {
@@ -304,7 +330,7 @@ function buildZcodeMessageRecord(
       continue;
     }
     if (partType === "step-finish") {
-      usage = normalizeZcodeTokenUsage(parsedPart.tokens, parsedMessage, helpers) ?? usage;
+      usage ??= normalizeZcodeTokenUsage(parsedPart.tokens, parsedMessage);
       stopReason = helpers.asString(parsedPart.reason) ?? stopReason;
     }
   }
@@ -324,9 +350,12 @@ function buildZcodeMessageRecord(
     normalizeZcodePath(helpers.asString(pathInfo?.cwd), helpers) ??
     normalizeZcodePath(helpers.asString(envInfo?.cwd), helpers) ??
     defaultWorkingDirectory;
-  const model =
-    helpers.asString(parsedMessage.modelID) ??
-    (helpers.isObject(parsedMessage.model) ? helpers.asString(parsedMessage.model.modelID) : undefined);
+  const model = zcodeModel(parsedMessage);
+  const metadata = helpers.isObject(parsedMessage.metadata) ? parsedMessage.metadata : undefined;
+  const forkOrigin = helpers.isObject(metadata?.forkOrigin) ? metadata.forkOrigin : undefined;
+  const original = helpers.asString(forkOrigin?.messageId) ?? helpers.asString(forkOrigin?.messageID);
+  if (original && original !== messageId && originalMessageExists(original)) usage = undefined;
+
 
   return {
     pointer: `message:${messageId ?? observedAt}`,
@@ -377,30 +406,6 @@ function normalizeZcodeToolPart(
     });
   }
   return entries;
-}
-
-function normalizeZcodeTokenUsage(
-  rawTokens: unknown,
-  parsedMessage: Record<string, unknown>,
-  helpers: ZcodeRuntimeHelpers,
-): TokenUsageLike | undefined {
-  if (!helpers.isObject(rawTokens)) {
-    return undefined;
-  }
-  const cache = helpers.isObject(rawTokens.cache) ? rawTokens.cache : undefined;
-  const usage: TokenUsageLike = {
-    input_tokens: helpers.asNumber(rawTokens.input),
-    output_tokens: helpers.asNumber(rawTokens.output),
-    reasoning_output_tokens: helpers.asNumber(rawTokens.reasoning),
-    total_tokens: helpers.asNumber(rawTokens.total),
-    cache_read_input_tokens: helpers.asNumber(cache?.read),
-    cache_creation_input_tokens: helpers.asNumber(cache?.write),
-    model:
-      helpers.asString(parsedMessage.modelID) ??
-      (helpers.isObject(parsedMessage.model) ? helpers.asString(parsedMessage.model.modelID) : undefined),
-  };
-  const hasUsage = Object.entries(usage).some(([key, value]) => key !== "model" && typeof value === "number");
-  return hasUsage ? usage : undefined;
 }
 
 function parseJsonObject(rawJson: string | undefined, helpers: ZcodeRuntimeHelpers): Record<string, unknown> {

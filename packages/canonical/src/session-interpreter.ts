@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolvePiToolResultUsage } from "./pi-tool-usage.js";
 import { resolveCodexUsageAtoms } from "./codex-usage.js";
 import {
   buildSessionUsageEvents,
@@ -26,7 +27,8 @@ const normalizePathSeparators = (value: string): string => value.replace(/\\/g, 
 export function interpretSessionEvidence(evidence: ParsedSessionEvidence,
   options: { formatContextBodies?: boolean } = {}): SessionInterpretation {
   const { draft, fragments, records, blobs } = evidence;
-  const atoms = resolveCodexUsageAtoms(draft, evidence.atoms, fragments);
+  const atoms = draft.source_platform === "pi" || draft.source_platform === "oh_my_pi" ? resolvePiToolResultUsage(evidence) :
+    resolveCodexUsageAtoms(draft, evidence.atoms, fragments, evidence.codexForkParentFragments);
   const projectCandidates = buildProjectObservationCandidates(draft, atoms, evidence.gitProjectEvidence);
   const submission = buildSubmissionGroups(draft, atoms, evidence.edges);
   const result = buildTurnsAndContext(draft, fragments, records, blobs, atoms, submission.groups, submission.edges, options.formatContextBodies);
@@ -285,7 +287,7 @@ export function buildTurnsAndContext(
     if (atomIndex >= 0) {
       for (let atomIndexValue = atomIndex + 1; atomIndexValue < contextEndIndex; atomIndexValue += 1) {
         const atom = atoms[atomIndexValue];
-        if (!atom || currentGroupAtomSet.has(atom.id)) {
+        if (!atom || currentGroupAtomSet.has(atom.id) || atom.payload.usage_unassigned === true) {
           continue;
         }
         contextAtoms.push(atom);
@@ -537,7 +539,7 @@ function independentUsageAtoms(atoms: readonly ConversationAtom[]): Conversation
   const result: ConversationAtom[] = [];
   for (const atom of atoms) {
     const id = asString(atom.payload.independent_usage_event_id);
-    if (!id || seen.has(id) || !extractTokenUsageFromPayload(atom.payload)) continue;
+    if (!id || atom.payload.usage_unassigned === true || seen.has(id) || !extractTokenUsageFromPayload(atom.payload)) continue;
     seen.add(id);
     result.push(atom);
   }
@@ -636,6 +638,7 @@ export function buildTurnContext(
   }
 
   for (const atom of contextAtoms) {
+    if (atom.payload.usage_unassigned === true) continue;
     if (atom.content_kind === "meta_signal" && atom.payload.signal_kind === "model_signal") {
       const signalModel = asString(atom.payload.model);
       if (signalModel) {

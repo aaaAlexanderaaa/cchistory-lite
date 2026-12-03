@@ -9,6 +9,7 @@ recommendations describe the stage when they were written, not an ever-growing i
 
 | Report | Evidence and code stage |
 | --- | --- |
+| [Magpie usage comparison](2026-12-04-magpie-usage.md) | Native token and price comparisons for all 21 adapters, including request, session and gateway coverage |
 | [Gemini and Antigravity CLI storage](2026-12-01-google-cli-storage.md) | Official agy 1.5.20 binary descriptors, Gemini producer replay rules, missing roots, fixtures and authentication limits |
 | [Source compatibility research](2026-11-23-source-compatibility.md) | Pinned Tokscale format/root observations, existing-source gaps, 12 new candidates, format sharing and native acquisition boundaries |
 | [ccusage pricing and Codex accounting](2026-11-17-ccusage-accounting.md) | Pinned upstream paths, offline price sources, equal-input token reconciliation and synthetic binary comparison |

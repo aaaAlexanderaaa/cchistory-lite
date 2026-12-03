@@ -1,4 +1,5 @@
 import { createReadStream } from "node:fs";
+import { Readable } from "node:stream";
 import type { LossAuditRecord, RawRecord, SourceFragment } from "@cchistory/domain";
 import { forEachNonEmptyTrimmedLineStreaming } from "../../core/jsonl-records.js";
 import type {
@@ -31,7 +32,7 @@ export function parseGrokRecord(
     record.record_path_or_offset === "updates" ||
     record.record_path_or_offset.startsWith("updates:")
   ) {
-    return parseGrokUpdateRecord(context, record, parsed, helpers);
+    return parseGrokUpdateRecord(context, record, parsed, draft, helpers);
   }
   if (
     record.record_path_or_offset.startsWith("subagent_meta") ||
@@ -106,9 +107,11 @@ export async function collectGrokTurnCompletedUpdateRecords(input: {
   startOrdinal: number;
   createRecordId: (ordinal: number, pointer: string) => string;
   nowIso: () => string;
+  fileBuffer?: Buffer;
+  admitLineBytes?: (bytes: number) => void;
 }): Promise<RawRecord[]> {
   const records: RawRecord[] = [];
-  const stream = createReadStream(input.filePath);
+  const stream = input.fileBuffer ? Readable.from([input.fileBuffer]) : createReadStream(input.filePath);
   try {
     await forEachNonEmptyTrimmedLineStreaming(stream, (line, lineIndex) => {
       if (!line.includes("turn_completed")) return;
@@ -138,7 +141,7 @@ export async function collectGrokTurnCompletedUpdateRecords(input: {
         parseable: true,
         raw_json: line,
       });
-    });
+    }, input.admitLineBytes);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
@@ -180,47 +183,84 @@ export function interleaveGrokTurnCompletedRecords(records: RawRecord[]): RawRec
     turns.push(current);
   }
 
+  // A fork copies the parent's update prefix. Keep its chat evidence, but
+  // charge copied completions to their original session.
+  const summary = other.find(record => record.record_path_or_offset === "summary");
+  let forkTime: number | undefined;
+  if (summary) {
+    try {
+      const data = JSON.parse(summary.raw_json);
+      if (data.parent_session_id && typeof data.created_at === "string") {
+        forkTime = Math.floor(Date.parse(data.created_at) / 1000) * 1000;
+      }
+    } catch { /* The ordinary summary parser retains malformed evidence. */ }
+  }
+  const retained = completed.filter(record => !(forkTime && Date.parse(record.observed_at) < forkTime));
   const result = [...other];
-  let completedIndex = 0;
-  for (const turn of turns) {
-    const usage = completed[completedIndex];
-    const iso = usage ? grokTimestampFromRecord(usage) : undefined;
-    if (usage) completedIndex += 1;
-    const stampedTurn = turn.map((record) => iso ? { ...record, observed_at: iso } : record);
-    if (usage) {
-      attachGrokUsageToLastAssistant(stampedTurn, usage);
+  if (!completed.length) return [...result, ...chat];
+  if (turns.length !== completed.length || !turns.every(turn => turn.some(isGrokRealUserRecord))) {
+    // The two files have no common turn ID. Keep these events on the
+    // session when their positional correspondence cannot be established.
+    for (const record of retained) result.push(grokParsedHint(record, { grok_unassigned: true }));
+    return [...result, ...chat];
+  }
+  const kept = new Set(retained);
+  for (const [index, turn] of turns.entries()) {
+    const completion = completed[index]!;
+    const iso = grokTimestampFromRecord(completion);
+    const update = JSON.parse(completion.raw_json).params.update;
+    for (const entry of turn) {
+      const stamped = iso ? { ...entry, observed_at: iso } : entry;
+      result.push(update.usage ? grokParsedHint(stamped, { grok_usage_from_completion: true }) : stamped);
     }
-    result.push(...stampedTurn);
+    if (kept.has(completion)) result.push(completion);
   }
   return result;
+}
+
+function grokParsedHint(record: RawRecord, hint: Record<string, boolean>): RawRecord & { parsed_value?: Record<string, unknown> } {
+  try { return { ...record, parsed_value: { ...JSON.parse(record.raw_json), ...hint } }; }
+  catch { return record; }
 }
 
 function parseGrokUpdateRecord(
   context: FragmentBuildContextLike,
   record: RawRecord,
   parsed: Record<string, unknown>,
+  draft: SessionDraftLike,
   helpers: CommonParseRuntimeHelpers,
 ): ParseRuntimeResult {
-  const params = helpers.isObject(parsed.params) ? parsed.params : undefined;
-  const update = helpers.isObject(params?.update) ? params.update : undefined;
-  const kind = helpers.asString(update?.sessionUpdate);
-  if (kind !== "turn_completed") {
+  const update = parsed.params && helpers.isObject(parsed.params) ? parsed.params.update : undefined;
+  if (!helpers.isObject(update) || update.sessionUpdate !== "turn_completed" || !helpers.isObject(update.usage)) {
     return { fragments: [], lossAudits: [] };
   }
-  const usage = helpers.extractTokenUsage(update?.usage ?? update);
-  const timeKey = grokTimestampFromRecord(record) ?? record.observed_at ?? helpers.nowIso();
-  if (!usage) {
-    return { fragments: [], lossAudits: [] };
-  }
-  return {
-    fragments: [
-      helpers.createTokenUsageFragment(context, record, 0, timeKey, usage, helpers.normalizeStopReason(update?.stop_reason), {
+  const timeKey = grokTimestampFromRecord(record) ?? record.observed_at;
+  const modelUsage = helpers.isObject(update.usage.modelUsage) ? Object.entries(update.usage.modelUsage) : [];
+  const entries = modelUsage.length ? modelUsage : [[draft.model, update.usage] as const];
+  const fragments: SourceFragment[] = [];
+  for (const [model, counters] of entries) {
+    if (!helpers.isObject(counters)) continue;
+    const usage = grokTokenUsage(counters, helpers);
+    if (!usage) continue;
+    const seq = fragments.length;
+    fragments.push(helpers.createTokenUsageFragment(context, record, seq, timeKey,
+      { ...usage, model: model ?? usage.model }, helpers.normalizeStopReason(update.stop_reason), {
         scope: "turn",
+        ...(counters.modelCalls !== 1 ? { usage_scope: "turn" } : {}),
+        independent_usage_event_id: `${record.id}:${model ?? ""}`,
+        ...(parsed.grok_unassigned ? { usage_unassigned: true } : {}),
         source_event_type: "turn_completed",
-      }),
-    ],
-    lossAudits: [],
-  };
+      }));
+  }
+  return { fragments, lossAudits: [] };
+}
+
+function grokTokenUsage(raw: Record<string, unknown>, helpers: CommonParseRuntimeHelpers) {
+  const usage = helpers.extractTokenUsage(raw);
+  if (!usage || typeof raw.inputTokens !== "number") return usage;
+  const cache = (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0);
+  const input = Math.max(0, raw.inputTokens - cache);
+  return { ...usage, input_tokens: input, total_tokens: input + cache + (usage.output_tokens ?? 0) };
 }
 
 function isGrokTurnCompletedRecord(record: RawRecord): boolean {
@@ -253,31 +293,6 @@ function grokTimestampFromRecord(record: RawRecord): string | undefined {
 function stampGrokUpdateTime(record: RawRecord): RawRecord {
   const iso = grokTimestampFromRecord(record);
   return iso ? { ...record, observed_at: iso } : record;
-}
-
-function attachGrokUsageToLastAssistant(turn: RawRecord[], usageRecord: RawRecord): void {
-  let usage: unknown;
-  try {
-    const parsed = JSON.parse(usageRecord.raw_json) as { params?: { update?: { usage?: unknown } } };
-    usage = parsed.params?.update?.usage;
-  } catch {
-    return;
-  }
-  if (!usage || typeof usage !== "object") {
-    return;
-  }
-  for (let index = turn.length - 1; index >= 0; index -= 1) {
-    const record = turn[index];
-    if (!record) continue;
-    try {
-      const parsed = JSON.parse(record.raw_json) as Record<string, unknown>;
-      if (parsed.type !== "assistant") continue;
-      turn[index] = { ...record, raw_json: JSON.stringify({ ...parsed, usage }) };
-      return;
-    } catch {
-      continue;
-    }
-  }
 }
 
 function parseGrokSummaryRecord(
@@ -454,10 +469,11 @@ function parseGrokAssistantRecord(
     }));
   }
 
-  const usage = helpers.extractTokenUsage(parsed);
+  const usage = parsed.grok_usage_from_completion ? undefined : grokTokenUsage(helpers.isObject(parsed.usage) ? parsed.usage : parsed, helpers);
   if (usage) {
     fragments.push(helpers.createTokenUsageFragment(context, record, fragments.length, timeKey, usage, undefined, {
-      scope: "turn",
+      scope: "call",
+      independent_usage_event_id: record.id,
       source_event_type: "assistant",
     }));
   }

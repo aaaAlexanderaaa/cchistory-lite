@@ -1,0 +1,2 @@
+{"timestamp":"2026-12-01T09:00:00Z","type":"session","version":1,"id":"pi-usage-child","cwd":"/workspace/pi","parentSession":"/original/sessions/bucket/2026-12-01T09-00-00_pi-usage-parent.jsonl"}
+{"timestamp":"2026-12-01T09:00:01Z","type":"message","id":"x","message":{"role":"assistant","model":"gpt-5-mini","content":"Ready.","usage":{"input":8,"output":2,"cost":{"total":0.25}}}}

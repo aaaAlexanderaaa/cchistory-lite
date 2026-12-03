@@ -55,30 +55,31 @@ test("Codex accounting keeps text-less calls, compactions and call timestamps in
   const breakdown = snapshot.getUsageBreakdown({ filters: { timezone: "UTC" },
     time_dimension: "day", matrix_dimensions: ["model", "day"] });
   assert.equal(breakdown.overview.total_turns, 1);
-  assert.equal(breakdown.overview.total_tokens, 200312);
-  assert.equal(breakdown.overview.usage_event_count, 8);
+  assert.equal(breakdown.overview.total_tokens, 201410);
+  assert.equal(breakdown.overview.usage_event_count, 9);
   const reference = JSON.parse(await readFile(path.join(mockDataRoot, "fixtures/ccusage-20.0.51.json"), "utf8"));
+  // ccusage omits the standalone normal-request-copy response (999 input, 99 output).
   assert.deepEqual({ inputTokens: breakdown.overview.total_input_tokens,
     cacheReadTokens: breakdown.overview.total_cache_read_input_tokens,
     outputTokens: breakdown.overview.total_output_tokens,
     reasoningOutputTokens: breakdown.overview.total_reasoning_output_tokens,
     totalTokens: breakdown.overview.total_tokens }, {
-    inputTokens: reference.totals.inputTokens, cacheReadTokens: reference.totals.cacheReadTokens,
-    outputTokens: reference.totals.outputTokens, reasoningOutputTokens: reference.totals.reasoningOutputTokens,
-    totalTokens: reference.totals.totalTokens,
+    inputTokens: reference.totals.inputTokens + 999, cacheReadTokens: reference.totals.cacheReadTokens,
+    outputTokens: reference.totals.outputTokens + 99, reasoningOutputTokens: reference.totals.reasoningOutputTokens + 2,
+    totalTokens: reference.totals.totalTokens + 1098,
   });
-  assert.ok(Math.abs(breakdown.overview.cost!.list_cost_usd - reference.totals.costUSD) < 1e-10);
+  assert.ok(Math.abs(breakdown.overview.cost!.list_cost_usd - reference.totals.costUSD - 0.001494) < 1e-10);
   assert.deepEqual(breakdown.by_time.rows.map(row => [row.key, row.total_tokens]), [
-    ["2026-11-16", 120], ["2026-11-17", 200192],
+    ["2026-11-16", 120], ["2026-11-17", 201290],
   ]);
-  assert.ok(Math.abs(breakdown.overview.cost!.list_cost_usd - 0.3505255) < 1e-10);
+  assert.ok(Math.abs(breakdown.overview.cost!.list_cost_usd - 0.3520195) < 1e-10);
   for (const rows of [breakdown.by_model.rows, breakdown.by_project.rows, breakdown.by_source.rows, breakdown.by_time.rows, breakdown.matrix!.rows]) {
-    assert.equal(rows.reduce((sum, row) => sum + row.total_tokens, 0), 200312);
+    assert.equal(rows.reduce((sum, row) => sum + row.total_tokens, 0), 201410);
     assert.ok(Math.abs(rows.reduce((sum, row) => sum + row.cost!.list_cost_usd, 0) - breakdown.overview.cost!.list_cost_usd) < 1e-10);
   }
   assert.ok(Math.abs(breakdown.model_resolutions.reduce((sum, row) => sum + row.list_cost_usd, 0) - breakdown.overview.cost!.list_cost_usd) < 1e-10);
   const filtered = snapshot.getUsageOverview({ timezone: "UTC", after_date: "2026-11-17" });
-  assert.equal(filtered.total_tokens, 200192);
+  assert.equal(filtered.total_tokens, 201290);
   const noUser = snapshot.listResolvedSessions().find(session => session.source_session_id === "codex-no-user")!;
   assert.equal(noUser.turn_count, 0);
   assert.deepEqual(noUser.usage_events!.map(event => event.turn_id), [null, null]);
@@ -2569,7 +2570,7 @@ test("Hermes delegated children stay in the parent family while compression cont
       snapshot.listSessionRelatedWork(parent.id).some((entry) =>
         entry.relation_kind === "delegated_session" && entry.child_session_ref?.includes("sess_fixture_hermes_child")),
     );
-    assert.equal(snapshot.getUsageOverview({ timezone: "UTC" }).total_tokens, 3_828);
+    assert.equal(snapshot.getUsageOverview({ timezone: "UTC" }).total_tokens, 4_408);
     const breakdown = snapshot.getUsageBreakdown({
       filters: { timezone: "UTC" },
       time_dimension: "day",
@@ -2740,4 +2741,98 @@ test("Pi family projection keeps call-granularity usage and task-child lineage",
       entry.relation_kind === "delegated_session" && entry.child_session_ref?.includes("omp-fixture-task")),
     "targeted OMP parent read keeps delegated task child resolvable",
   );
+});
+
+test("Codex matches delayed response records, revisions and fork prefixes across packed and plain rollouts", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cchistory-codex-packed-"));
+  try {
+    const fixtures = path.join(mockDataRoot, "fixtures/codex-usage-overlap");
+    const active = path.join(root, "sessions", "2026", "12", "01");
+    const archive = path.join(root, "archived_sessions");
+    await mkdir(active, { recursive: true });
+    await mkdir(archive);
+    const { zstdCompressSync } = await import("node:zlib");
+    for (const name of ["parent", "fork", "requests"]) {
+      const raw = await readFile(path.join(fixtures, `${name}.jsonl`));
+      const file = `rollout-${name}.jsonl`;
+      await writeFile(path.join(archive, file + ".zst"), zstdCompressSync(raw));
+      if (name === "parent") await writeFile(path.join(active, file), raw);
+    }
+    const snap = await scanLiteHistory({ homeDir: root, sourceRefs: ["codex"], sourceRoots: [{ sourceRef: "codex", baseDir: root }],
+      directoryScope: "/workspace/overlap", contextMode: "none" });
+    assert.deepEqual(snap.projectionIssues, []);
+    assert.equal(snap.getReadStatus().loss_warning_count, 0);
+    const overview = snap.getUsageOverview({ timezone: "UTC" });
+    assert.equal(overview.total_tokens, 341);
+    assert.equal(overview.usage_event_count, 8);
+    assert.equal(overview.total_cache_creation_input_tokens, 62);
+    const requests = snap.listResolvedSessions().find(session => session.source_session_id === "overlap-requests")!;
+    assert.equal(requests.usage_events?.find(event => event.token_usage.total_tokens === 66)?.model, "gpt-6.1-terra");
+    const fork = snap.listResolvedSessions().find(session => session.source_session_id === "overlap-fork")!;
+    assert.deepEqual(fork.usage_events?.map(event => event.token_usage.total_tokens), [22]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("Pi reconciles a subagent tool result with the independently readable transcript", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cchistory-pi-tool-"));
+  try {
+    await cp(path.join(mockDataRoot, "fixtures/pi-tool-usage"), root, { recursive: true });
+    const sessionDir = path.join(root, "sessions/bucket");
+    const stem = "2026-12-01T09-00-00_pi-usage-parent";
+    const childDir = path.join(sessionDir, stem);
+    for (const hasChild of [true, false]) {
+      if (!hasChild) await rm(childDir, { recursive: true });
+      for (const platform of ["pi", "oh_my_pi"] as const) {
+        const snapshot = await scanLiteHistory({ homeDir: root, sourceRefs: [platform],
+          sourceRoots: [{ sourceRef: platform, baseDir: root }], contextMode: "none" });
+        assert.deepEqual(snapshot.projectionIssues, []);
+        const overview = snapshot.getUsageOverview({ timezone: "UTC" });
+        assert.equal(overview.total_tokens, 40);
+        assert.equal(overview.usage_event_count, hasChild ? 3 : 2);
+        assert.ok(Math.abs(overview.cost!.list_cost_usd - 1.00006875) < 1e-10);
+        if (hasChild) {
+          const child = snapshot.listResolvedSessions().find(session => session.source_session_id === "pi-usage-child")!;
+          assert.equal(child.usage_events![0]!.token_usage.total_tokens, 10);
+        }
+      }
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("Codex discovers CODEX_HOME, sibling account homes and nested profiles and isolates explicit roots", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cchistory-codex-accounts-"));
+  try {
+    const homeDir = path.join(root, "home");
+    const external = path.join(root, "stores", "primary");
+    const alternate = path.join(homeDir, ".codex-profiles", "work");
+    const sibling = path.join(root, "stores", "codex-personal");
+    const primary = path.join(homeDir, ".codex");
+    const sample = await readFile(path.join(mockDataRoot, "fixtures/codex-accounting/no-user.jsonl"), "utf8");
+    const { zstdCompressSync } = await import("node:zlib");
+    for (const [index, target] of [external, primary, alternate, sibling].entries()) {
+      const activeDir = path.join(target, "sessions", "2026");
+      const archive = path.join(target, "archived_sessions");
+      await mkdir(activeDir, { recursive: true });
+      await mkdir(archive);
+      const data = sample.replaceAll("codex-no-user", `account-${index}`);
+      await writeFile(path.join(activeDir, `rollout-${index}.jsonl`), data);
+      await writeFile(path.join(archive, `rollout-${index}.jsonl.zst`), zstdCompressSync(data));
+    }
+    await symlink(primary, path.join(homeDir, ".codex-alias"), "junction");
+    const scan = (env?: NodeJS.ProcessEnv, baseDir?: string) => scanLiteHistory({
+      homeDir, env, sourceRefs: ["codex"], contextMode: "none",
+      ...(baseDir ? { sourceRoots: [{ sourceRef: "codex", baseDir }] } : {}),
+    });
+    for (const [env, baseDir, expected] of [
+      [{ CODEX_HOME: external }, undefined, 4],
+      [undefined, undefined, 2],
+      [{ CODEX_HOME: "relative" }, undefined, 2],
+      [{ CODEX_HOME: external }, alternate, 1],
+    ] as const) {
+      const snapshot = await scan(env, baseDir);
+      assert.deepEqual(snapshot.projectionIssues, []);
+      assert.equal(snapshot.listResolvedSessions().length, expected);
+      assert.equal(snapshot.getUsageOverview({ timezone: "UTC" }).total_tokens, 22 * expected);
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

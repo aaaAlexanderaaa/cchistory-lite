@@ -241,7 +241,7 @@ export function deriveSourceNativeProjectRef(source: SourceDefinition, filePath:
     }
   }
   if (source.platform === "grok") {
-    const sessionIndex = parts.findIndex((part, index) => part === "chat_history.jsonl" && index >= 2);
+    const sessionIndex = parts.findIndex((part, index) => (part === "chat_history.jsonl" || part === "updates.jsonl") && index >= 2);
     if (sessionIndex >= 2) {
       return parts[sessionIndex - 2];
     }

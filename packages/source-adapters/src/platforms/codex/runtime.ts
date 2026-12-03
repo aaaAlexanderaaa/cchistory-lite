@@ -78,8 +78,12 @@ export function parseCodexRecord(
       fragments.push(
         helpers.createFragment(context, record, fragments.length, "model_signal", timeKey, {
           model: helpers.asString(payload.model),
+          turn_id: helpers.asString(payload.turn_id),
         }),
       );
+    }
+    if (helpers.asString(payload.turn_id) && !fragments.some(fragment => fragment.payload.turn_id)) {
+      fragments.push(createCodexEventMetaFragment(context, record, fragments.length, timeKey, type, payload, helpers));
     }
     return { fragments, lossAudits };
   }
@@ -235,28 +239,28 @@ export function parseCodexRecord(
     }
   }
 
-  if (type === "token_usage_record" && helpers.isObject(parsed.payload)) {
+  if ((type === "token_usage_record" || type === "compacted") && helpers.isObject(parsed.payload)) {
     const payload = parsed.payload;
-    const usage = helpers.extractTokenUsage(payload.usage);
-    fragments.push(helpers.createFragment(context, record, 0, "unknown", timeKey, {
-      signal_kind: "codex_request_usage",
-      source_event_type: type,
-      response_id: helpers.asString(payload.response_id),
-      token_usage: usage,
-      thread_token_usage: helpers.extractTokenUsage(payload.thread_token_usage),
-      model: helpers.asString(payload.model),
-      inherited: isInheritedCodexRecord(record, draft),
-    }));
-    return { fragments, lossAudits };
-  }
-
-  if (type === "compacted" && helpers.isObject(parsed.payload)) {
-    const payload = parsed.payload;
+    const request = type === "token_usage_record" ? payload : payload.latest_token_usage_record;
+    if (helpers.isObject(request) && (type === "token_usage_record" ||
+        (request.response_id && request.response_id === payload.compaction_response_id))) {
+      fragments.push(helpers.createFragment(context, record, 0, "unknown", timeKey, {
+        signal_kind: "codex_request_usage",
+        source_event_type: "token_usage_record",
+        response_id: helpers.asString(request.response_id),
+        turn_id: helpers.asString(request.turn_id),
+        token_usage: helpers.extractTokenUsage(request.usage),
+        thread_token_usage: helpers.extractTokenUsage(request.thread_token_usage),
+        model: helpers.asString(request.model),
+        inherited: isInheritedCodexRecord(record, draft) && parsed.ordinal === undefined,
+      }));
+    }
+    if (type === "token_usage_record") return { fragments, lossAudits };
     fragments.push(
       createCodexLifecycleEventFragment(
         context,
         record,
-        0,
+        fragments.length,
         timeKey,
         helpers.asString(payload.type) ?? type,
         payload,
@@ -280,6 +284,11 @@ export function parseCodexRecord(
     const payload = parsed.payload;
     const eventType = helpers.asString(payload.type) ?? "unknown";
     if (eventType === "token_count") {
+      const last = helpers.isObject(payload.info) ? payload.info.last_token_usage : undefined;
+      // A paginated restore writes the old context size in total_tokens even
+      // when all billed components are explicitly zero.
+      const emptyCheckpoint = helpers.isObject(last) && last.input_tokens === 0 && last.output_tokens === 0 &&
+        !last.cached_input_tokens && !last.cache_write_input_tokens;
       const usage = helpers.extractTokenUsage(payload.info ?? payload);
       const cumulativeUsage = helpers.extractCumulativeTokenUsage(payload.info ?? payload);
       if (usage || cumulativeUsage) {
@@ -289,8 +298,9 @@ export function parseCodexRecord(
             source_event_type: "token_count",
             cumulative_token_usage: cumulativeUsage,
             checkpoint_usage_present: usage !== undefined,
+            empty_checkpoint: emptyCheckpoint,
             model: helpers.asString(payload.model) ?? (helpers.isObject(payload.info) ? helpers.asString(payload.info.model) : undefined),
-            inherited: isInheritedCodexRecord(record, draft),
+            inherited: isInheritedCodexRecord(record, draft) && parsed.ordinal === undefined,
           }),
         );
         return { fragments, lossAudits };
@@ -378,8 +388,15 @@ export function parseCodexRecord(
       return { fragments, lossAudits };
     }
 
+    if (eventType === "thread_settings_applied" && helpers.isObject(payload.thread_settings)) {
+      const model = helpers.asString(payload.thread_settings.model);
+      if (model) {
+        draft.model = model;
+        fragments.push(helpers.createFragment(context, record, fragments.length, "model_signal", timeKey, { model }));
+      }
+    }
     if (isCodexLifecycleEventType(eventType)) {
-      fragments.push(createCodexLifecycleEventFragment(context, record, 0, timeKey, eventType, payload, helpers));
+      fragments.push(createCodexLifecycleEventFragment(context, record, fragments.length, timeKey, eventType, payload, helpers));
       return { fragments, lossAudits };
     }
   }

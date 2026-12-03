@@ -70,6 +70,14 @@ export interface ParsedStatsArgs {
   booleans: Set<string>;
 }
 
+/** A slot filter includes each of its native roots, while an instance reference selects one. */
+export function resolveSourceFilterIds(
+  snapshot: LiveHistorySnapshot, ref: string, requireSource: (snapshot: LiveHistorySnapshot, ref: string) => SourceStatus,
+): string[] {
+  const roots = snapshot.listSources().filter(source => source.slot_id === ref || source.platform === ref);
+  return roots.length ? roots.map(source => source.id) : [requireSource(snapshot, ref).id];
+}
+
 export interface StatsCommandDeps {
   UsageError: new (message: string, code?: string) => Error;
   requireSource: (snapshot: LiveHistorySnapshot, ref: string) => SourceStatus;
@@ -494,8 +502,8 @@ export async function runStatsCommand(options: {
   });
 
   const rawSourceRefs = parsed.values.get("source") ?? [];
-  const sourceIds = rawSourceRefs.map((ref) => {
-    if (snapshot && !useMergedDataset) return requireSource(snapshot, ref).id;
+  const sourceIds = rawSourceRefs.flatMap((ref) => {
+    if (snapshot && !useMergedDataset) return resolveSourceFilterIds(snapshot, ref, requireSource);
     if (snapshot) {
       const matched = snapshot
         .listSources()

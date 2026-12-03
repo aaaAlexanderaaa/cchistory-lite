@@ -10,7 +10,7 @@ import type { ReadStatus } from "./conversation-evidence.js";
 
 export const USAGE_DIGEST_SCHEMA = "cchistory-lite-usage-digest/v1";
 
-export type UsageDigestGranularity = "call" | "session" | "day";
+export type UsageDigestGranularity = "call" | "turn" | "session" | "day";
 
 export interface UsageDigestSourceDictEntry {
   /** Native adapter slot or external platform id (e.g. "codex", "antigravity", "openrouter"). */
@@ -32,7 +32,7 @@ export interface UsageDigestProjectDictEntry {
  *   1: model_idx (index into digest.models)
  *   2: role_code (0 = main, 1 = subagent, 2 = custom_agent)
  *   3: agent_idx (-1 if none, else index into digest.agents)
- *   4: scope_code (0 = call, 1 = session, 2 = day)
+ *   4: scope_code (0 = call, 1 = session, 2 = day, 3 = turn)
  *   5: turn_key (opaque/hashed turn id or null)
  *   6: input_tokens
  *   7: cache_read_input_tokens
@@ -40,38 +40,25 @@ export interface UsageDigestProjectDictEntry {
  *   9: output_tokens
  *  10: reasoning_output_tokens
  *  11: total_tokens
- *  12: reported_cost_usd (optional, for external billing sources)
+ *  12: reported_cost_usd (optional)
+ *  13: cache_creation_1h_input_tokens (optional subset of cache writes)
  */
-export type UsageDigestEventTuple =
-  | [
-      timestamp_ms: number,
-      model_idx: number,
-      role_code: 0 | 1 | 2,
-      agent_idx: number,
-      scope_code: 0 | 1 | 2,
-      turn_key: string | null,
-      input_tokens: number,
-      cache_read_input_tokens: number,
-      cache_creation_input_tokens: number,
-      output_tokens: number,
-      reasoning_output_tokens: number,
-      total_tokens: number,
-    ]
-  | [
-      timestamp_ms: number,
-      model_idx: number,
-      role_code: 0 | 1 | 2,
-      agent_idx: number,
-      scope_code: 0 | 1 | 2,
-      turn_key: string | null,
-      input_tokens: number,
-      cache_read_input_tokens: number,
-      cache_creation_input_tokens: number,
-      output_tokens: number,
-      reasoning_output_tokens: number,
-      total_tokens: number,
-      reported_cost_usd: number | null,
-    ];
+export type UsageDigestEventTuple = [
+  timestamp_ms: number,
+  model_idx: number,
+  role_code: 0 | 1 | 2,
+  agent_idx: number,
+  scope_code: 0 | 1 | 2 | 3,
+  turn_key: string | null,
+  input_tokens: number,
+  cache_read_input_tokens: number,
+  cache_creation_input_tokens: number,
+  output_tokens: number,
+  reasoning_output_tokens: number,
+  total_tokens: number,
+  reported_cost_usd?: number | null,
+  cache_creation_1h_input_tokens?: number,
+];
 
 export interface UsageDigestSessionEntry {
   /** Index into digest.sources. */
@@ -111,6 +98,7 @@ export interface UsageDigestFlatEntry {
   input_tokens?: number;
   cache_read_input_tokens?: number;
   cache_creation_input_tokens?: number;
+  cache_creation_1h_input_tokens?: number;
   output_tokens?: number;
   reasoning_output_tokens?: number;
   total_tokens?: number;

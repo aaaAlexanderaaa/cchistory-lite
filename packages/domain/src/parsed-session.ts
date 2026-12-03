@@ -36,6 +36,8 @@ export interface GitProjectEvidence {
 export interface TokenUsageMetrics {
   input_tokens?: number;
   cache_read_input_tokens?: number;
+  cache_creation_1h_input_tokens?: number;
+  reported_cost_usd?: number;
   cache_creation_input_tokens?: number;
   cached_input_tokens?: number;
   output_tokens?: number;
@@ -54,6 +56,8 @@ export interface ParsedSessionEvidence {
   readonly fragments: readonly SourceFragment[];
   readonly atoms: readonly ConversationAtom[];
   readonly edges: readonly AtomEdge[];
+  readonly piSessionAtomsByFile?: ReadonlyMap<string, readonly ConversationAtom[]>;
+  readonly codexForkParentFragments?: readonly SourceFragment[];
   readonly gitProjectEvidence?: Readonly<GitProjectEvidence>;
 }
 

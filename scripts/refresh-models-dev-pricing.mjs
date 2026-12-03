@@ -181,6 +181,7 @@ export const MODEL_PRICING_CATALOG_SOURCES = ${JSON.stringify(sources)} as const
 
 /** Default aliases for tool-internal model IDs (e.g. Antigravity codenames). */
 export const DEFAULT_MODEL_ALIASES: Readonly<Record<string, string>> = {
+  "kimi-code/k3": "kimi-k3",
   "gemini-pro-orchestrator": "gemini-4-carbon",
   "gemini-flash-worker-agy": "gemini-4-hydrogen",
   "gemini-pro": "gemini-4-carbon",

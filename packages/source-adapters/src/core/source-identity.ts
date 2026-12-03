@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { SourcePlatform, StageKind } from "@cchistory/domain";
 import { stableId } from "@cchistory/domain";
+import { kimiAgentSessionId } from "../platforms/kimi.js";
 import { getPlatformAdapter } from "../platforms/registry.js";
 import { firstNonEmptyTrimmedLineFromBuffer } from "./jsonl-records.js";
 import { asString, isObject } from "./type-guards.js";
@@ -42,20 +43,16 @@ export function extractSourceSessionId(platform: SourcePlatform, filePath: strin
   }
 
   if (platform === "kimi") {
-    const normalized = filePath.replace(/\\/gu, "/");
-    const match = normalized.match(/\/((?:session_)[^/]+)\/agents\/main\/wire\.jsonl$/u);
-    if (match?.[1]) {
-      return match[1];
-    }
+    return kimiAgentSessionId(filePath);
   }
 
   if (platform === "grok") {
     const normalized = filePath.replace(/\\/gu, "/");
-    const match = normalized.match(/\/sessions\/[^/]+\/([^/]+)\/chat_history\.jsonl$/u);
+    const match = normalized.match(/\/sessions\/[^/]+\/([^/]+)\/(?:chat_history|updates)\.jsonl$/u);
     if (match?.[1]) {
       return match[1];
     }
-    if (path.basename(filePath) === "chat_history.jsonl") {
+    if (["chat_history.jsonl", "updates.jsonl"].includes(path.basename(filePath))) {
       return path.basename(path.dirname(filePath));
     }
   }

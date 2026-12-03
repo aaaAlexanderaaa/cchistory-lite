@@ -301,6 +301,7 @@ export function mergeUsageSourcesToRows(options: MergeUsageSourcesOptions): {
           input_tokens: inTok,
           cache_read_input_tokens: crTok,
           cache_creation_input_tokens: cwTok,
+          cache_creation_1h_input_tokens: Math.min(cwTok, nonNeg(tuple[13] ?? 0)),
           cached_input_tokens: tokenParts.cachedTok,
           output_tokens: outTok,
           reasoning_output_tokens: reasTok,

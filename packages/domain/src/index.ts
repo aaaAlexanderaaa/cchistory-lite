@@ -671,8 +671,8 @@ export interface SessionUsageEvent {
   created_at: string;
   model?: string;
   token_usage: TokenUsageSummary;
-  /** Native attribution scope: "call" (default) for per-API-call events, "session" for session/model aggregates. */
-  usage_scope?: "call" | "session";
+  /** A single API call (default), a turn/model total, or a session/model total. */
+  usage_scope?: "call" | "turn" | "session";
   /** 1-based chronological sequence ordinal within the session when known. */
   seq?: number;
   stop_reason?: import("./parsed-session.js").AssistantStopReason;
@@ -840,6 +840,8 @@ export interface TurnContextSummary {
 export interface TokenUsageSummary {
   input_tokens?: number;
   cache_read_input_tokens?: number;
+  cache_creation_1h_input_tokens?: number;
+  reported_cost_usd?: number;
   cache_creation_input_tokens?: number;
   cached_input_tokens?: number;
   output_tokens?: number;

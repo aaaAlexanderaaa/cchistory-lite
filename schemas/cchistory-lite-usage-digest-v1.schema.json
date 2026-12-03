@@ -69,7 +69,7 @@
           "host_id": { "type": "string" },
           "events": {
             "type": "array",
-            "items": { "type": "array", "minItems": 12, "maxItems": 13 }
+            "items": { "type": "array", "minItems": 12, "maxItems": 14 }
           }
         }
       }
@@ -91,7 +91,7 @@
           "model": { "type": "string", "minLength": 1 },
           "role": { "enum": ["main", "subagent", "custom_agent"] },
           "agent_name": { "type": "string" },
-          "granularity": { "enum": ["call", "session", "day"] },
+          "granularity": { "enum": ["call", "session", "day", "turn"] },
           "session_id": { "type": "string" },
           "turn_id": { "type": ["string", "null"] },
           "input_tokens": { "type": "number", "minimum": 0 },
@@ -100,6 +100,7 @@
           "output_tokens": { "type": "number", "minimum": 0 },
           "reasoning_output_tokens": { "type": "number", "minimum": 0 },
           "total_tokens": { "type": "number", "minimum": 0 },
+          "cache_creation_1h_input_tokens": { "type": "number", "minimum": 0 },
           "reported_cost_usd": { "type": "number", "minimum": 0 }
         }
       }

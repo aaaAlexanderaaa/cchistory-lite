@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { cp, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { getDefaultSourcesForHost, listSourceFiles } from "../index.js";
 import { runSourceProbe } from "../probe-reference.test.js";
 import { createSourceDefinition, getRepoMockDataRoot } from "../test-helpers.js";
 import { extractAntigravitySqliteSeeds } from "./antigravity/sqlite.js";
@@ -185,4 +186,74 @@ test("Antigravity SQLite extracts subagent and top-level custom_agent execution_
     assert.equal(customSess?.execution_role, "custom_agent");
     assert.equal(customSess?.agent_name, "custom-reviewer");
   });
+});
+
+test("Antigravity transcript revisions fill missing database steps exactly once", async () => {
+  await scratch(async root => {
+    const logs = path.join(root, "brain", cases.parent_id, ".system_generated", "logs");
+    await mkdir(logs, { recursive: true });
+    const step = (index: number, output: number) => ({ step_index: index, source: "MODEL",
+      created_at: "2026-01-02T00:00:00Z", input_tokens: 10, cache_read_tokens: 5, output_tokens: output });
+    await writeFile(path.join(logs, "transcript_full.jsonl"), [
+      step(1, 5), step(20, 1), step(20, 4), { ...step(20, 0), output_tokens: undefined },
+    ].map(row => JSON.stringify(row)).join("\n"));
+    const [payload] = (await runSourceProbe({ safe_mode: true }, [source(root)])).sources;
+    const events = payload?.sessions.find(row => row.id.endsWith(cases.parent_id))?.usage_events ?? [];
+    assert.equal(events.reduce((sum, event) => sum + (event.token_usage.total_tokens ?? 0), 0), cases.parent_tokens + 19);
+    assert.ok(payload?.loss_audits.some(audit => audit.diagnostic_code === "antigravity_invalid_transcript_usage"));
+  });
+});
+
+test("Antigravity responses sharing an execution remain independent and delegated copies count once", async () => {
+  await scratch(async root => {
+    // Two-byte execution id, a generator reference, and a one-byte vendor response id.
+    function metadata(response: string, input: number) {
+      return Buffer.from([0x0a, 2, 8, 15, 0x62, 2, 65, 65, 0xa2, 1, 2, 24, 1,
+        0x4a, 7, 16, input, 24, 2, 90, 1, response.charCodeAt(0)]);
+    }
+    for (const [id, rows] of [
+      [cases.parent_id, [["a", 10], ["a", 12], ["b", 20], ["c", 3]]],
+      [cases.child_id, [["c", 3]]],
+    ] as const) {
+      const db = new DatabaseSync(path.join(root, "conversations", `${id}.db`));
+      try {
+        db.exec("DELETE FROM steps; DELETE FROM gen_metadata");
+        db.prepare("INSERT INTO gen_metadata(idx, data) VALUES (1, ?)").run(Buffer.from([10, 4, 0x9a, 1, 1, 77]));
+        const insert = db.prepare("INSERT INTO steps(idx, step_type, step_format, metadata, step_payload) VALUES (?,15,0,?,x'')");
+        for (const [idx, [response, input]] of rows.entries()) insert.run(idx, metadata(response, input));
+      } finally { db.close(); }
+    }
+    const [payload] = (await runSourceProbe({ safe_mode: true }, [source(root)])).sources;
+    const events = (id: string) => payload?.sessions.find(s => s.id.endsWith(id))?.usage_events ?? [];
+    assert.deepEqual(events(cases.parent_id).map(e => [e.model, e.token_usage.total_tokens]), [["M", 14], ["M", 22]]);
+    assert.deepEqual(events(cases.child_id).map(e => [e.model, e.token_usage.total_tokens]), [["M", 5]]);
+  });
+});
+
+test("Antigravity discovers standard, T3 and Cindy profiles with independent cascade identities", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "antigravity-profiles-"));
+  const standard = path.join(home, ".gemini", "antigravity-cli");
+  const t3 = path.join(home, ".t3", "userdata", "providers", "antigravity", "instance", "antigravity-acp");
+  const cindy = path.join(home, ".config", "CindyGlobal", "owners", "owner", "plugin-engine-accounts",
+    "_root__cindy-antigravity-acp", "agy", "account", ".gemini", "antigravity-cli");
+  const logs = (store: string) => path.join(store, "brain", cases.parent_id, ".system_generated", "logs");
+  try {
+    for (const [store, input] of [[t3, 11], [cindy, 22], [standard, 33]] as const) {
+      await mkdir(logs(store), { recursive: true });
+      await writeFile(path.join(logs(store), "transcript_full.jsonl"), JSON.stringify({
+        source: "MODEL", step_index: 42, input_tokens: input, output_tokens: 3, created_at: "2026-10-01T00:00:00Z",
+      }));
+    }
+    const host = getDefaultSourcesForHost({ homeDir: home, platform: "linux" }).find(x => x.platform === "antigravity")!;
+    assert.equal(host.base_dir, standard);
+    const [payload] = (await runSourceProbe({ safe_mode: true }, [host])).sources;
+    assert.deepEqual(payload?.sessions.map(s => s.usage_events?.[0]?.token_usage.total_tokens).sort(), [14, 25, 36]);
+    assert.equal(new Set(payload?.sessions.map(s => s.id)).size, 3);
+    await rm(standard, { recursive: true });
+    const isolated = getDefaultSourcesForHost({ homeDir: home, platform: "linux" }).find(x => x.platform === "antigravity")!;
+    assert.ok([t3, cindy].includes(isolated.base_dir));
+    const [profiles] = (await runSourceProbe({ safe_mode: true }, [isolated])).sources;
+    assert.deepEqual(profiles?.sessions.map(s => s.usage_events?.[0]?.token_usage.total_tokens).sort(), [14, 25]);
+    assert.deepEqual(await listSourceFiles("antigravity", cindy, undefined, { explicitBaseDir: true }), [path.join(logs(cindy), "transcript_full.jsonl")]);
+  } finally { await rm(home, { recursive: true, force: true }); }
 });

@@ -369,7 +369,7 @@ export function buildSessionUsageEvents(params: {
     atomIndex: number;
     atom: ConversationAtom;
     id: string;
-    usageScope: "call" | "session";
+    usageScope: "call" | "turn" | "session";
     threadKey: string;
     subagentKey?: string;
     messageId?: string;
@@ -397,7 +397,7 @@ export function buildSessionUsageEvents(params: {
     if (!id || seenCallIds.has(id) || !extractTokenUsageFromPayload(atom.payload)) continue;
     seenCallIds.add(id);
 
-    const usageScope: "call" | "session" = asString(atom.payload.scope) === "session" ? "session" : "call";
+    const usageScope = atom.payload.scope === "session" ? "session" : atom.payload.usage_scope === "turn" ? "turn" : "call";
     const messageId = asString(atom.payload.message_id);
     const coveredRaw = atom.payload.covered_step_indices;
     const coveredStepIndices = Array.isArray(coveredRaw)
@@ -424,7 +424,7 @@ export function buildSessionUsageEvents(params: {
     }
     calls.push(entry);
 
-    if (usageScope === "session") {
+    if (usageScope !== "call") {
       continue;
     }
 
@@ -564,13 +564,14 @@ export function buildSessionUsageEvents(params: {
   const turnByAtom = new Map(turns.flatMap((turn) => turn.lineage.atom_refs.map((ref) => [ref, turn.id] as const)));
   return calls.map((entry, idx): SessionUsageEvent => {
     const stopReason = extractStopReasonFromPayload(entry.atom.payload);
+    const usage = extractTokenUsageFromPayload(entry.atom.payload)!;
     return {
       id: entry.id,
-      turn_id: turnByAtom.get(entry.atom.id) ?? null,
+      turn_id: entry.atom.payload.usage_unassigned === true ? null : turnByAtom.get(entry.atom.id) ?? null,
       created_at: entry.atom.time_key,
-      model: asString(entry.atom.payload.model),
-      token_usage: extractTokenUsageFromPayload(entry.atom.payload)!,
-      ...(entry.usageScope === "session" ? { usage_scope: "session" as const } : {}),
+      model: asString(entry.atom.payload.model) ?? usage.model,
+      token_usage: usage,
+      ...(entry.usageScope !== "call" ? { usage_scope: entry.usageScope } : {}),
       seq: idx + 1,
       ...(stopReason ? { stop_reason: stopReason } : {}),
       ...(entry.subagentKey ? { subagent_key: entry.subagentKey } : {}),

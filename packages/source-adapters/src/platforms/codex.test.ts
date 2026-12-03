@@ -1110,15 +1110,15 @@ test("[codex] accounting preserves all independent calls through an append refre
     await writeFile(file, rows.slice(0, 8).join("\n") + "\n");
     const source = createSourceDefinition("src-codex-accounting", "codex", root);
     const before = (await runSourceProbe({}, [source])).sources[0]!;
-    assert.equal(before.turns[0]!.context_summary.total_tokens, 180);
+    assert.equal(before.turns[0]!.context_summary.total_tokens, 213);
     await appendFile(file, rows.slice(8).join("\n") + "\n");
     const nextTime = new Date("2030-01-01T00:00:00Z");
     await utimes(file, nextTime, nextTime);
     const refreshed = (await runSourceProbe({ previous_payloads: { [source.id]: before } }, [source])).sources[0]!;
     const fresh = (await runSourceProbe({}, [source])).sources[0]!;
-    assert.equal(refreshed.turns[0]!.context_summary.total_tokens, 200290);
+    assert.equal(refreshed.turns[0]!.context_summary.total_tokens, 201388);
     assert.deepEqual(refreshed.sessions[0]!.usage_events, fresh.sessions[0]!.usage_events);
-    assert.equal(fresh.sessions[0]!.usage_events!.length, 6);
+    assert.equal(fresh.sessions[0]!.usage_events!.length, 7);
     assert.equal(fresh.loss_audits.length, 0);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
@@ -1138,7 +1138,7 @@ test("[codex] default discovery includes archived history and explicit sessions 
     const source = getDefaultSourcesForHost({ homeDir: root }).find(source => source.platform === "codex")!;
     const all = (await runSourceProbe({}, [source])).sources[0]!;
     assert.equal(all.sessions.length, 2);
-    assert.equal(all.sessions.flatMap(session => session.usage_events ?? []).reduce((sum, event) => sum + (event.token_usage.total_tokens ?? 0), 0), 200312);
+    assert.equal(all.sessions.flatMap(session => session.usage_events ?? []).reduce((sum, event) => sum + (event.token_usage.total_tokens ?? 0), 0), 201410);
     const scoped = (await runSourceProbe({}, [{ ...source, base_dir: active }])).sources[0]!;
     assert.equal(scoped.sessions.length, 1);
     assert.equal(scoped.sessions[0]!.source_session_id, "codex-accounting");

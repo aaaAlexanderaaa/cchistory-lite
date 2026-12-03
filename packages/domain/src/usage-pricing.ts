@@ -26,6 +26,8 @@ export interface ModelTokenPrices {
   cache_read?: number;
   /** USD per 1M cache creation/write tokens. */
   cache_write?: number;
+  /** USD per 1M one-hour cache writes (Anthropic default is twice the input rate). */
+  cache_write_1h?: number;
   /** USD per 1M reasoning output tokens (defaults to `output` when omitted). */
   reasoning?: number;
   /** Whole-request rates when input (including cache) exceeds the threshold. */
@@ -34,6 +36,7 @@ export interface ModelTokenPrices {
 
 export interface ModelContextPriceTier {
   above_input_tokens: number;
+  cache_write_1h?: number;
   input?: number;
   output?: number;
   cache_read?: number;

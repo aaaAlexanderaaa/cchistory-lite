@@ -1,4 +1,5 @@
-import type { SourceReadBudget } from "./read-budget.js";
+import { decodePackedRollout, isPackedCodexRollout } from "../platforms/codex/packed-rollout.js";
+import { SourceReadBudgetExceededError, type SourceReadBudget } from "./read-budget.js";
 import type { InterpretParsedSession } from "@cchistory/domain";
 import os from "node:os";
 import path from "node:path";
@@ -42,8 +43,9 @@ import {
   collapseAntigravityUserTurnAtoms,
 } from "./utils.js";
 import { getDefaultSources, resolveSourceFormatProfile } from "./discovery.js";
+import { reconcileAntigravitySessionUsage } from "../platforms/antigravity/session-usage.js";
 import { extractAntigravityLiveSeeds } from "../platforms/antigravity/live.js";
-import { isAntigravityBrainSourceFile, isAntigravityHistoryIndexFile, isAntigravityConversationDatabase } from "../platforms/antigravity.js";
+import { antigravityTranscriptId, isAntigravityBrainSourceFile, isAntigravityHistoryIndexFile, isAntigravityConversationDatabase } from "../platforms/antigravity.js";
 import { extractCursorChatStoreSeed, clearCursorWorkspaceIndexCache } from "../platforms/cursor/runtime.js";
 import { getPlatformAdapter } from "../platforms/registry.js";
 import { isGrokBotStorePath, isGrokBotTranscriptPath, parseGrokBotAgentIdFromPath } from "../platforms/grok-bot.js";
@@ -51,6 +53,7 @@ import {
   deriveSourceFileLogicalSessionKey,
   inspectSourceFileLogicalSessionMetadata,
   SESSION_METADATA_MAX_LINE_BYTES,
+  streamBoundedJsonlLines,
 } from "./session-grouping.js";
 import {
   extractRecords,
@@ -767,7 +770,7 @@ async function* streamSingleFileInputs(
         const captureStartedAt = Date.now();
         capturedBlob = isPathBackedSqliteSourceFile(source.platform, filePath)
           ? await capturePathBackedBlob(source, host.id, filePath, captureRunId)
-          : canProcessOversizedWithoutMaterializing
+          : canProcessOversizedWithoutMaterializing || isPackedCodexRollout(source.platform, filePath)
             ? await captureBlobStreaming(source, host.id, filePath, captureRunId, options.read_budget, options.retain_raw_records === false)
             : await captureBlob(source, host.id, filePath, captureRunId, options.read_budget);
         emitProbeProgress(options, source, {
@@ -1102,7 +1105,7 @@ function isMultiSessionContainer(platform: SourcePlatform, filePath: string): bo
   const basename = path.basename(filePath);
   if (
     platform === "antigravity" &&
-    (isAntigravityHistoryIndexFile(filePath) || isAntigravityBrainSourceFile(filePath) ||
+    (antigravityTranscriptId(filePath) || isAntigravityHistoryIndexFile(filePath) || isAntigravityBrainSourceFile(filePath) ||
       isAntigravityConversationDatabase(filePath) || basename === "conversation_summaries.db")
   ) {
     return true;
@@ -2056,7 +2059,7 @@ async function processAppendedJsonlBlob(
   capturedBlob: AnyCapturedBlobInput,
   previousEntry: PreviousFileEntry,
 ): Promise<AdapterBlobResult[] | undefined> {
-  if (!isIncrementalJsonlPlatform(source.platform) || previousEntry.sessionInputs.length !== 1 || !previousEntry.tailBlob) {
+  if (isPackedCodexRollout(source.platform, filePath) || !isIncrementalJsonlPlatform(source.platform) || previousEntry.sessionInputs.length !== 1 || !previousEntry.tailBlob) {
     return undefined;
   }
   const previousTail = previousEntry.tailBlob;
@@ -2309,6 +2312,12 @@ async function processCollectedSessions(
     }
   }
 
+  const piSessionAtomsByFile = new Map<string, readonly ConversationAtom[]>();
+  for (const input of sessionsById.values()) {
+    if (input.draft.source_platform !== "pi" && input.draft.source_platform !== "oh_my_pi") continue;
+    for (const blob of input.blobs) piSessionAtomsByFile.set(blob.origin_path, input.atoms);
+  }
+  reconcileAntigravitySessionUsage([...sessionsById.values()].filter(input => input.draft.source_platform === "antigravity"));
   for (const sessionInput of sessionsById.values()) {
     if (options.retainRawRecords === false) {
       sessionInput.records = sessionInput.records.map(record => record.raw_text_retained === false ? record : {
@@ -2323,7 +2332,12 @@ async function processCollectedSessions(
     const gitProjectEvidence = options.safeMode
       ? undefined
       : await readGitProjectEvidence(sessionInput.draft.working_directory);
-    const interpreted = interpretSession({ ...sessionInput, gitProjectEvidence });
+    const header = sessionInput.draft.source_platform === "codex"
+      ? sessionInput.fragments.find(f => f.fragment_kind === "session_meta" && f.payload.id === sessionInput.draft.source_session_id)
+      : undefined;
+    const fork = asString(header?.payload.forked_from_id);
+    const parent = fork && fork !== sessionInput.draft.source_session_id ? sessionsById.get(`sess:codex:${fork}`) : undefined;
+    const interpreted = interpretSession({ ...sessionInput, gitProjectEvidence, codexForkParentFragments: parent?.fragments, piSessionAtomsByFile });
 
     blobs.push(...sessionInput.blobs);
     records.push(...sessionInput.records);
@@ -2589,7 +2603,7 @@ async function processBlob(
     captureRunId: blob.capture_run_id,
   };
 
-  const records = await extractRecords(context, blobId, fileBuffer, retainRawRecords, decodedRoot);
+  const records = await extractRecords(context, blobId, fileBuffer, retainRawRecords, decodedRoot, budget);
   const extractionLossAudits: LossAuditRecord[] = [];
 
   if (records.length === 0) {
@@ -2659,14 +2673,25 @@ async function processStreamingJsonlBlob(
   const blobId = blob.id;
   const profileId = sourceFormatProfile.id;
 
-  const head = await capturedBlob.prefixReader(SESSION_METADATA_MAX_LINE_BYTES);
+  const packed = isPackedCodexRollout(source.platform, filePath);
+  const readChunks = () => packed ? decodePackedRollout(capturedBlob.streamingLineReader()) : capturedBlob.streamingLineReader();
+  let head: Buffer;
+  if (packed) {
+    head = Buffer.alloc(0);
+    for await (const line of streamBoundedJsonlLines(readChunks(), SESSION_METADATA_MAX_LINE_BYTES)) {
+      if (line.oversized || line.buffer.toString("utf8").trim()) {
+        if (!line.oversized) head = line.buffer;
+        break;
+      }
+    }
+  } else head = await capturedBlob.prefixReader(SESSION_METADATA_MAX_LINE_BYTES);
   const sessionId = deriveSessionId(source.platform, filePath, head);
   const builder = createAdapterBlobBuilder(source, sourceFormatProfile, blob.host_id, filePath,
     blob.capture_run_id, blob, sessionId, {}, [], options.retain_raw_records !== false);
   let parsedRecords = 0;
 
   const records = await collectJsonlRecordsStreaming(
-    capturedBlob.streamingLineReader(),
+    readChunks(),
     {
       sourceId: source.id,
       blobId,
@@ -2681,8 +2706,12 @@ async function processStreamingJsonlBlob(
         });
         return retained;
       },
-      admitLineBytes: options.retain_raw_records === false
-        ? bytes => options.read_budget?.admit(bytes, `${filePath}:JSONL record`) : undefined,
+      admitLineBytes: packed || options.retain_raw_records === false
+        ? bytes => {
+          const unit = `${filePath}:JSONL record`;
+          if (packed && bytes > 256 * 1024 * 1024) throw new SourceReadBudgetExceededError(unit, bytes, 256 * 1024 * 1024);
+          options.read_budget?.admit(bytes, unit);
+        } : undefined,
       sidecars:
         source.platform === "factory_droid"
           ? [

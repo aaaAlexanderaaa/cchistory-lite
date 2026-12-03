@@ -1,6 +1,19 @@
 # Project work
 
-## Current work — 2026-12-01 Multi-host usage digests and calendar micro-treemap view
+## Current work — Native usage reconciliation with Magpie
+
+> 评估所有其他cchistory支持的agent, 分析差异,是否有相关\相似情况,我看到了这三个问题是因我那台机器上只看了这三个agent,但不代表问题不存在.我需要你处理所有其他相关相交场景. 全部对比完了之后, 进行修复
+>
+> 可以并行修复,但并非所有适配器都有问题,也并非所有适配器都和magpie 有交集
+
+The comparison covers all 21 registered adapters. Parallel work covered Codex and Pi,
+Grok and Antigravity, and Kimi, ZCode and Hermes. The integration covered the other
+sources, canonical pricing, digest compatibility, and full repository verification.
+The baseline, paired fixture totals, source-specific repairs and coverage limits
+are in the [comparison with Magpie](docs/research/2026-12-04-magpie-usage.md).
+Implementation and release checks passed on the working tree.
+
+## Previous work — 2026-12-01 Multi-host usage digests and calendar micro-treemap view
 
 Status: **implemented and verified** (working tree ready for owner review; commit/push pending authorization).
 

@@ -24,6 +24,10 @@ test("[openclaw] sanitized real-archive fixtures keep cron-trigger prompts as au
   const mainSession = payload.sessions.find((session) => session.working_directory === "/Users/mock_user/workspace/openclaw-automation");
   const cronRunSession = payload.sessions.find((session) => session.title === "cron:mock-openclaw-hourly");
   assert.equal(mainSession?.turn_count, 0);
+  const calls = mainSession?.usage_events ?? [];
+  assert.deepEqual(calls.map(event => event.turn_id), [null, null]);
+  assert.equal(calls.reduce((sum, event) => sum + (event.token_usage.total_tokens ?? 0), 0), 252);
+  assert.ok(Math.abs(calls.reduce((sum, event) => sum + (event.token_usage.reported_cost_usd ?? 0), 0) - 0.0045) < 1e-9);
   assert.ok(cronRunSession);
   assert.equal(cronRunSession?.turn_count, 0);
   assert.ok(

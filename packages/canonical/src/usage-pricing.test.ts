@@ -841,3 +841,17 @@ test("built-in pricing rules apply Codex cache_read 1.5x/2x (while Antigravity s
   assert.deepEqual(exported.rules?.[0], { id: "builtin:codex-gpt-6.1-sol-cache-read", enabled: false });
   assert.deepEqual(exported.rules?.[1], { id: "builtin:codex-gpt-6-cache-read", parts: { cache_read: 3 } });
 });
+
+test("ordinary cache writes do not inherit hour-long writes from another call on the same turn", () => {
+  const source = createSource({ slot_id: "claude_code", platform: "claude_code" });
+  const session = createSession(source, { model: "claude-sonnet-4-6" });
+  const turn = createTurn(source, session);
+  turn.context_summary.token_usage = { cache_creation_input_tokens: 2000, cache_creation_1h_input_tokens: 1000, total_tokens: 2000 };
+  session.usage_events = [{ cache_creation_1h_input_tokens: 1000 }, {}].map((split, i) => ({
+    id: `call-${i}`, turn_id: turn.id, model: session.model, created_at: turn.created_at,
+    token_usage: { ...split, cache_creation_input_tokens: 1000, total_tokens: 1000 },
+  }));
+  const result = computeUsageBreakdown({ filters: { timezone: "UTC" }, listResolvedSessions: () => [session], listResolvedTurns: () => [turn],
+    listSources: () => [source], listProjects: () => [] });
+  assert.ok(Math.abs(result.overview.cost!.list_cost_usd - 0.00975) < 1e-12);
+});

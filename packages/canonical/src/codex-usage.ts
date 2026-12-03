@@ -6,6 +6,8 @@ import type { ConversationAtom, ParsedSessionMetadata, SourceFragment, TokenUsag
 import { asString, buildTokenUsageCheckpointBaselineKey, diffTokenUsageMetrics,
   extractTokenUsageFromPayload, isObject, isUserTurnAtom, mergeMaxTokenUsageMetrics, mergeTokenUsageMetrics, stableId } from "@cchistory/domain";
 
+import { copiedCodexForkFragments, pairCodexRequests, type CodexObservation } from "./codex-request-matching.js";
+
 const fields = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens",
   "cached_input_tokens", "output_tokens", "reasoning_output_tokens", "total_tokens"] as const;
 
@@ -33,14 +35,19 @@ function cumulativeDifference(current: TokenUsageMetrics, previous?: TokenUsageM
 }
 
 export function resolveCodexUsageAtoms(
-  draft: Readonly<ParsedSessionMetadata>, atoms: readonly ConversationAtom[], fragments: readonly SourceFragment[],
+  draft: Readonly<ParsedSessionMetadata>, atoms: readonly ConversationAtom[], fragments: readonly SourceFragment[], parent?: readonly SourceFragment[],
 ): readonly ConversationAtom[] {
   if (draft.source_platform !== "codex") return atoms;
   const replacements = new Map<string, ConversationAtom>();
-  const requests = new Map<string, { atom: ConversationAtom; model?: string; covered: boolean }>();
-  const compactions = new Set<string>();
+  const requests = new Map<string, CodexObservation>();
+  const revisions = new Map<string, string>();
+  const counters: CodexObservation[] = [];
+  const compactions = new Map<string, number>();
+  const copied = copiedCodexForkFragments(fragments, parent);
+  let boundary = 0;
+  let observation = 0;
+  let currentTurn: string | undefined;
   let model: string | undefined;
-  let latestRequest: string | undefined;
   let previousCumulative: TokenUsageMetrics | undefined;
   const checkpoints = new Map<string, TokenUsageMetrics>();
   const checkpointOwners = new Map<string, string>();
@@ -49,6 +56,20 @@ export function resolveCodexUsageAtoms(
   let replyHasToolBoundary = false;
   const recordByFragment = new Map(fragments.map(fragment => [fragment.id, fragment.record_id]));
   const callOrdinals = new Map<string, number>();
+  const nativeModelByFragment = new Map<string, string>();
+  const modelByTurn = new Map<string, string>();
+  let nativeModel: string | undefined;
+  for (const fragment of fragments) {
+    if (fragment.fragment_kind === "model_signal") {
+      nativeModel = asString(fragment.payload.model) ?? nativeModel;
+      const turnId = asString(fragment.payload.turn_id);
+      if (turnId && nativeModel) modelByTurn.set(turnId, nativeModel);
+    }
+    if (nativeModel && (fragment.payload.source_event_type === "token_count" || fragment.payload.source_event_type === "token_usage_record")) {
+      const turnId = asString(fragment.payload.turn_id);
+      nativeModelByFragment.set(fragment.id, (turnId && modelByTurn.get(turnId)) || nativeModel);
+    }
+  }
 
   const call = (atom: ConversationAtom, usage: TokenUsageMetrics, callId: string | undefined, callModel?: string) => {
     const signature = JSON.stringify([atom.time_key, usage.model ?? callModel, fields.map(field => usage[field] ?? 0)]);
@@ -61,6 +82,10 @@ export function resolveCodexUsageAtoms(
     };
   };
   for (const atom of atoms) {
+    const inherited = atom.payload.inherited === true || atom.fragment_refs.some(ref => copied.has(ref));
+    const turn = asString(atom.payload.turn_id);
+    if (turn && currentTurn !== turn) { currentTurn = turn; boundary++; }
+    if (isUserTurnAtom(atom) || atom.content_kind === "tool_call") boundary++;
     if (isUserTurnAtom(atom)) { replyUsageAtomId = undefined; replyUsageRecordId = undefined; }
     if (atom.content_kind === "tool_call") replyHasToolBoundary = true;
     if (atom.payload.signal_kind === "model_signal") model = asString(atom.payload.model) ?? model;
@@ -75,6 +100,7 @@ export function resolveCodexUsageAtoms(
       } else if (!recordId || recordId !== replyUsageRecordId) replyUsageAtomId = undefined;
     }
     const type = atom.payload.source_event_type;
+    const recordModel = asString(atom.payload.model) ?? nativeModelByFragment.get(atom.fragment_refs[0] ?? "") ?? model;
     if (atom.payload.signal_kind === "token_usage_signal" && type !== "token_count" && atom.payload.inherited !== true) {
       const usage = extractTokenUsageFromPayload(atom.payload);
       if (usage) {
@@ -83,22 +109,33 @@ export function resolveCodexUsageAtoms(
         replyHasToolBoundary = false;
       }
     }
-    if (type === "compacted") {
+    if (type === "compacted" || type === "context_compacted") {
       const id = asString(atom.payload.compaction_response_id);
-      if (id) compactions.add(id);
+      if (id && !compactions.has(id)) compactions.set(id, observation + 0.5);
     }
     if (type === "token_usage_record") {
       const id = asString(atom.payload.response_id);
-      if (id && atom.payload.inherited !== true && !requests.has(id)) {
-        requests.set(id, { atom, model: asString(atom.payload.model) ?? model, covered: false });
-        latestRequest = id;
+      const usage = extractTokenUsageFromPayload(atom.payload);
+      if (id && !inherited && usage) {
+        const prior = requests.get(id);
+        const cumulative = extractTokenUsageFromPayload({ token_usage: atom.payload.thread_token_usage });
+        if (!prior) {
+          requests.set(id, { atom, index: ++observation, boundary, usage, model: recordModel, cumulative });
+        } else if (atom.time_key > revisions.get(id)!) {
+          if (!sameUsage(usage, prior.usage) || !sameUsage(cumulative, prior.cumulative) && cumulative) {
+            (prior.priorVersions ??= []).push({ ...prior, priorVersions: undefined });
+          }
+          prior.usage = usage;
+          prior.cumulative = cumulative;
+        }
+        revisions.set(id, atom.time_key);
       }
     }
     if (type !== "token_count" || atom.payload.signal_kind !== "token_usage_signal") continue;
     const cumulative = isObject(atom.payload.cumulative_token_usage)
       ? extractTokenUsageFromPayload({ token_usage: atom.payload.cumulative_token_usage }) : undefined;
     const last = atom.payload.checkpoint_usage_present === false ? undefined : extractTokenUsageFromPayload(atom.payload);
-    model = last?.model ?? asString(atom.payload.model) ?? model;
+    model = last?.model ?? recordModel;
     const baseline = buildTokenUsageCheckpointBaselineKey(cumulative, last);
     const checkpointKey = baseline ? `${model ?? ""}|${baseline}` : undefined;
     let usage: TokenUsageMetrics | undefined;
@@ -125,17 +162,9 @@ export function resolveCodexUsageAtoms(
         !replyHasToolBoundary && coversUsage(last ?? usage, embeddedUsage))) {
       replacements.delete(replyUsageAtomId);
     }
-    const advanced = cumulative && !sameUsage(cumulative, previousCumulative);
     if (cumulative) previousCumulative = cumulative;
-    // A local compaction can also appear in the advancing normal counter.
-    const pending = latestRequest ? requests.get(latestRequest) : undefined;
-    if (advanced && pending && !compactions.has(latestRequest!) && (sameUsage(usage, extractTokenUsageFromPayload(pending.atom.payload)) ||
-      sameUsage(last, extractTokenUsageFromPayload(pending.atom.payload)) ||
-      sameUsage(cumulative, extractTokenUsageFromPayload({ token_usage: pending.atom.payload.thread_token_usage })))) {
-      pending.covered = true;
-    }
     if (usage) {
-      const ownUsage = atom.payload.inherited === true
+      const ownUsage = inherited || atom.payload.empty_checkpoint === true
         ? Object.fromEntries(fields.map(field => [field, 0])) : usage;
       const ownerId = checkpointKey ? checkpointOwners.get(checkpointKey) : undefined;
       if (ownerId) {
@@ -147,14 +176,24 @@ export function resolveCodexUsageAtoms(
       } else {
         const resolved = call(atom, ownUsage, undefined, model);
         replacements.set(atom.id, resolved);
-        if (checkpointKey && resolved.payload.independent_usage_event_id) checkpointOwners.set(checkpointKey, atom.id);
+        if (resolved.payload.independent_usage_event_id) {
+          if (checkpointKey) checkpointOwners.set(checkpointKey, atom.id);
+          counters.push({ index: ++observation, boundary, atom, usage: last ?? ownUsage, model, cumulative });
+        }
       }
     }
   }
+  const pairs = pairCodexRequests(requests, counters, compactions);
   for (const [id, request] of requests) {
-    const usage = extractTokenUsageFromPayload(request.atom.payload);
-    if (usage && compactions.has(id) && !request.covered) {
-      replacements.set(request.atom.id, call(request.atom, usage, `response:${id}`, request.model));
+    const counter = pairs.get(id);
+    if (counter) {
+      const owner = replacements.get(counter.atom.id)!;
+      const corrected = request.priorVersions?.length && !sameUsage(request.usage, counter.usage)
+        ? { token_usage: request.usage, delta_token_usage: request.usage } : {};
+      replacements.set(counter.atom.id, { ...owner, payload: { ...owner.payload, ...corrected,
+        independent_usage_event_id: stableId("codex-usage", draft.source_id, draft.id, `response:${id}`) } });
+    } else {
+      replacements.set(request.atom.id, call(request.atom, request.usage, `response:${id}`, request.model));
     }
   }
   // Original atoms remain immutable: append refreshes can re-interpret the evidence.

@@ -1,3 +1,4 @@
+import { normalizePiUsage } from "../pi-family/runtime.js";
 import type { LossAuditRecord, RawRecord, SourceFragment } from "@cchistory/domain";
 import type {
   FragmentBuildContextLike,
@@ -30,11 +31,15 @@ export function parseGenericConversationRecord(
   const lossAudits: LossAuditRecord[] = [];
   const timeKey =
     helpers.coerceIso(parsed.timestamp) ??
+    helpers.epochMillisToIso(helpers.asNumber(parsed.timestamp)) ??
     helpers.coerceIso(parsed.updatedAt) ??
     helpers.coerceIso(parsed.createdAt) ??
     helpers.coerceIso(parsed.created_at) ??
     record.observed_at;
 
+  if (context.source.platform === "antigravity" && record.record_path_or_offset === "sqlite:step_models") {
+    return { fragments: [helpers.createFragment(context, record, 0, "session_meta", timeKey, parsed)], lossAudits };
+  }
   if (parsed.usage_only === true) {
     const usageOnly = helpers.extractTokenUsage(parsed.usage ?? parsed);
     if (usageOnly) {
@@ -49,6 +54,11 @@ export function parseGenericConversationRecord(
         usageStopReason,
         {
           scope: "call",
+          ...(context.source.platform === "antigravity" ? {
+            covered_step_indices: parsed.covered_step_indices,
+            ...(parsed.antigravity_response_key ? { antigravity_response_key: parsed.antigravity_response_key } : {}),
+            ...(parsed.usage_unassigned ? { usage_unassigned: true } : {}),
+          } : {}),
           independent_usage_event_id: record.id,
           source_event_type: helpers.asString(parsed.source_event_type) ?? "usage_record",
           ...(helpers.asString(parsed.call_kind) ? { call_kind: helpers.asString(parsed.call_kind) } : {}),
@@ -113,7 +123,18 @@ export function parseGenericConversationRecord(
       content: message.content,
     }];
   }
-  const usage = helpers.extractTokenUsage(message.usage ?? parsed.usage ?? parsed);
+  const nativeUsage = message.usage ?? parsed.usage;
+  const extracted = (context.source.platform === "openclaw" ? normalizePiUsage(nativeUsage, meta.model, helpers) : undefined)
+    ?? helpers.extractTokenUsage(nativeUsage ?? parsed);
+  const usage = extracted && meta.model ? { ...extracted, model: meta.model } : extracted;
+  // These readers expose the provider response on the assistant message itself.
+  const nativeReply = normalizedRole === "assistant" && usage && (
+    context.source.platform === "openclaw" || context.source.platform === "opencode" || context.source.platform === "zcode" ||
+    context.source.platform === "codebuddy" || context.source.platform === "lobechat" ||
+    context.source.platform === "cursor" || context.source.platform === "cursor_agent" || context.source.platform === "grok_bot"
+  );
+  const responseId = context.source.platform === "codebuddy" ? helpers.asString(parsed.response_id) : undefined;
+  const usageEventId = nativeReply ? (responseId ? JSON.stringify([context.sessionId, responseId]) : record.id) : undefined;
   const stopReason = helpers.normalizeStopReason(
     message.stop_reason ?? message.stopReason ?? parsed.stop_reason ?? parsed.stopReason,
   );
@@ -195,7 +216,7 @@ export function parseGenericConversationRecord(
         actorKind,
         text,
         localSeq,
-        { usage, stopReason, usageApplied },
+        { usage, stopReason, usageApplied, usageEventId },
       );
       localSeq = appended.nextSeq;
       usageApplied = appended.usageApplied;
@@ -227,7 +248,8 @@ export function parseGenericConversationRecord(
         timeKey,
         usage,
         stopReason,
-        coveredStepIndices?.length ? { covered_step_indices: coveredStepIndices } : {},
+        { ...(coveredStepIndices?.length ? { covered_step_indices: coveredStepIndices } : {}),
+          ...(usageEventId ? { independent_usage_event_id: usageEventId, scope: "call" } : {}) },
       ),
     );
   }

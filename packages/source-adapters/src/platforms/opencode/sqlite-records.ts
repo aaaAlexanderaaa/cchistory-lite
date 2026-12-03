@@ -112,7 +112,7 @@ export function buildMessageRecord(
     return undefined;
   }
 
-  const usage = role === "compaction" ? undefined : normalizeOpenCodeUsage(parsed.tokens);
+  const usage = role === "compaction" ? undefined : normalizeOpenCodeUsage(parsed.tokens, parsed.cost);
   const model =
     asString(parsed.modelID) ??
     (isObject(parsed.model) ? asString(parsed.model.id) : undefined);
@@ -150,7 +150,7 @@ export function buildMessageRecord(
   };
 }
 
-export function normalizeOpenCodeUsage(tokens: unknown): Record<string, number> | undefined {
+export function normalizeOpenCodeUsage(tokens: unknown, cost?: unknown): Record<string, number> | undefined {
   if (!isObject(tokens)) {
     return undefined;
   }
@@ -166,6 +166,7 @@ export function normalizeOpenCodeUsage(tokens: unknown): Record<string, number> 
   }
   const totalTokens = values.reduce<number>((total, value) => total + (value ?? 0), 0);
   return {
+    ...(typeof cost === "number" && cost > 0 ? { reported_cost_usd: cost } : {}),
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),

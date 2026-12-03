@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -42,6 +42,37 @@ function getMultiSourceSnapshot(): Promise<LiveHistorySnapshot> {
   });
   return multiSnapshotPromise;
 }
+
+test("CLI stats and search include both Kimi homes for a slot and only one for an instance", async () => {
+  const tempHome = await mkdtemp(path.join(os.tmpdir(), "cchistory-kimi-filter-"));
+  try {
+    const roots = [
+      path.join(tempHome, ".kimi-code"),
+      path.join(tempHome, ".kimi", "daimon", "runtime", "kimi-code", "home"),
+    ];
+    const fixture = path.join(repoRoot, "mock_data", "fixtures", "context-boundary", "kimi", "wire.jsonl");
+    for (const [i, root] of roots.entries()) {
+      const agent = path.join(root, "sessions", "wd_fixture", `session_fixture_${i}`, "agents", "main");
+      await mkdir(agent, { recursive: true });
+      await copyFile(fixture, path.join(agent, "wire.jsonl"));
+    }
+    const snapshot = await scanLiteHistory({ homeDir: tempHome, env: {}, sourceRefs: ["kimi"], safeMode: true });
+    const sources = snapshot.listSources();
+    assert.equal(sources.length, 2);
+    for (const [ref, count] of [["kimi", 2], [sources[0]!.id, 1]] as const) {
+      const flags = ["--no-dir", "--source", ref, "--json"];
+      const stats = captureCliIo(tempHome, { scan: async () => snapshot });
+      assert.equal(await runLiteCli(["stats", ...flags], stats.io), 0, stats.stderr.join(""));
+      assert.equal(JSON.parse(stats.stdout.join("")).overview.total_tokens, count * 155);
+
+      const search = captureCliIo(tempHome, { scan: async () => snapshot });
+      assert.equal(await runLiteCli(["search", "semantic fixture", ...flags], search.io), 0, search.stderr.join(""));
+      assert.equal(JSON.parse(search.stdout.join("")).total, count);
+    }
+  } finally {
+    await rm(tempHome, { recursive: true, force: true });
+  }
+});
 
 test("CLI stats supports four-dimension matrix, pricing config, multipliers, quota, and explain-pricing", async () => {
   const snapshot = await getMultiSourceSnapshot();

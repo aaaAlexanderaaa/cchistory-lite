@@ -5,9 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-import { 
-  createSourceDefinition 
-} from "../test-helpers.js";
+import { createSourceDefinition, getRepoMockDataRoot } from "../test-helpers.js";
 
 test("runSourceProbe normalizes Factory delegated session metadata into session_relation fragments", async () => {
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), "cchistory-source-adapters-"));
@@ -262,4 +260,15 @@ test("runSourceProbe classifies Factory lifecycle records as hidden source metad
   } finally {
     await rm(tempRoot, { recursive: true, force: true });
   }
+});
+
+test("Factory settings contribute only the unassigned residual after measured replies", async () => {
+  const root = path.join(getRepoMockDataRoot(), ".factory", "sessions");
+  const source = createSourceDefinition("src-droid", "factory_droid", root);
+  const [payload] = (await runSourceProbe({}, [source])).sources;
+  const events = payload?.sessions.flatMap(session => session.usage_events ?? []) ?? [];
+  const residual = events.find(event => event.usage_scope === "session");
+  assert.equal(residual?.turn_id, null);
+  assert.equal(residual.token_usage.total_tokens, 117);
+  assert.equal(events.reduce((sum, event) => sum + (event.token_usage.total_tokens ?? 0), 0), 149);
 });

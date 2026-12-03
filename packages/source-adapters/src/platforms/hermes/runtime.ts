@@ -151,7 +151,8 @@ function appendSessionUsage(
     usage.cache_read_input_tokens,
     usage.cache_creation_input_tokens,
   ].reduce<number>((sum, value) => sum + (value ?? 0), 0);
-  if (total <= 0) {
+  const actualCost = helpers.asNumber(parsed.actual_cost_usd);
+  if (total <= 0 && !(actualCost !== undefined && actualCost > 0)) {
     return;
   }
   fragments.push(helpers.createTokenUsageFragment(
@@ -159,7 +160,7 @@ function appendSessionUsage(
     record,
     fragments.length,
     timeKey,
-    { ...usage, total_tokens: total },
+    { ...usage, total_tokens: total, ...(actualCost !== undefined && actualCost > 0 ? { reported_cost_usd: actualCost } : {}) },
     undefined,
     {
       // Each per-model row is an independent aggregate record. Without an
@@ -167,6 +168,7 @@ function appendSessionUsage(
       // to be last, and loses it entirely when that reply is missing.
       independent_usage_event_id: record.id,
       scope: "session",
+      usage_unassigned: true,
       source_event_type: "hermes_session_usage",
       ...(helpers.asString(parsed.provider) ? { billing_provider: helpers.asString(parsed.provider) } : {}),
       ...(helpers.asNumber(parsed.api_calls) !== undefined ? { api_call_count: helpers.asNumber(parsed.api_calls) } : {}),
