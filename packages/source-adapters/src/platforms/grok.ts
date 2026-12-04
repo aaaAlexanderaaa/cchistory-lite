@@ -312,7 +312,7 @@ export const grokAdapter: PlatformAdapter = {
   platform: "grok",
   supportTier: "experimental",
   sessionTargeting: "file",
-  projectionBoundary: "source",
+  projectionBoundary: "logical_session",
   getDefaultBaseDirCandidates: (options) => {
     const homeDir = options.homeDir ?? "";
     const candidates = [path.join(homeDir, ".grok")];

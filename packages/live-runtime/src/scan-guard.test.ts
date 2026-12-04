@@ -13,8 +13,10 @@ import {
   formatScanGuardBytes,
   formatScanGuardWarning,
   isScanGuardEnabled,
+  LIGHT_SCAN_CONVERSATION_RETAINED_MEMORY_MULTIPLIER,
   LIGHT_SCAN_MEMORY_MULTIPLIER,
   LIGHT_SCAN_RETAINED_MEMORY_MULTIPLIER,
+  LIGHT_SCAN_SQLITE_CONTAINER_MEMORY_MULTIPLIER,
   readAvailableMemoryBytes,
   scanLiteHistory,
   ScanGuardAbortedError,
@@ -48,22 +50,23 @@ function guardedFixtureScan(scanGuard: ScanGuardRequest, scanGuardDeps?: ScanGua
 // ── Pre-flight estimate ──
 
 test("scan guard thresholds: ok at exactly 50%, warn above it without treating estimates as proof", async () => {
-  const available = 1024;
+  const available = 1020;
   const assess = (bytes: number, profile: "light" | "full" = "light") =>
     assessScanRisk(
       { roots: ["/root"], profile },
       { walkRootBytes: async () => bytes, readAvailableBytes: () => available },
     );
-  // light ×4: 512 is exactly 50% of 1024 → ok; 768 is exactly 75% → warn.
-  assert.equal((await assess(128)).status, "ok");
-  assert.equal((await assess(129)).status, "warn");
-  assert.equal((await assess(192)).status, "warn");
-  assert.equal((await assess(193)).status, "warn");
-  const refusal = await assess(193);
-  assert.equal(refusal.estimatedBytes, 193 * 4);
-  assert.equal(refusal.scannedBytes, 193);
+  // light ×3: 510 is exactly 50% of 1020 → ok; 513 exceeds 50% → warn.
+  assert.equal((await assess(170)).status, "ok");
+  assert.equal((await assess(171)).status, "warn");
+  assert.equal((await assess(255)).status, "warn");
+  assert.equal((await assess(256)).status, "warn");
+  const refusal = await assess(256);
+  assert.equal(refusal.estimatedBytes, 256 * LIGHT_SCAN_MEMORY_MULTIPLIER);
+  assert.equal(refusal.steadyEstimatedBytes, Math.ceil(256 * LIGHT_SCAN_RETAINED_MEMORY_MULTIPLIER));
+  assert.equal(refusal.scannedBytes, 256);
   assert.equal(refusal.availableBytes, available);
-  assert.deepEqual(refusal.roots, [{ path: "/root", bytes: 193 }]);
+  assert.deepEqual(refusal.roots, [{ path: "/root", bytes: 256 }]);
 });
 
 test("scan guard assessment records per-root bytes and slot labels", async () => {
@@ -87,10 +90,11 @@ test("scan guard assessment records per-root bytes and slot labels", async () =>
   ]);
 });
 
-test("scan guard multiplier: single-unit light scans estimate 4× and full scans 8×", async () => {
+test("scan guard multiplier: single-unit light scans estimate 3× and full scans 8×", async () => {
   const deps = { walkRootBytes: async () => 100, readAvailableBytes: () => 1024 };
   const light = await assessScanRisk({ roots: ["/root"], profile: "light" }, deps);
-  assert.equal(light.estimatedBytes, 400);
+  assert.equal(light.estimatedBytes, 300);
+  assert.equal(light.steadyEstimatedBytes, 15);
   assert.equal(light.peakUnitBytes, 100);
   assert.equal(light.status, "ok");
   const full = await assessScanRisk({ roots: ["/root"], profile: "full" }, deps);
@@ -98,12 +102,12 @@ test("scan guard multiplier: single-unit light scans estimate 4× and full scans
   assert.equal(full.status, "warn");
 });
 
-test("scan guard light estimate splits sequential peak unit (×4) from compacted retained bytes (×0.5)", async () => {
+test("scan guard light estimate splits sequential peak unit, SQLite container multiplier, and steady retained bytes with source attribution", async () => {
   const multiRoot = await assessScanRisk(
     {
       roots: [
-        { path: "/codex", slot_id: "codex", peakUnitBytes: 20 * MIB },
-        { path: "/zcode", slot_id: "zcode" },
+        { path: "/codex", slot_id: "codex", peakUnitBytes: 20 * MIB, peakUnitScope: "group" },
+        { path: "/zcode", slot_id: "zcode", peakUnitMultiplier: LIGHT_SCAN_SQLITE_CONTAINER_MEMORY_MULTIPLIER, peakUnitScope: "source" },
       ],
       profile: "light",
     },
@@ -113,31 +117,60 @@ test("scan guard light estimate splits sequential peak unit (×4) from compacted
       readHeapBytes: () => 4 * GIB,
     },
   );
-  // Sequential sources: largest unit is /zcode (100 MiB), remaining 200 MiB are compacted at ×0.5.
+  // Sequential sources: largest transient cost is /zcode (100 MiB × 1.5 = 150 MiB > 20 MiB × 3 = 60 MiB),
+  // remaining 200 MiB are compacted at ×0.15.
   assert.equal(multiRoot.scannedBytes, 300 * MIB);
   assert.equal(multiRoot.peakUnitBytes, 100 * MIB);
+  assert.equal(multiRoot.peakUnitMultiplier, LIGHT_SCAN_SQLITE_CONTAINER_MEMORY_MULTIPLIER);
+  assert.equal(multiRoot.retainedMultiplier, LIGHT_SCAN_RETAINED_MEMORY_MULTIPLIER);
+  assert.deepEqual(multiRoot.peakUnitSource, { path: "/zcode", slot_id: "zcode", scope: "source" });
   assert.equal(
     multiRoot.estimatedBytes,
-    Math.ceil(100 * MIB * LIGHT_SCAN_MEMORY_MULTIPLIER + 200 * MIB * LIGHT_SCAN_RETAINED_MEMORY_MULTIPLIER),
+    Math.ceil(100 * MIB * LIGHT_SCAN_SQLITE_CONTAINER_MEMORY_MULTIPLIER + 200 * MIB * LIGHT_SCAN_RETAINED_MEMORY_MULTIPLIER),
   );
+  assert.equal(multiRoot.steadyEstimatedBytes, Math.ceil(300 * MIB * LIGHT_SCAN_RETAINED_MEMORY_MULTIPLIER));
   assert.equal(multiRoot.status, "ok");
   assert.equal(multiRoot.roots?.[0]?.peakUnitBytes, 20 * MIB);
   assert.equal(multiRoot.roots?.[1]?.peakUnitBytes, undefined);
+  assert.equal(multiRoot.roots?.[1]?.peakUnitMultiplier, LIGHT_SCAN_SQLITE_CONTAINER_MEMORY_MULTIPLIER);
+  assert.match(
+    formatScanGuardWarning(multiRoot),
+    /steady ~45\.0 MiB; light scan of 300 MiB source bytes: 100 MiB whole-source ×1\.5 from zcode \+ 200 MiB retained ×0\.15/,
+  );
 
   const groupedWarn = await assessScanRisk(
-    { roots: [{ path: "/codex", slot_id: "codex", peakUnitBytes: 25 * MIB }], profile: "light" },
+    { roots: [{ path: "/codex", slot_id: "codex", peakUnitBytes: 25 * MIB, peakUnitScope: "group" }], profile: "light" },
+    {
+      walkRootBytes: async () => 1000 * MIB,
+      readAvailableBytes: () => 400 * MIB,
+      readHeapBytes: () => 4 * GIB,
+    },
+  );
+  // 25 MiB × 3 + 975 MiB × 0.15 = 221.25 MiB > 50% of 400 MiB.
+  assert.equal(groupedWarn.peakUnitBytes, 25 * MIB);
+  assert.equal(groupedWarn.estimatedBytes, Math.ceil(25 * MIB * 3 + 975 * MIB * 0.15));
+  assert.equal(groupedWarn.steadyEstimatedBytes, Math.ceil(1000 * MIB * 0.15));
+  assert.equal(groupedWarn.status, "warn");
+  const warning = formatScanGuardWarning(groupedWarn);
+  assert.match(warning, /steady ~150 MiB; light scan of 1000 MiB source bytes: 25\.0 MiB peak unit ×3 from codex \+ 975 MiB retained ×0\.15/);
+
+  // Conversation-evidence scans retain full masked user/assistant text, so retained scales at ×0.5.
+  const convWarn = await assessScanRisk(
+    {
+      roots: [{ path: "/codex", slot_id: "codex", peakUnitBytes: 25 * MIB, peakUnitScope: "group" }],
+      profile: "light",
+      retainConversationEvidence: true,
+    },
     {
       walkRootBytes: async () => 1000 * MIB,
       readAvailableBytes: () => 1024 * MIB,
       readHeapBytes: () => 4 * GIB,
     },
   );
-  // 25 MiB × 4 + 975 MiB × 0.5 = 587.5 MiB > 50% of 1024 MiB, far below naive 4000 MiB.
-  assert.equal(groupedWarn.peakUnitBytes, 25 * MIB);
-  assert.equal(groupedWarn.estimatedBytes, Math.ceil(25 * MIB * 4 + 975 * MIB * 0.5));
-  assert.equal(groupedWarn.status, "warn");
-  const warning = formatScanGuardWarning(groupedWarn);
-  assert.match(warning, /25\.0 MiB peak unit ×4 \+ 975 MiB retained ×0\.5/);
+  assert.equal(convWarn.retainedMultiplier, LIGHT_SCAN_CONVERSATION_RETAINED_MEMORY_MULTIPLIER);
+  assert.equal(convWarn.estimatedBytes, Math.ceil(25 * MIB * 3 + 975 * MIB * 0.5));
+  assert.equal(convWarn.steadyEstimatedBytes, Math.ceil(1000 * MIB * 0.5));
+  assert.match(formatScanGuardWarning(convWarn), /steady ~500 MiB; .*25\.0 MiB peak unit ×3 from codex \+ 975 MiB retained ×0\.5/);
 
   // Full scans retain every turn context until exit, so the full ×8 multiplier still applies.
   const fullGrouped = await assessScanRisk(
@@ -518,7 +551,7 @@ test("refusal and warning text distinguish resource limits without recommending 
   );
   const estimateRefusal = new ScanGuardRefusedError({ reason: "estimated_memory", assessment });
   assert.match(estimateRefusal.message, /Refusing to scan/);
-  assert.match(estimateRefusal.message, /772 B/);
+  assert.match(estimateRefusal.message, /579 B/);
   assert.match(estimateRefusal.message, /1\.0 KiB/);
   assert.match(estimateRefusal.message, /Selected source roots:/);
   assert.match(estimateRefusal.message, /\/root/);
@@ -588,13 +621,15 @@ test("unscoped --limit-files estimates the adapter-selected ZCode database and i
         limitFiles: 1,
         safeMode,
         scanGuard: { profile: "light" },
-        scanGuardDeps: { lock: { lockPath: path.join(root, "scan.lock") }, readAvailableBytes: () => 512 * MIB },
+        scanGuardDeps: { lock: { lockPath: path.join(root, "scan.lock") }, readAvailableBytes: () => 384 * MIB },
         onScanGuardEvent: event => events.push(event),
         onProgress: (event) => {
           if (event.stage === "file_start" && event.file_path) parsedFiles.push(event.file_path);
         },
       });
       assert.equal(events[0]?.assessment.scannedBytes, expectedBytes);
+      assert.equal(events[0]?.assessment.peakUnitMultiplier, LIGHT_SCAN_SQLITE_CONTAINER_MEMORY_MULTIPLIER);
+      assert.equal(events[0]?.assessment.peakUnitSource?.slot_id, "zcode");
       assert.deepEqual(parsedFiles, [db]);
       assert.ok(snapshot.data.loss_audits.length > 0);
       assert.deepEqual(snapshot.projectionIssues, []);
@@ -623,9 +658,10 @@ test("the guard includes Cursor supplemental storage outside the selected projec
       onScanGuardEvent: event => events.push(event),
       safeMode: true,
       scanGuard: { profile: "light" },
-      scanGuardDeps: { lock: { lockPath: path.join(root, "scan.lock") }, readAvailableBytes: () => 512 * MIB },
+      scanGuardDeps: { lock: { lockPath: path.join(root, "scan.lock") }, readAvailableBytes: () => 360 * MIB },
     });
     assert.equal(events[0]?.assessment.scannedBytes, 128 * MIB);
+    assert.equal(events[0]?.assessment.peakUnitMultiplier, LIGHT_SCAN_SQLITE_CONTAINER_MEMORY_MULTIPLIER);
     assert.ok(snapshot.data.loss_audits.length > 0);
     assert.deepEqual(snapshot.projectionIssues, []);
   } finally {
@@ -677,7 +713,7 @@ test("estimation and execution keep one inventory; the next scan discovers new f
       scanGuard: { profile: "light" },
       scanGuardDeps: {
         lock: { lockPath: path.join(root, "scan.lock") },
-        readAvailableBytes: () => bytes * 6,
+        readAvailableBytes: () => bytes * 5,
         watchdog: { readAvailableBytes: () => GIB },
       },
       onScanGuardEvent: (event) => {
@@ -753,7 +789,7 @@ test("directory pruning is invalidated when excluded metadata changes after esti
       scanGuard: { profile: "light" },
       scanGuardDeps: {
         lock: { lockPath: path.join(root, "scan.lock") },
-        readAvailableBytes: () => bytes * 6,
+        readAvailableBytes: () => bytes * 5,
         watchdog: { readAvailableBytes: () => GIB },
       },
       onScanGuardEvent: () => {
@@ -858,8 +894,8 @@ test("a warn assessment emits exactly one event and the scan proceeds", async ()
     onScanGuardEvent: (event) => events.push(event),
     scanGuardDeps: {
       walkRootBytes: async () => 100 * MIB,
-      // Scaled MiB: 400 estimated > 350 (50% of 700) but < 525 (75%) → warn, then proceed.
-      readAvailableBytes: () => 700 * MIB,
+      // Scaled MiB: 300 estimated > 250 (50% of 500) but < 375 (75%) → warn, then proceed.
+      readAvailableBytes: () => 500 * MIB,
     },
   });
   assert.ok(snapshot.listSources().length > 0);
@@ -1049,7 +1085,121 @@ test("logical-session Codex light scans estimate peak from the largest session g
     assert.equal(events[0]?.assessment.scannedBytes, totalBytes);
     assert.equal(events[0]?.assessment.peakUnitBytes, expectedPeakUnit);
     assert.equal(events[0]?.assessment.estimatedBytes, expectedEstimate);
-    assert.match(formatScanGuardWarning(events[0]!.assessment), /peak unit ×4 \+ .* retained ×0\.5/);
+    assert.equal(events[0]?.assessment.steadyEstimatedBytes, Math.ceil(totalBytes * LIGHT_SCAN_RETAINED_MEMORY_MULTIPLIER));
+    assert.equal(events[0]?.assessment.peakUnitSource?.slot_id, "codex");
+    assert.equal(events[0]?.assessment.peakUnitSource?.scope, "group");
+    assert.match(formatScanGuardWarning(events[0]!.assessment), /steady ~.*peak unit ×3 from codex \+ .* retained ×0\.15/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("single uncertain Codex file is isolated without collapsing logical-session grouping for healthy files", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cchistory-lite-uncertain-isolation-"));
+  try {
+    const sessions = path.join(root, "sessions");
+    await mkdir(sessions);
+    const healthyA = path.join(sessions, "healthy-a.jsonl");
+    const healthyB = path.join(sessions, "healthy-b.jsonl");
+    const uncertainFile = path.join(sessions, "oversized-head.jsonl");
+    await cp(path.join(mockDataRoot, "fixtures/source-shapes/codex/ordinary-fork.jsonl"), healthyA);
+    await cp(path.join(codexRoot, "2026/04/12/rollout-2026-04-12T09-00-00-codex-delegation-parent.jsonl"), healthyB);
+    // First line > 1 MiB triggers sessionKeyState: "uncertain" on this file only.
+    const bigLine = JSON.stringify({
+      timestamp: "2026-04-12T09:30:00.000Z",
+      type: "session_meta",
+      payload: { id: "oversized-head-session", cwd: "/workspace/oversized", padding: "x".repeat(1024 * 1024 + 64) },
+    });
+    const turnLine = JSON.stringify({
+      timestamp: "2026-04-12T09:30:01.000Z",
+      type: "response_item",
+      payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Oversized head user prompt." }] },
+    });
+    await writeFile(uncertainFile, `${bigLine}\n${turnLine}\n`);
+    const totalBytes = (await stat(healthyA)).size + (await stat(healthyB)).size + (await stat(uncertainFile)).size;
+    const expectedPeakUnit = (await stat(uncertainFile)).size;
+    const expectedEstimate = Math.ceil(
+      expectedPeakUnit * LIGHT_SCAN_MEMORY_MULTIPLIER
+      + (totalBytes - expectedPeakUnit) * LIGHT_SCAN_RETAINED_MEMORY_MULTIPLIER,
+    );
+    const events: ScanGuardEvent[] = [];
+    const snapshot = await scanLiteHistory({
+      homeDir: emptyHome,
+      hostname: "cchistory-lite-uncertain-isolation-host",
+      sourceRefs: ["codex"],
+      sourceRoots: [{ sourceRef: "codex", baseDir: sessions }],
+      safeMode: true,
+      contextMode: "none",
+      scanGuard: { profile: "light" },
+      scanGuardDeps: {
+        lock: { lockPath: path.join(root, "scan.lock") },
+        // 50% of 1.5× estimate < estimate (triggers warn), while 75% / 3 admits the 1 MiB line.
+        readAvailableBytes: () => Math.ceil(expectedEstimate * 1.5),
+        readHeapBytes: () => GIB,
+        watchdog: { readAvailableBytes: () => GIB },
+      },
+      onScanGuardEvent: (event) => events.push(event),
+    });
+    assert.equal(events.length, 1);
+    assert.equal(events[0]?.assessment.scannedBytes, totalBytes);
+    assert.equal(events[0]?.assessment.peakUnitBytes, expectedPeakUnit);
+    assert.ok(events[0]!.assessment.peakUnitBytes! < totalBytes, "healthy files must remain grouped separately from the uncertain file");
+    assert.equal(events[0]?.assessment.estimatedBytes, expectedEstimate);
+    assert.equal(snapshot.listResolvedSessions().length, 3);
+    assert.deepEqual(snapshot.projectionIssues, []);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("promoted file-based logical_session adapters (factory_droid) bound light-scan peak unit per session", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cchistory-lite-factory-group-"));
+  try {
+    const sessions = path.join(root, "sessions");
+    await mkdir(sessions);
+    const first = path.join(sessions, "session-a.jsonl");
+    const second = path.join(sessions, "session-b.jsonl");
+    const sample = path.join(
+      mockDataRoot,
+      ".factory/sessions/-Users-mock-user-workspace-history-lab/11111111-2222-4333-8444-555555555555.jsonl",
+    );
+    await cp(sample, first);
+    const body = await readFile(sample, "utf8");
+    await writeFile(second, `${body}\n${body}`);
+    const firstBytes = (await stat(first)).size;
+    const secondBytes = (await stat(second)).size;
+    const totalBytes = firstBytes + secondBytes;
+    const expectedPeakUnit = Math.max(firstBytes, secondBytes);
+    const expectedEstimate = Math.ceil(
+      expectedPeakUnit * LIGHT_SCAN_MEMORY_MULTIPLIER
+      + (totalBytes - expectedPeakUnit) * LIGHT_SCAN_RETAINED_MEMORY_MULTIPLIER,
+    );
+    const events: ScanGuardEvent[] = [];
+    const snapshot = await scanLiteHistory({
+      homeDir: emptyHome,
+      hostname: "cchistory-lite-factory-group-host",
+      sourceRefs: ["factory_droid"],
+      sourceRoots: [{ sourceRef: "factory_droid", baseDir: sessions }],
+      safeMode: true,
+      contextMode: "none",
+      scanGuard: { profile: "light" },
+      scanGuardDeps: {
+        lock: { lockPath: path.join(root, "scan.lock") },
+        readAvailableBytes: () => expectedEstimate,
+        readHeapBytes: () => GIB,
+        watchdog: { readAvailableBytes: () => GIB },
+      },
+      onScanGuardEvent: (event) => events.push(event),
+    });
+    assert.equal(events.length, 1);
+    assert.equal(events[0]?.assessment.scannedBytes, totalBytes);
+    assert.equal(events[0]?.assessment.peakUnitBytes, expectedPeakUnit);
+    assert.equal(events[0]?.assessment.estimatedBytes, expectedEstimate);
+    assert.equal(events[0]?.assessment.peakUnitSource?.slot_id, "factory_droid");
+    assert.equal(events[0]?.assessment.peakUnitSource?.scope, "group");
+    assert.match(formatScanGuardWarning(events[0]!.assessment), /peak unit ×3 from factory_droid \+ .* retained ×0\.15/);
+    assert.equal(snapshot.listResolvedSessions().length, 2);
+    assert.deepEqual(snapshot.projectionIssues, []);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -47,7 +47,7 @@ test("platform adapter registry provides exactly one adapter per supported platf
       .filter((adapter) => adapter.projectionBoundary === "logical_session")
       .map((adapter) => adapter.platform)
       .sort(),
-    ["claude_code", "codex"],
+    ["amp", "claude_code", "codex", "cursor_agent", "factory_droid", "gemini", "grok"],
     "only adapters with source-wide parity evidence may project logical sessions independently",
   );
 });

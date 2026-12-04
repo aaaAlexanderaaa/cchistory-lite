@@ -27,7 +27,8 @@ export const deepSeekHarnessAdapter: PlatformAdapter = {
   supportTier: "experimental",
   sessionTargeting: "file",
   // Parent `subagent/catalog` events reference child sessions stored in sibling
-  // directories, so one source-wide projection is the conservative boundary.
+  // directories without inbound parent refs on the child, so source-wide
+  // projection preserves child titles, origin paths, and output previews.
   projectionBoundary: "source",
   getDefaultBaseDirCandidates: (options) => {
     const candidates: string[] = [];

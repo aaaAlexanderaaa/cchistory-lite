@@ -218,8 +218,10 @@ Additional runtime policies include:
   heap to half available memory, preserving explicit Node settings; library calls keep
   the caller's heap. macOS estimates available memory
   from free + inactive pages; Linux combines MemAvailable with known cgroup headroom.
-  Preflight estimates warn and proceed using the active sequential unit (×4) plus compacted
-  retained bytes (×0.5) for light scans, or total bytes (×8) for full scans. Per-input admission
+  Preflight estimates warn and proceed using the active sequential unit (`×3`, or `×1.5` for
+  path-backed SQLite container units) plus compacted steady-state retained bytes (`×0.15` by
+  default, `×0.5` when retaining conversation evidence) for light scans, or total bytes (`×8`)
+  for full scans, reporting steady-state overhead and the source owning the peak unit. Per-input admission
   considers the smaller of that estimate and remaining V8 heap; oversized inputs leave diagnostics
   while other history remains readable. The watchdog reserves 25% of the initial system estimate,
   capped at 512 MiB. Unavailable macOS telemetry stays unknown; heap admission still applies.

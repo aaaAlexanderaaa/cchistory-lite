@@ -152,10 +152,13 @@ export function buildSessionFamilyInventory(input: SessionFamilyInput): SessionF
     const parent = sessionsById.get(rawParentRef) ?? resolveSessionByNativeId(rawParentRef, sessions);
     if (!parent && !childSession) continue;
     if (parent && childSession && parent.id === childSession.id) continue;
-    // Keep unresolved parents for child-only merge; listing requires a real session.
+    // Keep unresolved parents/children canonicalized for single-group merge; listing requires real sessions.
     const parentRef = parent?.id
       ?? (childSession ? `sess:${childSession.source_platform}:${stripSessPrefix(rawParentRef)}` : rawParentRef);
-    const childRef = childSession?.id ?? rawChildRef;
+    const childRef = childSession?.id
+      ?? (parent && !rawChildRef.startsWith("sess:")
+        ? `sess:${parent.source_platform}:${rawChildRef}`
+        : rawChildRef);
     if (parentRef === childRef) continue;
     const childId = compositeKey("delegated-child", parentRef, childRef);
     const ownerKey = sessionOwnerKey(childRef);

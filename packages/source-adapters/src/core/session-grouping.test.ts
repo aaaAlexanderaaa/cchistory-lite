@@ -1,6 +1,6 @@
 import { runSourceProbe } from "../probe-reference.test.js";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -434,6 +434,53 @@ test("streaming probes preserve identities for records between the old and new b
     }, [source])).sources[0];
     assert.deepEqual(targetedPayload?.sessions.map((session) => session.source_session_id), [sessionId]);
     assert.equal(targetedPayload?.turns[0]?.canonical_text, "Preserve this identity.");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("prefix JSON extraction and path-only metadata avoid reading oversized AMP/Gemini and path-named files", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "cchistory-grouping-prefix-"));
+  try {
+    const largeAmp = path.join(dir, "opaque-amp.json");
+    await writeFile(
+      largeAmp,
+      JSON.stringify({
+        id: "T-prefix-extracted",
+        messages: [{ role: "assistant", content: [{ type: "text", text: "x".repeat(2 * 1024 * 1024) }] }],
+      }),
+      "utf8",
+    );
+    const ampMeta = await inspectSourceFileLogicalSessionMetadata("amp", largeAmp);
+    assert.equal(ampMeta.sessionKey, "sess:amp:T-prefix-extracted");
+    assert.equal(ampMeta.sessionKeyState, "known");
+
+    const lateIdAmp = path.join(dir, "late-id-amp.json");
+    await writeFile(
+      lateIdAmp,
+      JSON.stringify({
+        padding: "y".repeat(2 * 1024 * 1024),
+        id: "T-late-id",
+      }),
+      "utf8",
+    );
+    const lateMeta = await inspectSourceFileLogicalSessionMetadata("amp", lateIdAmp);
+    assert.equal(lateMeta.sessionKeyState, "uncertain");
+
+    const nestedCursorChild = path.join(dir, "agent-transcripts", "parent-uuid", "subagents", "child-agent.jsonl");
+    const cursorMeta = await inspectSourceFileLogicalSessionMetadata("cursor_agent", nestedCursorChild);
+    assert.equal(cursorMeta.sessionKey, "sess:cursor_agent:child-agent");
+    assert.equal(cursorMeta.sessionKeyState, "known");
+    assert.equal(cursorMeta.forkParentKey, "sess:cursor_agent:parent-uuid");
+    assert.deepEqual(cursorMeta.relatedSessionRefs, ["parent-uuid", "sess:cursor_agent:parent-uuid"]);
+
+    const nestedGeminiChild = path.join(dir, "tmp", "proj", "chats", "parent-gem", "child-gem.jsonl");
+    await mkdir(path.dirname(nestedGeminiChild), { recursive: true });
+    await writeFile(nestedGeminiChild, `${JSON.stringify({ sessionId: "child-gem-id" })}\n`, "utf8");
+    const geminiMeta = await inspectSourceFileLogicalSessionMetadata("gemini", nestedGeminiChild);
+    assert.equal(geminiMeta.sessionKey, "sess:gemini:child-gem-id");
+    assert.equal(geminiMeta.sessionKeyState, "known");
+    assert.deepEqual(geminiMeta.relatedSessionRefs, ["parent-gem", "sess:gemini:parent-gem"]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

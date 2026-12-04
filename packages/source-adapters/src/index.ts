@@ -21,7 +21,7 @@ export {
   SourceFileReadPlanChangedError,
 } from "./core/file-read-plan.js";
 export type { SourceFileReadPlan } from "./core/file-read-plan.js";
-export { selectSourceSessionFiles } from "./core/probe.js";
+export { isPathBackedSqliteSourceFile, selectSourceSessionFiles } from "./core/probe.js";
 export { selectTailBlob } from "@cchistory/domain";
 export { applyMaskTemplates } from "./masks.js";
 export { listPlatformAdapters, listPlatformAdaptersBySupportTier, listStablePlatformAdapters } from "./platforms/registry.js";

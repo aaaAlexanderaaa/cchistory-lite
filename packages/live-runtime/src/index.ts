@@ -108,7 +108,10 @@ import { BoundedCache } from "./bounded-cache.js";
 import type { ReadDiagnosticSink } from "./diagnostics.js";
 import {
   readRemainingHeapBytes,
-  LIGHT_SCAN_MEMORY_MULTIPLIER, FULL_SCAN_MEMORY_MULTIPLIER, SCAN_GUARD_REFUSE_AVAILABLE_FRACTION,
+  LIGHT_SCAN_MEMORY_MULTIPLIER,
+  LIGHT_SCAN_SQLITE_CONTAINER_MEMORY_MULTIPLIER,
+  FULL_SCAN_MEMORY_MULTIPLIER,
+  SCAN_GUARD_REFUSE_AVAILABLE_FRACTION,
   acquireScanLock,
   assessScanRisk,
   createScanWatchdog,
@@ -118,6 +121,7 @@ import {
   type ScanGuardProfile,
   type ScanLockDeps,
   type ScanLockHandle,
+  type ScanPeakUnitScope,
   type ScanWatchdogDeps,
 } from "./scan-guard.js";
 
@@ -131,8 +135,10 @@ export {
   formatScanGuardWarning,
   FULL_SCAN_MEMORY_MULTIPLIER,
   isScanGuardEnabled,
+  LIGHT_SCAN_CONVERSATION_RETAINED_MEMORY_MULTIPLIER,
   LIGHT_SCAN_MEMORY_MULTIPLIER,
   LIGHT_SCAN_RETAINED_MEMORY_MULTIPLIER,
+  LIGHT_SCAN_SQLITE_CONTAINER_MEMORY_MULTIPLIER,
   SCAN_GUARD_REFUSE_AVAILABLE_FRACTION,
   SCAN_GUARD_WARN_AVAILABLE_FRACTION,
   SCAN_WATCHDOG_MAX_RESERVE_BYTES,
@@ -148,6 +154,8 @@ export type {
   ScanGuardProfile,
   ScanLockAcquisition,
   ScanLockDeps,
+  ScanPeakUnitScope,
+  ScanPeakUnitSource,
   ScanLockHandle,
   ScanLockHolder,
   ScanRiskAssessment,
@@ -1029,6 +1037,13 @@ async function withPreparedScan<T extends LiveHistorySnapshot | LiveQueryRead>(o
       if (!pending) {
         pending = prepareSourceScan(source, scanOptions, sourceAdapters, metadata).catch(async (error) => {
           if (!(error instanceof sourceAdapters.SourceFileReadPlanChangedError)) throw error;
+          // Active sessions often append while initial metadata is inspected.
+          // Retry once with fresh metadata before giving up logical-session grouping.
+          try {
+            return await prepareSourceScan(source, scanOptions, sourceAdapters, new PreparationMetadata());
+          } catch (retryError) {
+            if (!(retryError instanceof sourceAdapters.SourceFileReadPlanChangedError)) throw retryError;
+          }
           // Live metadata is an optimization, not a prerequisite for reading history.
           const inventory = await sourceAdapters.inspectSourceFileInventory(
             source.platform,
@@ -1048,7 +1063,7 @@ async function withPreparedScan<T extends LiveHistorySnapshot | LiveQueryRead>(o
       }
       return pending;
     };
-    scanGuard = await beginScanGuard(options, sources, getPlan);
+    scanGuard = await beginScanGuard(options, sources, getPlan, sourceAdapters);
     const result = await run(sources, scanGuard, getPlan, options);
     if (result instanceof LiveHistorySnapshot) {
       options.onDiagnostic?.({ kind: "read_done", read_id: result.readIdentity.id,
@@ -1086,6 +1101,7 @@ async function beginScanGuard(
   options: ScanLiteHistoryOptions,
   sources: readonly SourceDefinition[],
   getPlan: GetSourceScanPlan,
+  sourceAdapters: typeof import("@cchistory/source-adapters"),
 ): Promise<ActiveScanGuard> {
   const request = options.scanGuard;
   if (!request || !isScanGuardEnabled(process.env.CCHISTORY_SCAN_GUARD)) {
@@ -1135,11 +1151,12 @@ async function beginScanGuard(
           return {
             path: source.base_dir,
             slot_id: source.slot_id,
-            ...(plan ? { peakUnitBytes: computePlanPeakUnitBytes(plan) } : {}),
+            ...(plan ? computePlanPeakUnit(source, plan, sourceAdapters) : {}),
           };
         }),
         limitFiles: scanOptions.limitFiles,
         profile: request.profile,
+        ...(scanOptions.retainConversationEvidence ? { retainConversationEvidence: true } : {}),
         ...(directoryScoped ? { directoryScoped: true } : {}),
       },
       { walkRootBytes, readAvailableBytes: deps.readAvailableBytes, readHeapBytes: deps.readHeapBytes },
@@ -1468,8 +1485,23 @@ function buildListSourceFilesOptions(
   };
 }
 
-function computePlanPeakUnitBytes(plan: PreparedSourceScan): number {
-  if (!plan.groups || plan.groups.length === 0) return plan.readPlan.bytes;
+function computePlanPeakUnit(
+  source: SourceDefinition,
+  plan: PreparedSourceScan,
+  sourceAdapters: typeof import("@cchistory/source-adapters"),
+): { peakUnitBytes: number; peakUnitMultiplier: number; peakUnitScope: ScanPeakUnitScope } {
+  if (!plan.groups || plan.groups.length === 0) {
+    const hasPathBackedSqlite = plan.readPlan.files.some((file) =>
+      sourceAdapters.isPathBackedSqliteSourceFile(source.platform, file),
+    );
+    return {
+      peakUnitBytes: plan.readPlan.bytes,
+      peakUnitMultiplier: hasPathBackedSqlite
+        ? LIGHT_SCAN_SQLITE_CONTAINER_MEMORY_MULTIPLIER
+        : LIGHT_SCAN_MEMORY_MULTIPLIER,
+      peakUnitScope: "source",
+    };
+  }
   let maxGroupBytes = 0;
   for (const group of plan.groups) {
     const evidence = new Set<string>();
@@ -1490,7 +1522,11 @@ function computePlanPeakUnitBytes(plan: PreparedSourceScan): number {
     }
     if (groupBytes > maxGroupBytes) maxGroupBytes = groupBytes;
   }
-  return Math.min(maxGroupBytes, plan.readPlan.bytes);
+  return {
+    peakUnitBytes: Math.min(maxGroupBytes, plan.readPlan.bytes),
+    peakUnitMultiplier: LIGHT_SCAN_MEMORY_MULTIPLIER,
+    peakUnitScope: "group",
+  };
 }
 
 type GetSourceScanPlan = (source: SourceDefinition, options: ScanLiteHistoryOptions) => Promise<PreparedSourceScan>;
@@ -1668,17 +1704,28 @@ async function prepareLogicalSessionGroups(
     workingDirectoryState: "known" | "absent" | "uncertain";
     workingDirectory?: string;
     relatedSessionRefs: Set<string>;
+    uncertain: boolean;
   }>();
   const requestedSessionRefs = options.sessionRefs?.filter((ref) => ref.trim().length > 0) ?? [];
   const inspectedFiles = await inspectGroupFiles(
     files,
     Boolean(options.directoryScope || requestedSessionRefs.length > 0),
   );
-  if (inspectedFiles.some((metadata) => metadata.sessionKeyState === "uncertain")) {
-    return { files, discoveredPrimaryFiles: listedFiles.length, skippedSupplementalRoots };
-  }
+  // Isolate files whose session key could not be read cheaply (oversized line 1
+  // or transient read error) into singleton groups instead of discarding grouping
+  // for the entire source. If a parsed session id later collides with a known
+  // group, scanLogicalSessionGroups automatically falls back to the source collector.
   for (const [fileIndex, filePath] of files.entries()) {
     const metadata = inspectedFiles[fileIndex]!;
+    if (metadata.sessionKeyState === "uncertain") {
+      filesByGroup.set(`__uncertain__:${fileIndex}`, {
+        files: [filePath],
+        workingDirectoryState: "uncertain",
+        relatedSessionRefs: new Set(),
+        uncertain: true,
+      });
+      continue;
+    }
     const key = metadata.sessionKey;
     const group = filesByGroup.get(key);
     if (group) {
@@ -1706,20 +1753,22 @@ async function prepareLogicalSessionGroups(
         workingDirectoryState: metadata.workingDirectoryState,
         workingDirectory: metadata.workingDirectory,
         relatedSessionRefs: new Set([...(metadata.relatedSessionRefs ?? []), ...(metadata.forkParentKey ? [metadata.forkParentKey] : [])]),
+        uncertain: false,
       });
     }
   }
 
   const directMatchingGroupEntries = [...filesByGroup.entries()]
-    .filter(([groupKey]) => requestedSessionRefs.some((ref) => sessionRefMatchesGroup(ref, groupKey, source)));
+    .filter(([groupKey, group]) => !group.uncertain && requestedSessionRefs.some((ref) => sessionRefMatchesGroup(ref, groupKey, source)));
   const relatedMatchingGroupEntries = [...filesByGroup.entries()]
-    .filter(([, group]) => requestedSessionRefs.some((ref) =>
+    .filter(([, group]) => !group.uncertain && requestedSessionRefs.some((ref) =>
       [...group.relatedSessionRefs].some((relatedRef) => sessionRefMatchesGroup(ref, relatedRef, source))
     ));
   const companionRefs = new Set(
     directMatchingGroupEntries.flatMap(([, group]) => [...group.relatedSessionRefs]),
   );
   const matchingGroupEntries = [...filesByGroup.entries()].filter(([groupKey, group]) =>
+    group.uncertain ||
     directMatchingGroupEntries.some(([directKey]) => directKey === groupKey) ||
     relatedMatchingGroupEntries.some(([relatedKey]) => relatedKey === groupKey) ||
     [...companionRefs].some((ref) => sessionRefMatchesGroup(ref, groupKey, source)) ||
@@ -1727,7 +1776,8 @@ async function prepareLogicalSessionGroups(
       directMatchingGroupEntries.some(([directKey]) => sessionRefMatchesGroup(relatedRef, directKey, source))
     )
   );
-  const targetGroups = requestedSessionRefs.length === 0 || matchingGroupEntries.length === 0
+  const hasKnownMatch = directMatchingGroupEntries.length > 0 || relatedMatchingGroupEntries.length > 0;
+  const targetGroups = requestedSessionRefs.length === 0 || !hasKnownMatch
     ? [...filesByGroup.entries()]
     : matchingGroupEntries;
   // Read forks alongside their already-selected parent so copied native usage
@@ -1735,7 +1785,7 @@ async function prepareLogicalSessionGroups(
   const selected = targetGroups.filter(([, group]) =>
     !options.directoryScope || group.workingDirectoryState !== "known" || !group.workingDirectory ||
     pathMatchesDirectoryScope(group.workingDirectory, options.directoryScope));
-  const selectedKeys = new Set(selected.map(([key]) => key));
+  const selectedKeys = new Set(selected.filter(([, group]) => !group.uncertain).map(([key]) => key));
   const roots = new Map<string, string>();
   const rootOf = (key: string) => {
     let root = key;
@@ -1744,7 +1794,7 @@ async function prepareLogicalSessionGroups(
     return root;
   };
   for (const meta of inspectedFiles) {
-    if (meta.forkParentKey && selectedKeys.has(meta.sessionKey) && selectedKeys.has(meta.forkParentKey)) {
+    if (meta.sessionKeyState === "known" && meta.forkParentKey && selectedKeys.has(meta.sessionKey) && selectedKeys.has(meta.forkParentKey)) {
       const child = rootOf(meta.sessionKey);
       const parent = rootOf(meta.forkParentKey);
       if (child !== parent) roots.set(child, parent);

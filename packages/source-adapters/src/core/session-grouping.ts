@@ -2,7 +2,7 @@ import { antigravityNativeId } from "../platforms/antigravity/profiles.js";
 import { antigravityTranscriptId } from "../platforms/antigravity.js";
 import { decodePackedRollout, isPackedCodexRollout } from "../platforms/codex/packed-rollout.js";
 import { createReadStream } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { open, readFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
@@ -32,7 +32,20 @@ type LogicalSessionWorkspaceMetadata =
 const CWD_FIELD = Buffer.from('"cwd"');
 const TIMESTAMP_FIELD = Buffer.from('"timestamp"');
 const TYPE_FIELD = Buffer.from('"type"');
+const ID_FIELD = Buffer.from('"id"');
+const SESSION_ID_FIELD = Buffer.from('"sessionId"');
 export const SESSION_METADATA_MAX_LINE_BYTES = 1024 * 1024;
+const JSON_SESSION_ID_PREFIX_BYTES = 64 * 1024;
+const PATH_ONLY_LOGICAL_SESSION_PLATFORMS = new Set<SourcePlatform>([
+  "factory_droid",
+  "cursor_agent",
+  "codebuddy",
+  "kimi",
+  "deepseek_harness",
+  "grok",
+  "accio",
+  "openclaw",
+]);
 
 interface WorkspaceScanState {
   firstWorkingDirectory?: string;
@@ -52,6 +65,9 @@ export async function deriveSourceFileLogicalSessionKey(
   platform: SourcePlatform,
   filePath: string,
 ): Promise<string> {
+  if (PATH_ONLY_LOGICAL_SESSION_PLATFORMS.has(platform)) {
+    return deriveSessionId(platform, filePath, Buffer.alloc(0));
+  }
   if (platform === "antigravity") {
     const transcript = antigravityTranscriptId(filePath);
     if (transcript) return `sess:${platform}:${antigravityNativeId(filePath, transcript)}`;
@@ -60,15 +76,16 @@ export async function deriveSourceFileLogicalSessionKey(
       return `sess:${platform}:${antigravityNativeId(filePath, path.basename(path.dirname(filePath)))}`;
     }
   }
-  if (platform === "amp" || (platform === "gemini" && !filePath.endsWith(".jsonl")) || platform === "opencode") {
+  if (platform === "amp" || (platform === "gemini" && !filePath.endsWith(".jsonl"))) {
+    return (await inspectPrefixJsonSessionKey(platform, filePath)).sessionKey;
+  }
+  if (platform === "opencode") {
     try {
       const fileBuffer = await readFile(filePath);
-      if (platform === "opencode") {
-        const parsed = JSON.parse(fileBuffer.toString("utf8")) as Record<string, unknown>;
-        const sourceSessionId = [parsed.id, parsed.sessionId, parsed.session_id]
-          .find((value): value is string => typeof value === "string" && value.length > 0);
-        if (sourceSessionId) return `sess:${platform}:${sourceSessionId}`;
-      }
+      const parsed = JSON.parse(fileBuffer.toString("utf8")) as Record<string, unknown>;
+      const sourceSessionId = [parsed.id, parsed.sessionId, parsed.session_id]
+        .find((value): value is string => typeof value === "string" && value.length > 0);
+      if (sourceSessionId) return `sess:${platform}:${sourceSessionId}`;
       return deriveSessionId(platform, filePath, fileBuffer);
     } catch {
       return deriveSessionId(platform, filePath, Buffer.alloc(0));
@@ -97,6 +114,64 @@ export async function deriveSourceFileLogicalSessionKey(
   }
 }
 
+async function inspectPrefixJsonSessionKey(
+  platform: "amp" | "gemini",
+  filePath: string,
+): Promise<{ sessionKey: string; sessionKeyState: "known" | "uncertain" }> {
+  try {
+    const handle = await open(filePath, "r");
+    try {
+      const stats = await handle.stat();
+      const prefixBytes = Math.min(stats.size, JSON_SESSION_ID_PREFIX_BYTES);
+      const prefix = Buffer.alloc(prefixBytes);
+      let readTotal = 0;
+      while (readTotal < prefixBytes) {
+        const { bytesRead } = await handle.read(prefix, readTotal, prefixBytes - readTotal, readTotal);
+        if (bytesRead === 0) break;
+        readTotal += bytesRead;
+      }
+      const slice = prefix.subarray(0, readTotal);
+      if (stats.size <= JSON_SESSION_ID_PREFIX_BYTES) {
+        return { sessionKey: deriveSessionId(platform, filePath, slice), sessionKeyState: "known" };
+      }
+      const prefixId = extractTopLevelJsonIdFromPrefix(platform, slice);
+      if (prefixId) {
+        return { sessionKey: `sess:${platform}:${prefixId}`, sessionKeyState: "known" };
+      }
+      if (stats.size <= SESSION_METADATA_MAX_LINE_BYTES) {
+        const full = await readFile(filePath);
+        return { sessionKey: deriveSessionId(platform, filePath, full), sessionKeyState: "known" };
+      }
+      return { sessionKey: deriveSessionId(platform, filePath, Buffer.alloc(0)), sessionKeyState: "uncertain" };
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return { sessionKey: deriveSessionId(platform, filePath, Buffer.alloc(0)), sessionKeyState: "uncertain" };
+  }
+}
+
+function extractTopLevelJsonIdFromPrefix(platform: "amp" | "gemini", prefix: Buffer): string | undefined {
+  const fields = platform === "gemini" ? [SESSION_ID_FIELD, ID_FIELD] : [ID_FIELD];
+  for (const fieldName of fields) {
+    let searchOffset = 0;
+    while (searchOffset < prefix.length) {
+      const fieldOffset = prefix.indexOf(fieldName, searchOffset);
+      if (fieldOffset === -1) break;
+      const parsed = parseJsonStringField(prefix, fieldOffset, fieldName.length, prefix.length);
+      if (parsed.kind === "incomplete") break;
+      if (parsed.kind !== "value") {
+        searchOffset = fieldOffset + fieldName.length;
+        continue;
+      }
+      const depth = jsonNestingDepthAtOffset(prefix, 0, fieldOffset);
+      if (depth === 1 && parsed.value.length > 0) return parsed.value;
+      searchOffset = parsed.endOffset;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Read only the JSONL fields needed to decide whether a logical session can
  * match a canonical directory scope. An uncertain cwd is omitted so callers
@@ -108,13 +183,94 @@ export interface LogicalSessionMetadataOptions {
   workspaceScan?: "first" | "full";
 }
 
+function extractPathOnlyLogicalSessionMetadata(
+  platform: SourcePlatform,
+  filePath: string,
+): SourceFileLogicalSessionMetadata {
+  const sessionKey = deriveSessionId(platform, filePath, Buffer.alloc(0));
+  if (platform === "cursor_agent") {
+    const subagentMatch = filePath.replace(/\\/gu, "/").match(/(?:^|\/)([^/]+)\/subagents\/[^/]+\.jsonl$/u);
+    const parentId = subagentMatch?.[1];
+    if (parentId) {
+      const parentKey = `sess:cursor_agent:${parentId}`;
+      return {
+        sessionKey,
+        sessionKeyState: "known",
+        workingDirectoryState: "absent",
+        relatedSessionRefs: [parentId, parentKey],
+        forkParentKey: parentKey,
+      };
+    }
+  }
+  return {
+    sessionKey,
+    sessionKeyState: "known",
+    workingDirectoryState: "absent",
+  };
+}
+
+function extractGeminiNestedParentRefs(filePath: string): string[] | undefined {
+  const match = filePath.replace(/\\/gu, "/").match(/\/chats\/([^/]+)\/[^/]+\.jsonl?$/u);
+  const parentId = match?.[1];
+  return parentId ? [parentId, `sess:gemini:${parentId}`] : undefined;
+}
+
 export async function inspectSourceFileLogicalSessionMetadata(
   platform: SourcePlatform,
   filePath: string,
   options: LogicalSessionMetadataOptions = {},
 ): Promise<SourceFileLogicalSessionMetadata> {
+  if (PATH_ONLY_LOGICAL_SESSION_PLATFORMS.has(platform)) {
+    return extractPathOnlyLogicalSessionMetadata(platform, filePath);
+  }
   if (platform === "pi" || platform === "oh_my_pi") {
     return inspectPiFamilyFileLogicalSessionMetadata(platform, filePath);
+  }
+  if (platform === "amp" || (platform === "gemini" && !filePath.endsWith(".jsonl"))) {
+    const inspected = await inspectPrefixJsonSessionKey(platform, filePath);
+    const relatedSessionRefs = platform === "gemini" ? extractGeminiNestedParentRefs(filePath) : undefined;
+    return {
+      ...inspected,
+      workingDirectoryState: inspected.sessionKeyState === "uncertain" ? "uncertain" : "absent",
+      ...(relatedSessionRefs ? { relatedSessionRefs } : {}),
+    };
+  }
+  if (platform === "gemini") {
+    const relatedSessionRefs = extractGeminiNestedParentRefs(filePath);
+    const input = createReadStream(filePath);
+    try {
+      for await (const line of streamBoundedJsonlLines(input, SESSION_METADATA_MAX_LINE_BYTES)) {
+        if (!hasNonWhitespaceBytes(line.buffer) && !line.oversized) continue;
+        return line.oversized
+          ? {
+              sessionKey: deriveSessionId(platform, filePath, Buffer.alloc(0)),
+              sessionKeyState: "uncertain",
+              workingDirectoryState: "uncertain",
+              ...(relatedSessionRefs ? { relatedSessionRefs } : {}),
+            }
+          : {
+              sessionKey: deriveSessionId(platform, filePath, line.buffer),
+              sessionKeyState: "known",
+              workingDirectoryState: "absent",
+              ...(relatedSessionRefs ? { relatedSessionRefs } : {}),
+            };
+      }
+      return {
+        sessionKey: deriveSessionId(platform, filePath, Buffer.alloc(0)),
+        sessionKeyState: "known",
+        workingDirectoryState: "absent",
+        ...(relatedSessionRefs ? { relatedSessionRefs } : {}),
+      };
+    } catch {
+      return {
+        sessionKey: deriveSessionId(platform, filePath, Buffer.alloc(0)),
+        sessionKeyState: "uncertain",
+        workingDirectoryState: "uncertain",
+        ...(relatedSessionRefs ? { relatedSessionRefs } : {}),
+      };
+    } finally {
+      input.destroy();
+    }
   }
   if (platform !== "codex" && platform !== "claude_code") {
     return {
@@ -257,6 +413,9 @@ export async function inspectSourceFilesLogicalSessionMetadata(
   filePaths: readonly string[],
   options: LogicalSessionMetadataOptions = {},
 ): Promise<SourceFileLogicalSessionMetadata[]> {
+  if (PATH_ONLY_LOGICAL_SESSION_PLATFORMS.has(platform)) {
+    return filePaths.map((filePath) => extractPathOnlyLogicalSessionMetadata(platform, filePath));
+  }
   if (filePaths.length < 16) {
     const results: SourceFileLogicalSessionMetadata[] = [];
     for (const filePath of filePaths) {

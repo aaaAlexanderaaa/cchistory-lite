@@ -18,16 +18,22 @@ import { readAvailableMemory, readAvailableMemoryBytes, type AvailableMemoryRead
 export type ScanGuardProfile = "light" | "full";
 export type ScanGuardStatus = "ok" | "warn" | "refuse";
 
-// JS object graphs run several times larger than the raw bytes they were
-// parsed from, and even a light scan peaks during per-unit parsing (the
-// probe builds full turn context before contextMode "none" discards it).
-// Because Lite scans sources sequentially (and logical-session sources one
-// session group at a time), a light scan holds one active unit's transient
-// parsing peak (×4) plus the compacted snapshot retained from the remaining
-// units (×0.5). A full scan retains every turn's context until exit (×8).
-// Both multipliers remain conservative planning heuristics, not proven bounds.
-export const LIGHT_SCAN_MEMORY_MULTIPLIER = 4;
-export const LIGHT_SCAN_RETAINED_MEMORY_MULTIPLIER = 0.5;
+// Measured on current streaming JSONL, path-backed SQLite, and whole-JSON paths:
+// - Single-unit light peak (above Node baseline): streaming Codex 1×2000 turns
+//   peaked at 1.35× Δ (1.62× total RSS), whole-file AMP 107 MiB JSON at 2.98× Δ
+//   (3.67× total). `3` covers whole-file JS parsing and prices per-read admission.
+// - Path-backed SQLite containers open read-only without buffering the file in
+//   JS (ZCode 135 MiB → 1.33× Δ; ZCode 1.34 GiB → 0.66× Δ; Antigravity 111 MiB
+//   → 0.57× Δ), so container-backed source units use `1.5`.
+// - Steady-state retained memory for compacted light snapshots (turns/sessions/
+//   usage without contexts) measured 0.008×–0.044× heap delta across large
+//   corpora (`0.15` includes V8 GC headroom); retaining full masked conversation
+//   evidence (`--conversation` / `read`) scales with prose volume (`0.5`).
+// - Full scans retain every turn's full JS context graph until exit (`8`).
+export const LIGHT_SCAN_MEMORY_MULTIPLIER = 3;
+export const LIGHT_SCAN_SQLITE_CONTAINER_MEMORY_MULTIPLIER = 1.5;
+export const LIGHT_SCAN_RETAINED_MEMORY_MULTIPLIER = 0.15;
+export const LIGHT_SCAN_CONVERSATION_RETAINED_MEMORY_MULTIPLIER = 0.5;
 export const FULL_SCAN_MEMORY_MULTIPLIER = 8;
 
 // Preflight only warns. Per-read admission uses the smaller of system
@@ -56,12 +62,22 @@ export function readRemainingHeapBytes(): number {
 export const SCAN_WATCHDOG_CHECK_EVERY_FILES = 64;
 export const SCAN_WATCHDOG_CHECK_INTERVAL_MS = 1_000;
 
+export type ScanPeakUnitScope = "group" | "source";
+
 export interface ScanRiskRoot {
   path: string;
   bytes: number;
   /** Largest single sequential processing unit under this root when smaller than bytes. */
   peakUnitBytes?: number;
+  /** Peak multiplier applied to this root's active unit when different from the default light multiplier. */
+  peakUnitMultiplier?: number;
   slot_id?: string;
+}
+
+export interface ScanPeakUnitSource {
+  path: string;
+  slot_id?: string;
+  scope: ScanPeakUnitScope;
 }
 
 export interface ScanRiskAssessment {
@@ -70,10 +86,14 @@ export interface ScanRiskAssessment {
   profile: ScanGuardProfile;
   /**
    * Conservative peak estimate:
-   * - light: peakUnitBytes × 4 + (scannedBytes - peakUnitBytes) × 0.5
+   * - light: peakUnitBytes × peakUnitMultiplier + (scannedBytes - peakUnitBytes) × retainedMultiplier
    * - full:  scannedBytes × 8
    */
   estimatedBytes: number;
+  /** Steady-state resident estimate after transient per-unit parse state is released. */
+  steadyEstimatedBytes?: number;
+  /** Transient peak allocation estimate for the winning active unit. */
+  peakUnitEstimatedBytes?: number;
   /** Effective admission headroom: smaller of the system estimate and V8 heap. */
   availableBytes?: number;
   /** OS estimate, not total physical RAM or a guaranteed allocation allowance. */
@@ -85,6 +105,12 @@ export interface ScanRiskAssessment {
   scannedBytes: number;
   /** Largest single sequential processing unit across selected roots, pre-multiplier. */
   peakUnitBytes?: number;
+  /** Multiplier applied to peakUnitBytes during light-scan estimation. */
+  peakUnitMultiplier?: number;
+  /** Multiplier applied to compacted retained bytes during light-scan estimation. */
+  retainedMultiplier?: number;
+  /** Source root that produced the winning peak unit. */
+  peakUnitSource?: ScanPeakUnitSource;
   /** Per-root walk totals that summed to scannedBytes. */
   roots?: readonly ScanRiskRoot[];
   /**
@@ -96,7 +122,15 @@ export interface ScanRiskAssessment {
   detail: string;
 }
 
-export type AssessScanRiskRoot = string | { path: string; slot_id?: string; peakUnitBytes?: number };
+export type AssessScanRiskRoot =
+  | string
+  | {
+      path: string;
+      slot_id?: string;
+      peakUnitBytes?: number;
+      peakUnitMultiplier?: number;
+      peakUnitScope?: ScanPeakUnitScope;
+    };
 
 export interface AssessScanRiskInput {
   /** Resolved adapter base dirs, after --source/--source-root selection. */
@@ -104,6 +138,8 @@ export interface AssessScanRiskInput {
   /** Per-root cap on files counted, mirroring limit_files_per_source. */
   limitFiles?: number;
   profile: ScanGuardProfile;
+  /** True when the scan retains full masked user/assistant conversation evidence. */
+  retainConversationEvidence?: boolean;
   /**
    * When true, the caller walked the same `--dir`-filtered file set the scan
    * would probe. Refusal copy then says the estimate is already scoped.
@@ -129,6 +165,9 @@ export async function assessScanRisk(
   const roots: ScanRiskRoot[] = [];
   let scannedBytes = 0;
   let peakUnitBytes = 0;
+  let peakUnitMultiplier = LIGHT_SCAN_MEMORY_MULTIPLIER;
+  let peakUnitCost = -1;
+  let peakUnitSource: ScanPeakUnitSource | undefined;
   let walkFailed = false;
   for (const root of normalizedRoots) {
     try {
@@ -137,14 +176,33 @@ export async function assessScanRisk(
       const rootPeak = rawPeak !== undefined && Number.isFinite(rawPeak)
         ? Math.max(0, Math.min(rawPeak, bytes))
         : bytes;
+      const rawMultiplier = root.peakUnitMultiplier;
+      const rootMultiplier = rawMultiplier !== undefined && Number.isFinite(rawMultiplier) && rawMultiplier > 0
+        ? rawMultiplier
+        : LIGHT_SCAN_MEMORY_MULTIPLIER;
+      const rootScope: ScanPeakUnitScope = root.peakUnitScope
+        ?? (rawPeak !== undefined && rootPeak < bytes ? "group" : "source");
       roots.push({
         path: root.path,
         bytes,
         ...(rawPeak !== undefined && rootPeak < bytes ? { peakUnitBytes: rootPeak } : {}),
+        ...(rawMultiplier !== undefined && rootMultiplier !== LIGHT_SCAN_MEMORY_MULTIPLIER
+          ? { peakUnitMultiplier: rootMultiplier }
+          : {}),
         ...(root.slot_id ? { slot_id: root.slot_id } : {}),
       });
       scannedBytes += bytes;
-      if (rootPeak > peakUnitBytes) peakUnitBytes = rootPeak;
+      const rootCost = rootPeak * rootMultiplier;
+      if (rootPeak > 0 && (rootCost > peakUnitCost || (rootCost === peakUnitCost && rootPeak > peakUnitBytes))) {
+        peakUnitCost = rootCost;
+        peakUnitBytes = rootPeak;
+        peakUnitMultiplier = rootMultiplier;
+        peakUnitSource = {
+          path: root.path,
+          ...(root.slot_id ? { slot_id: root.slot_id } : {}),
+          scope: rootScope,
+        };
+      }
     } catch {
       // An incomplete walk cannot produce a sound estimate; degrade to ok.
       walkFailed = true;
@@ -153,11 +211,20 @@ export async function assessScanRisk(
   }
   const clampedPeakUnitBytes = Math.min(peakUnitBytes, scannedBytes);
   const retainedBytes = Math.max(0, scannedBytes - clampedPeakUnitBytes);
+  const retainedMultiplier = input.retainConversationEvidence
+    ? LIGHT_SCAN_CONVERSATION_RETAINED_MEMORY_MULTIPLIER
+    : LIGHT_SCAN_RETAINED_MEMORY_MULTIPLIER;
+  const peakUnitEstimatedBytes = input.profile === "full"
+    ? scannedBytes * FULL_SCAN_MEMORY_MULTIPLIER
+    : Math.ceil(clampedPeakUnitBytes * peakUnitMultiplier);
+  const steadyEstimatedBytes = input.profile === "full"
+    ? scannedBytes * FULL_SCAN_MEMORY_MULTIPLIER
+    : Math.ceil(scannedBytes * retainedMultiplier);
   const estimatedBytes = input.profile === "full"
     ? scannedBytes * FULL_SCAN_MEMORY_MULTIPLIER
     : Math.ceil(
-      clampedPeakUnitBytes * LIGHT_SCAN_MEMORY_MULTIPLIER
-      + retainedBytes * LIGHT_SCAN_RETAINED_MEMORY_MULTIPLIER,
+      clampedPeakUnitBytes * peakUnitMultiplier
+      + retainedBytes * retainedMultiplier,
     );
   let memory: AvailableMemoryReading | { bytes?: number; source: "injected" | "unknown" };
   try {
@@ -173,6 +240,8 @@ export async function assessScanRisk(
   const shared = {
     profile: input.profile,
     estimatedBytes,
+    steadyEstimatedBytes,
+    peakUnitEstimatedBytes,
     availableBytes,
     systemAvailableBytes,
     heapAvailableBytes: heapBytes,
@@ -180,6 +249,8 @@ export async function assessScanRisk(
     limitingResource: systemAvailableBytes === undefined || heapBytes <= systemAvailableBytes ? "heap" : "system",
     scannedBytes,
     peakUnitBytes: clampedPeakUnitBytes,
+    ...(input.profile === "light" ? { peakUnitMultiplier, retainedMultiplier } : {}),
+    ...(input.profile === "light" && peakUnitSource ? { peakUnitSource } : {}),
     roots,
     ...(input.directoryScoped ? { directoryScoped: true } : {}),
   } as const;
@@ -577,18 +648,29 @@ export function formatScanGuardBytes(bytes: number): string {
 function formatScanEstimateBasis(assessment: ScanRiskAssessment | undefined): string {
   const profile = assessment?.profile ?? "light";
   const scanned = assessment?.scannedBytes ?? 0;
+  if (profile === "full") {
+    return `${profile} scan of ${formatScanGuardBytes(scanned)} source bytes, ×${FULL_SCAN_MEMORY_MULTIPLIER}`;
+  }
+  const peakMultiplier = assessment?.peakUnitMultiplier ?? LIGHT_SCAN_MEMORY_MULTIPLIER;
+  const retainedMultiplier = assessment?.retainedMultiplier ?? LIGHT_SCAN_RETAINED_MEMORY_MULTIPLIER;
+  const steadyPrefix = assessment?.steadyEstimatedBytes !== undefined
+    ? `steady ~${formatScanGuardBytes(assessment.steadyEstimatedBytes)}; `
+    : "";
+  const sourceSuffix = assessment?.peakUnitSource?.slot_id
+    ? ` from ${assessment.peakUnitSource.slot_id}`
+    : "";
+  const unitLabel = assessment?.peakUnitSource?.scope === "source" ? "whole-source" : "peak unit";
   if (
-    profile === "light"
-    && assessment?.peakUnitBytes !== undefined
+    assessment?.peakUnitBytes !== undefined
     && assessment.peakUnitBytes < scanned
   ) {
     const retained = Math.max(0, scanned - assessment.peakUnitBytes);
-    return `${profile} scan of ${formatScanGuardBytes(scanned)} source bytes: ` +
-      `${formatScanGuardBytes(assessment.peakUnitBytes)} peak unit ×${LIGHT_SCAN_MEMORY_MULTIPLIER} + ` +
-      `${formatScanGuardBytes(retained)} retained ×${LIGHT_SCAN_RETAINED_MEMORY_MULTIPLIER}`;
+    return `${steadyPrefix}${profile} scan of ${formatScanGuardBytes(scanned)} source bytes: ` +
+      `${formatScanGuardBytes(assessment.peakUnitBytes)} ${unitLabel} ×${peakMultiplier}${sourceSuffix} + ` +
+      `${formatScanGuardBytes(retained)} retained ×${retainedMultiplier}`;
   }
-  const multiplier = profile === "full" ? FULL_SCAN_MEMORY_MULTIPLIER : LIGHT_SCAN_MEMORY_MULTIPLIER;
-  return `${profile} scan of ${formatScanGuardBytes(scanned)} source bytes, ×${multiplier}`;
+  const scopeNote = assessment?.peakUnitSource?.scope === "source" && sourceSuffix ? " whole-source" : "";
+  return `${steadyPrefix}${profile} scan of ${formatScanGuardBytes(scanned)} source bytes, ×${peakMultiplier}${scopeNote}${sourceSuffix}`;
 }
 
 export function formatScanGuardWarning(assessment: ScanRiskAssessment): string {

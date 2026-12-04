@@ -1156,7 +1156,7 @@ function isMultiSessionContainer(platform: SourcePlatform, filePath: string): bo
   );
 }
 
-function isPathBackedSqliteSourceFile(platform: SourcePlatform, filePath: string): boolean {
+export function isPathBackedSqliteSourceFile(platform: SourcePlatform, filePath: string): boolean {
   const basename = path.basename(filePath);
   if (platform === "antigravity" && (isAntigravityConversationDatabase(filePath) || basename === "conversation_summaries.db")) return true;
   if (platform === "zcode") {

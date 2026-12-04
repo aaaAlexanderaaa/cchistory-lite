@@ -57,7 +57,7 @@ export const geminiAdapter: PlatformAdapter = {
   platform: "gemini",
   supportTier: "stable",
   sessionTargeting: "file",
-  projectionBoundary: "source",
+  projectionBoundary: "logical_session",
   getDefaultBaseDirCandidates: (options) => {
     const geminiHome = (options.env ?? process.env).GEMINI_CLI_HOME?.trim();
     return [path.join(geminiHome || options.homeDir || "", ".gemini")];

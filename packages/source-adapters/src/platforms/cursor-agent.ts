@@ -9,7 +9,7 @@ export const cursorAgentAdapter: PlatformAdapter = {
   platform: "cursor_agent",
   supportTier: "experimental",
   sessionTargeting: "file",
-  projectionBoundary: "source",
+  projectionBoundary: "logical_session",
   getDefaultBaseDirCandidates: (options) => [path.join(options.homeDir ?? "", ".cursor", "projects")],
   matchesSourceFile: (filePath) => isCursorAgentTranscriptPath(filePath),
   getSourceFilePriority: () => 0,
