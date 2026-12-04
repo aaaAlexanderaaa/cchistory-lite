@@ -233,6 +233,7 @@ test("Lite materializer resolves canonical history across the fixture-backed ada
     const lite = buildLiveSnapshot(probe);
 
     assert.deepEqual(lite.projectionIssues, [], "the complete adapter matrix must satisfy the canonical projection contract");
+    assert.deepEqual(lite.formatDriftWarnings, [], "healthy fixtures in the complete adapter matrix must not emit format drift warnings");
 
     // Every registered adapter in the matrix materializes into the live snapshot.
     assert.deepEqual(

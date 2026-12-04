@@ -96,6 +96,15 @@
       }
     },
     "projection_issues": { "type": "array", "items": { "$ref": "#/$defs/projectionIssue" } },
+    "diagnostics": {
+      "type": "object",
+      "properties": {
+        "directory_scope": { "type": ["object", "null"] },
+        "sources": { "type": "array" },
+        "loss_audits": { "type": "array" },
+        "format_drift": { "type": "array", "items": { "$ref": "#/$defs/formatDriftWarning" } }
+      }
+    },
     "host_id": { "$ref": "#/$defs/nullableString" },
     "sources": { "type": "array", "items": { "$ref": "#/$defs/source" } },
     "projects": { "type": "array", "items": { "$ref": "#/$defs/project" } },
@@ -114,6 +123,27 @@
         "entity": { "type": "string" },
         "id": { "type": "string" },
         "detail": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "formatDriftWarning": {
+      "type": "object",
+      "required": ["code", "severity", "source_id", "slot_id", "platform", "display_name", "detail", "metrics"],
+      "properties": {
+        "code": {
+          "enum": [
+            "source_blobs_without_sessions",
+            "high_unrecognized_record_ratio",
+            "usage_capable_source_zero_tokens"
+          ]
+        },
+        "severity": { "const": "warning" },
+        "source_id": { "type": "string" },
+        "slot_id": { "type": "string" },
+        "platform": { "type": "string" },
+        "display_name": { "type": "string" },
+        "detail": { "type": "string" },
+        "metrics": { "type": "object", "additionalProperties": { "type": "number" } }
       },
       "additionalProperties": false
     },

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { access, cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -271,6 +271,58 @@ test("Lite CLI exposes projection diagnostics without corrupting the data stream
     projection_issues: Array<{ code: string }>;
   };
   assert.deepEqual(exportPayload.projection_issues.map((issue) => issue.code), ["session-turn-count"]);
+});
+
+test("Lite CLI surfaces canonical format-drift warnings on stderr, show source, sources --complete, and JSON diagnostics", async () => {
+  const base = await getCodexSnapshot();
+  const baseSource = base.data.sources[0];
+  assert.ok(baseSource);
+  assert.deepEqual(base.formatDriftWarnings, []);
+
+  const drifted = new LiveHistorySnapshot({
+    ...base.data,
+    sources: [
+      {
+        ...baseSource,
+        total_blobs: 2,
+        total_records: 8,
+        total_fragments: 0,
+        total_atoms: 0,
+        total_sessions: 0,
+        total_turns: 0,
+      },
+    ],
+    projects: [],
+    sessions: [],
+    related_work: [],
+    session_contributions: [],
+    delegated_children: [],
+    turns: [],
+    contexts: [],
+    ask_user_question_turns: [],
+    loss_audits: [],
+  });
+  assert.equal(drifted.formatDriftWarnings.length, 1);
+  assert.equal(drifted.formatDriftWarnings[0]?.code, "source_blobs_without_sessions");
+
+  const sourcesRun = captureIo(repoRoot, undefined, { scan: async () => drifted });
+  assert.equal(await runLiteCli(["sources", "--complete"], sourcesRun.io), 0);
+  assert.match(sourcesRun.stderr.join(""), /Format drift warnings: 1/u);
+  assert.match(sourcesRun.stdout.join(""), /warning \[source_blobs_without_sessions\]/u);
+
+  const showRun = captureIo(repoRoot, undefined, { scan: async () => drifted });
+  assert.equal(await runLiteCli(["show", "source", baseSource.slot_id], showRun.io), 0);
+  assert.match(showRun.stdout.join(""), /Format drift warnings \(1\)/u);
+
+  const jsonRun = captureIo(repoRoot, undefined, { scan: async () => drifted });
+  assert.equal(await runLiteCli(["sources", "--complete", "--json"], jsonRun.io), 0);
+  const payload = JSON.parse(jsonRun.stdout.join("")) as {
+    diagnostics: { format_drift?: Array<{ code: string; slot_id: string }> };
+  };
+  assert.equal(payload.diagnostics.format_drift?.length, 1);
+  assert.equal(payload.diagnostics.format_drift?.[0]?.code, "source_blobs_without_sessions");
+  assert.equal(payload.diagnostics.format_drift?.[0]?.slot_id, baseSource.slot_id);
+  assert.equal(jsonRun.stderr.join(""), "");
 });
 
 test("Lite CLI rejects empty inline flag values and non-positive search limits", async () => {
@@ -1869,6 +1921,21 @@ test("Lite CLI agent contract satisfies its shipped JSON schema structurally", a
   assert.equal(docs.agent_guide, schema.properties.docs.properties.agent_guide.const);
   assert.equal(docs.cli_guide, schema.properties.docs.properties.cli_guide.const);
   assert.equal(docs.skill, schema.properties.docs.properties.skill.const);
+
+  // Enforce 1:1 parity between schemas/*.schema.json on disk and agent contract output_schemas.
+  const contractSchemaFiles = (contract.output_schemas as Array<{ id: string; file: string | null }>)
+    .map((entry) => entry.file)
+    .filter((file): file is string => file !== null)
+    .map((file) => path.basename(file))
+    .sort();
+  const diskSchemaFiles = (await readdir(path.join(repoRoot, "schemas")))
+    .filter((name) => name.endsWith(".schema.json"))
+    .sort();
+  assert.deepEqual(contractSchemaFiles, diskSchemaFiles);
+  for (const fileName of diskSchemaFiles) {
+    const parsedSchema = JSON.parse(await readFile(path.join(repoRoot, "schemas", fileName), "utf8")) as Record<string, unknown>;
+    assert.equal(typeof parsedSchema.$id, "string", `${fileName} must declare $id`);
+  }
 });
 
 test("Lite CLI agent contract flags match the parser in both directions", async () => {

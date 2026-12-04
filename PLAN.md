@@ -1,14 +1,39 @@
 # Project work
 
-## Current work — Native usage reconciliation with Magpie
+## Current work — 2026-12-05 Roadmap toward v1.0.0
+
+Owner direction & selections (verbatim, 2026-12-04 / 2026-12-05):
+> 思考一下项目接下来的发展方向
+>
+> 偏向大众开源产品（冲 v1.0）：优先推进「契约瘦身定 v1.0 → 零落盘扫描提速 → 补 Cline 等高频工具适配 → 更新 README.md 叙事（聚焦 3 个最直观场景而不是罗列功能）」。
+>
+> 方案 B：保持完全无后端部署，但在 Lite 里增加一个“一次性生成单文件静态 HTML 年度/体检报告”的导出命令，适合偶尔分享或大屏精读，不维护常驻服务。
+>
+> 直接并入下一次发版
+>
+> 节奏 1（先稳底座，按序推 v1.0）：M1 契约与拆分 → M2 提速 → M3 Cline → M4 静态 HTML 报告 → M5 README 与 v1.0.0。代码最干净，但 HTML 报告会排到中后期。
+
+Three-perspective pre-code judgment:
+- **Executor**: Preserve all six product invariants (zero-store, read-only sources, one-way layering, canonical semantics, parse-boundary adapters, no mutation surface). Fold the three post-`v0.9.5` commits (`64c6e66`, `21b972e`, `d683e64`) into the next release rather than cutting an interim `v0.9.6`.
+- **Collaborator**: Execute M1–M5 sequentially as independently verifiable slices. Hold M4 HTML visual/interaction design behind the [AGENTS.md](AGENTS.md#visual-changes) review gate with rendered screenshots before editing surface HTML/CSS.
+- **Architect**: Split the four largest production hubs (`apps/lite-cli/src/index.ts`, `packages/live-runtime/src/index.ts`, `packages/source-adapters/src/core/probe.ts`, `packages/source-adapters/src/core/parser.ts`) into cohesive capability modules (<500 LOC where practical, top-of-file responsibility headers, no catch-all directories) before adding M2–M4 behavior. Keep upstream format-drift diagnostics pure in `packages/canonical`.
+
+| Milestone | Scope | Status |
+| --- | --- | --- |
+| **M1 — Contract tightening & hub modularization** | Remove unreferenced legacy `query-v1` / `query-result-v1` schemas, enforce 1:1 parity between `schemas/`, `agent-contract.ts`, and `verify-lite-artifact.mjs`, split the four >2,000-line production hubs with zero behavioral regressions, clarify `v1.0` adapter tier expectations, and add canonical upstream format-drift warnings. | **completed (verified on working tree)** |
+| **M2 — Zero-store scan speed** | Implement D1 (skip full context node construction in `contextMode: "none"`), add conservative time-window archive pruning for windowed `stats` / `latest` reads with safe fallback, and benchmark before/after cold-scan latency and peak RSS on fixed corpora. | pending |
+| **M3 — High-demand adapter coverage (Cline)** | Implement native read-only Cline adapter (VS Code task files + Cline CLI, plus Roo Code compatibility check) with sanitized fixtures, zero projection issues, and usage reconciliation. Keep remaining 7 long-tail candidates demand-driven. | pending |
+| **M4 — Self-contained static HTML annual & audit report** | One-way offline single-file HTML export combining `stats` (calendar micro-treemap, cost/cache/anomaly rollups, multi-host `--digest`) and optional `inventory` startup-context audit, strictly prompt-free and share-safe by default. Requires `DESIGN.md` + rendered browser preview approval before implementation. | pending |
+| **M5 — v1.0.0 narrative & release** | Rewrite `README.md` around 3 immediate user journeys, refresh competitor matrix (`CCHV` → `omnilogue`), add real TUI/HTML previews, finalize `CHANGELOG.md`, and pass all release/artifact gates for `v1.0.0`. | pending |
+
+## Previous work — 2026-12-04 Native usage reconciliation with Magpie
 
 > 评估所有其他cchistory支持的agent, 分析差异,是否有相关\相似情况,我看到了这三个问题是因我那台机器上只看了这三个agent,但不代表问题不存在.我需要你处理所有其他相关相交场景. 全部对比完了之后, 进行修复
 >
 > 可以并行修复,但并非所有适配器都有问题,也并非所有适配器都和magpie 有交集
 
 The comparison covers all 21 registered adapters against Magpie `v0.1.5535` (`d1470d21`).
-Initial repairs landed in `64c6e66`; post-review hardening on top of `64c6e66` resolved all
-confirmed P0/P1/P2 findings under the owner's 4 explicit design decisions:
+Initial repairs landed in `64c6e66`; post-review hardening landed in `21b972e`, followed by light-scan memory calibration and logical-session grouping expansion in `d683e64`, resolving all confirmed P0/P1/P2 findings under the owner's 4 explicit design decisions:
 
 1. **Pricing precedence (Plan A)**: known models use Lite catalog + `--pricing` overrides +
    context tiers + 1h cache-write rates + component multipliers; native `reported_cost_usd` is a
@@ -32,7 +57,7 @@ confirmed P0/P1/P2 findings under the owner's 4 explicit design decisions:
 
 Baseline numbers, paired fixture totals, Codex divergence notes (`ccusage 20.0.51`), and
 per-source changes are in [comparison with Magpie](docs/research/2026-12-04-magpie-usage.md).
-Status: **implemented and verified on working tree** (commit/push pending owner authorization).
+Status: **committed on `main` (`64c6e66`, `21b972e`, `d683e64`); folded into next release**.
 
 ## Previous work — 2026-12-01 Multi-host usage digests and calendar micro-treemap view
 

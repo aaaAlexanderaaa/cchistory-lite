@@ -252,6 +252,16 @@ export { buildConversationEvidence, readConversationEvidence, prepareConversatio
   EvidenceCursorError, DEFAULT_EVIDENCE_CHARS, MAX_EVIDENCE_CHARS } from "./conversation-evidence.js";
 export { summarizeReadStatus } from "./read-status.js";
 export {
+  FORMAT_DRIFT_MIN_RECORDS_FOR_RATIO,
+  FORMAT_DRIFT_MIN_SESSIONS_FOR_ZERO_TOKENS,
+  FORMAT_DRIFT_MIN_TURNS_FOR_ZERO_TOKENS,
+  FORMAT_DRIFT_MIN_UNRECOGNIZED_AUDITS,
+  FORMAT_DRIFT_UNRECOGNIZED_RECORD_RATIO,
+  NATIVE_TOKEN_USAGE_PLATFORMS,
+  detectSourceFormatDrift,
+  type SourceFormatDriftInput,
+} from "./source-format-drift.js";
+export {
   DEFAULT_INVENTORY_WINDOW,
   buildAgentInventoryEnvelope,
   correlateAgentInventory,

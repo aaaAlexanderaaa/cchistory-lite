@@ -7,8 +7,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Canonical upstream source format-drift warnings (`source_blobs_without_sessions`,
+  `high_unrecognized_record_ratio`, and `usage_capable_source_zero_tokens`) in
+  `packages/canonical/src/source-format-drift.ts`, exposed on
+  `LiveHistorySnapshot.formatDriftWarnings`, CLI stderr warnings, `sources --complete`,
+  `show source`, and JSON `diagnostics.format_drift`.
+
 ### Changed
 
+- Tightened public schema and contract parity: added `$id` headers to
+  `cchistory-lite-query-v3.schema.json` and `cchistory-lite-query-result-v3.schema.json`,
+  and enforced 1:1 parity across `schemas/`, `agent-contract.ts`, and `verify-lite-artifact.mjs`.
+- Modularized the four largest production hubs (`apps/lite-cli/src/index.ts`,
+  `packages/live-runtime/src/index.ts`, `packages/source-adapters/src/core/probe.ts`, and
+  `packages/source-adapters/src/core/parser.ts`) into cohesive ≤500-line modules while
+  preserving all public exports and runtime behavior.
 - Reconciled native token counting, multi-home discovery, and pricing semantics across all 21
   adapters against Magpie `v0.1.5535`:
   - Pricing precedence keeps bundled catalog, `--pricing` overrides, context tiers, 1-hour
@@ -40,6 +55,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Runtime multi-root scanning: fixed `beginScanGuard` collisions on repeatable `--source-root`
   arguments and cleaned up losing `candidates`, `related_work`, and `blobs` during overlapping
   session deduplication.
+
+### Removed
+
+- Removed unreferenced legacy `schemas/cchistory-lite-query-v1.schema.json` and
+  `schemas/cchistory-lite-query-result-v1.schema.json` (runtime already rejects
+  `cchistory-lite-query/v1`).
 
 ## [0.9.5] - 2026-12-03
 

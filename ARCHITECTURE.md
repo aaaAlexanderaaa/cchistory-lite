@@ -122,12 +122,18 @@ Storage-neutral semantics shared by every reader:
   per-tool pre-launch startup context merging (`startup_contexts`) and pure
   zero-I/O cross-host project reconciliation (`project-merge.ts`) plus shared
   read-only v1 envelope builders (`domain: "ai_agents" | "projects"`, `delta: null`)
+- upstream source format-drift diagnostics (`source-format-drift.ts`) that inspect
+  projected source counts, non-info `unknown_fragment` loss ratios, and zero-token
+  streaks on native-usage platforms without mutating source evidence or `read_status`
 
 This layer decides *what history means*. It must never learn where history is stored.
 
 ### `@cchistory/source-adapters`
 
-The 21 adapters, plus the probe that drives them. Each adapter knows one tool's on-disk layout
+The 21 adapters (10 `stable`, backed by `mock_data/stable-adapter-validation.json`
+real-world validation manifests and `registry.test.ts`, and 11 `experimental`),
+plus the probe pipeline that drives them (`core/blob-capture.ts`, `core/record-extraction.ts`,
+`core/parser*.ts`, and `core/probe*.ts`). Each adapter knows one tool's on-disk layout
 and normalizes it into parsed session metadata, atoms, edges, and provenance. Runtime explicitly
 supplies the canonical interpreter when calling `runSourceProbe`; the collector invokes it after
 native reconciliation and assembles its results with source diagnostics into a probe payload.

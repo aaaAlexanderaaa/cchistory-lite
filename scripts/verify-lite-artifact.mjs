@@ -94,8 +94,18 @@ async function main() {
       'cchistory-lite-error-v1.schema.json',
       'cchistory-lite-agent-v1.schema.json',
       'cchistory-lite-diagnostic-v1.schema.json',
+      'cchistory-lite-source-inventory-v1.schema.json',
+      'cchistory-lite-inventory-v1.schema.json',
+      'cchistory-lite-merged-projects-v1.schema.json',
+      'cchistory-lite-envelope-v1.schema.json',
       'cchistory-lite-usage-digest-v1.schema.json',
     ];
+    const shippedSchemas = (await readdir(path.join(installedRoot, 'schemas')))
+      .filter((name) => name.endsWith('.schema.json'))
+      .sort();
+    if (JSON.stringify(shippedSchemas) !== JSON.stringify([...schemaNames].sort())) {
+      throw new Error(`Artifact schemas mismatch: got ${JSON.stringify(shippedSchemas)}, expected ${JSON.stringify([...schemaNames].sort())}`);
+    }
     for (const schemaName of schemaNames) {
       JSON.parse(await readFile(path.join(installedRoot, 'schemas', schemaName), 'utf8'));
     }
