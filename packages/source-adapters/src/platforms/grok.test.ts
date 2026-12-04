@@ -806,3 +806,64 @@ test("[grok] updates-only forks count each new model and retain unmatched comple
     }
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test("[grok] mismatched turn_completed count suppresses inline assistant usage and preserves draft.model when updates.jsonl is absent", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "grok-fallback-usage-"));
+  const dir = path.join(root, "sessions", "%2Ffixture", SESSION_ID);
+  try {
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "summary.json"), JSON.stringify({
+      created_at: "2026-01-01T00:00:00.000Z",
+      current_model_id: "grok-fallback-model",
+    }));
+    const chatRows = [
+      { type: "user", content: "Turn 1", timestamp: "2026-01-01T00:00:01.000Z" },
+      { type: "assistant", content: "Reply 1", timestamp: "2026-01-01T00:00:02.000Z", usage: { inputTokens: 100, outputTokens: 20, reasoningTokens: 5 } },
+      { type: "user", content: "Turn 2", timestamp: "2026-01-01T00:00:03.000Z" },
+      { type: "assistant", content: "Reply 2", timestamp: "2026-01-01T00:00:04.000Z", usage: { inputTokens: 200, outputTokens: 40 } },
+    ];
+    await writeFile(path.join(dir, "chat_history.jsonl"), chatRows.map(r => JSON.stringify(r)).join("\n"));
+    const src = createSourceDefinition("src-grok-fallback", "grok", root);
+
+    // Without updates.jsonl, inline assistant usage inherits draft.model and preserves reasoning_output_tokens.
+    const [chatOnly] = (await runSourceProbe({}, [src])).sources;
+    const chatEvents = chatOnly?.sessions[0]?.usage_events ?? [];
+    assert.equal(chatEvents.length, 2);
+    assert.equal(chatEvents[0]?.model, "grok-fallback-model");
+    assert.equal(chatEvents[0]?.token_usage.reasoning_output_tokens, 5);
+    assert.equal(chatEvents.reduce((sum, e) => sum + (e.token_usage.total_tokens ?? 0), 0), 360);
+
+    // With 1 turn_completed in updates.jsonl (mismatch against 2 chat turns), inline assistant usage is suppressed so completed usage is not double-counted.
+    await writeFile(
+      path.join(dir, "updates.jsonl"),
+      JSON.stringify({
+        timestamp: 1767225605,
+        params: { update: { sessionUpdate: "turn_completed", usage: { inputTokens: 300, outputTokens: 60 } } },
+      }),
+    );
+    const [withUpdates] = (await runSourceProbe({}, [src])).sources;
+    const updateEvents = withUpdates?.sessions[0]?.usage_events ?? [];
+    assert.equal(updateEvents.length, 1);
+    assert.equal(updateEvents[0]?.token_usage.total_tokens, 360);
+
+    // Forked session whose only updates.jsonl completion precedes forkTime still retains post-fork inline usage.
+    await writeFile(path.join(dir, "summary.json"), JSON.stringify({
+      created_at: "2026-01-01T00:00:03.000Z",
+      parent_session_id: CHILD_SESSION_ID,
+      current_model_id: "grok-fallback-model",
+    }));
+    await writeFile(
+      path.join(dir, "updates.jsonl"),
+      JSON.stringify({
+        timestamp: 1767225602, // 00:00:02Z, strictly before forkTime (00:00:03Z)
+        params: { update: { sessionUpdate: "turn_completed", usage: { inputTokens: 100, outputTokens: 20 } } },
+      }),
+    );
+    const [forked] = (await runSourceProbe({}, [src])).sources;
+    const forkedEvents = forked?.sessions[0]?.usage_events ?? [];
+    assert.equal(forkedEvents.length, 1);
+    assert.equal(forkedEvents[0]?.token_usage.total_tokens, 240);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

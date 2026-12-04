@@ -46,6 +46,12 @@ export interface DefaultSourceResolutionOptions {
 export interface SupplementalSourceRootsOptions {
   pathExists?: (targetPath: string) => boolean;
   explicitBaseDir?: boolean;
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  appDataDir?: string;
+  /** Optional Zero-Store root validator; rejected supplemental roots are excluded. */
+  validateSupplementalRoot?: (rootPath: string) => Promise<void> | void;
 }
 
 export interface PlatformAdapter {

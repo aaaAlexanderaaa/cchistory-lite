@@ -74,8 +74,11 @@ export async function deriveSourceFileLogicalSessionKey(
       return deriveSessionId(platform, filePath, Buffer.alloc(0));
     }
   }
-  const input = isPackedCodexRollout(platform, filePath) ? decodePackedRollout(createReadStream(filePath)) : createReadStream(filePath);
+  let rawInput: ReturnType<typeof createReadStream> | undefined;
+  let input: ReturnType<typeof decodePackedRollout> | ReturnType<typeof createReadStream> | undefined;
   try {
+    rawInput = createReadStream(filePath);
+    input = isPackedCodexRollout(platform, filePath) ? decodePackedRollout(rawInput) : rawInput;
     for await (const line of streamBoundedJsonlLines(input, SESSION_METADATA_MAX_LINE_BYTES)) {
       if (!hasNonWhitespaceBytes(line.buffer) && !line.oversized) continue;
       return line.oversized
@@ -84,12 +87,13 @@ export async function deriveSourceFileLogicalSessionKey(
     }
     return deriveSessionId(platform, filePath, Buffer.alloc(0));
   } catch {
-    // A file that cannot be read (deleted or rotated mid-scan, EACCES, EIO)
-    // degrades to the same path-based key an empty file gets, so the scan
-    // continues and the subsequent probe records its own file error.
+    // A file that cannot be read (deleted or rotated mid-scan, EACCES, EIO, or
+    // unsupported .jsonl.zst on Node <22.15) degrades to the same path-based key
+    // an empty file gets, so the scan continues and probe records its own diagnostic.
     return deriveSessionId(platform, filePath, Buffer.alloc(0));
   } finally {
-    input.destroy();
+    input?.destroy();
+    rawInput?.destroy();
   }
 }
 
@@ -121,7 +125,8 @@ export async function inspectSourceFileLogicalSessionMetadata(
   }
 
   try {
-    const input = isPackedCodexRollout(platform, filePath) ? decodePackedRollout(createReadStream(filePath)) : createReadStream(filePath);
+    const rawInput = createReadStream(filePath);
+    let input: ReturnType<typeof decodePackedRollout> | ReturnType<typeof createReadStream> | undefined;
     let firstLine = Buffer.alloc(0);
     let firstLineOversized = false;
     const workspaceState: WorkspaceScanState = {
@@ -130,6 +135,7 @@ export async function inspectSourceFileLogicalSessionMetadata(
       uncertain: false,
     };
     try {
+      input = isPackedCodexRollout(platform, filePath) ? decodePackedRollout(rawInput) : rawInput;
       for await (const line of streamBoundedJsonlLines(input, SESSION_METADATA_MAX_LINE_BYTES)) {
         if (!hasNonWhitespaceBytes(line.buffer) && !line.oversized) continue;
         if (firstLine.length === 0) {
@@ -142,7 +148,8 @@ export async function inspectSourceFileLogicalSessionMetadata(
         if (options.workspaceScan === "first") break;
       }
     } finally {
-      input.destroy();
+      input?.destroy();
+      rawInput.destroy();
     }
     const sessionKey = deriveSessionId(
       platform,

@@ -690,3 +690,33 @@ test("every project and turn of a large snapshot is reachable by keyboard", asyn
   await session.press("q");
   assert.equal(await session.exitCode, 0);
 });
+
+test("TUI drill-in preserves default supplemental root discovery instead of pinning source.base_dir as explicit", async () => {
+  const base = await scanLiteHistory({
+    sourceRefs: ["codex"],
+    sourceRoots: [{ sourceRef: "codex", baseDir: codexRoot }],
+    contextMode: "none",
+    safeMode: true,
+    limitFiles: 1,
+  });
+  const calls: Array<{ sourceRoots?: unknown; sourceRefs?: unknown; contextMode?: unknown }> = [];
+  const session = startTui(["--no-color"], {
+    scan: async (options) => {
+      calls.push({ sourceRoots: options.sourceRoots, sourceRefs: options.sourceRefs, contextMode: options.contextMode });
+      return base;
+    },
+    rows: 24,
+    columns: 100,
+  });
+  await session.waitFor(/▸ Projects/, "projects pane");
+  await session.press("\t");
+  await session.press("\t");
+  assert.match(lastFrame(session), /▸ Detail/);
+  await session.press("\r");
+  await session.waitFor(/Conversation/, "conversation drill-in");
+  const fullCall = calls.find((entry) => entry.contextMode === "full");
+  assert.ok(fullCall, "expected a targeted full-context rescan on Enter");
+  assert.equal(fullCall.sourceRoots, undefined, "default-root drill-in must not synthesize explicit sourceRoots");
+  await session.press("q");
+  assert.equal(await session.exitCode, 0);
+});

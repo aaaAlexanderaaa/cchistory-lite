@@ -714,3 +714,105 @@ test("[zcode] a partially migrated message or session preserves each recorded re
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("[zcode] v2 session_message deduplicates forkOrigin and supports modelId, and legacy parts sum multiple step-finish entries", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cchistory-zcode-v2-"));
+  try {
+    // 1. Pure v2 session_message forkOrigin deduplication + lowercase modelId
+    const v2Dir = path.join(root, "v2", ".zcode", "cli", "db");
+    await mkdir(v2Dir, { recursive: true });
+    const v2File = path.join(v2Dir, "db.sqlite");
+    const v2Db = new DatabaseSync(v2File);
+    try {
+      v2Db.exec(`
+        CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER);
+        CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, type TEXT, data TEXT);
+        CREATE TABLE session_part (id TEXT PRIMARY KEY, session_id TEXT, message_id TEXT, data TEXT);
+        INSERT INTO session VALUES ('s_parent', NULL, 'Parent', '/w', 1780000000000, 1780000005000);
+        INSERT INTO session VALUES ('s_fork', 's_parent', 'Fork', '/w', 1780000010000, 1780000015000);
+      `);
+      const insertMsg = v2Db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, ?)");
+      const insertPart = v2Db.prepare("INSERT INTO session_part VALUES (?, ?, ?, ?)");
+      insertMsg.run("u1", "s_parent", 1780000001000, "user", JSON.stringify({ role: "user" }));
+      insertPart.run("p_u1", "s_parent", "u1", JSON.stringify({ type: "text", text: "V2 prompt." }));
+      insertMsg.run("a1", "s_parent", 1780000002000, "assistant", JSON.stringify({
+        role: "assistant",
+        modelId: "z-v2-model",
+        tokens: { input: 300, output: 50, cache: { read: 140 } },
+        cost: 0.03,
+      }));
+      // Forked copy in s_fork referencing v2 message a1 must be deduplicated instead of double-counted.
+      insertMsg.run("a1_copy", "s_fork", 1780000012000, "assistant", JSON.stringify({
+        role: "assistant",
+        modelId: "z-v2-model",
+        tokens: { input: 300, output: 50, cache: { read: 140 } },
+        cost: 0.03,
+        metadata: { forkOrigin: { messageId: "a1" } },
+      }));
+    } finally {
+      v2Db.close();
+    }
+    const v2Source = getDefaultSourcesForHost({ homeDir: path.join(root, "v2") }).find(source => source.platform === "zcode")!;
+    const [v2Payload] = (await runSourceProbe({ source_ids: [v2Source.id] }, [v2Source])).sources;
+    assert.ok(v2Payload);
+    const v2Parent = v2Payload.sessions.find(s => s.source_session_id === "s_parent");
+    const v2Fork = v2Payload.sessions.find(s => s.source_session_id === "s_fork");
+    assert.equal(v2Parent?.usage_events?.length, 1);
+    assert.equal(v2Parent?.usage_events?.[0]?.model, "z-v2-model");
+    assert.equal(v2Parent?.usage_events?.[0]?.token_usage.input_tokens, 160);
+    assert.equal(v2Parent?.usage_events?.[0]?.token_usage.total_tokens, 350);
+    assert.equal(v2Fork?.usage_events?.length ?? 0, 0);
+
+    // 2. Legacy message + part tables accumulate multiple step-finish parts when message-level tokens are absent.
+    const legacyDir = path.join(root, "legacy", ".zcode", "cli", "db");
+    await mkdir(legacyDir, { recursive: true });
+    const legacyFile = path.join(legacyDir, "db.sqlite");
+    createZcodeFixtureDb(legacyFile);
+    const legacyDb = new DatabaseSync(legacyFile);
+    try {
+      legacyDb.prepare("INSERT INTO message VALUES (?, ?, ?, ?, ?)").run(
+        "a_multistep",
+        "sess_zcode_main",
+        1780000008000,
+        1780000009000,
+        JSON.stringify({ role: "assistant", modelId: "z-legacy-step" }),
+      );
+      const insertPart = legacyDb.prepare("INSERT INTO part VALUES (?, ?, ?, ?, ?, ?)");
+      insertPart.run("p_sf1", "a_multistep", "sess_zcode_main", 1780000008100, 1780000008100,
+        JSON.stringify({ type: "step-finish", tokens: { input: 100, output: 20, cache: { read: 40 } }, cost: 0 }));
+      insertPart.run("p_sf2", "a_multistep", "sess_zcode_main", 1780000008200, 1780000008200,
+        JSON.stringify({ type: "step-finish", tokens: { input: 200, output: 30, cache: { read: 100 } }, cost: 0.02 }));
+      // Empty tokens: {} with message-level cost must still accumulate step-finish tokens and retain message cost.
+      legacyDb.prepare("INSERT INTO message VALUES (?, ?, ?, ?, ?)").run(
+        "a_empty_tokens",
+        "sess_zcode_main",
+        1780000009000,
+        1780000009500,
+        JSON.stringify({ role: "assistant", modelId: "z-legacy-empty-tok", tokens: {}, cost: 0.05 }),
+      );
+      insertPart.run("p_sf3", "a_empty_tokens", "sess_zcode_main", 1780000009100, 1780000009100,
+        JSON.stringify({ type: "step-finish", tokens: { input: 50, output: 10 } }));
+    } finally {
+      legacyDb.close();
+    }
+    const legacySource = getDefaultSourcesForHost({ homeDir: path.join(root, "legacy") }).find(source => source.platform === "zcode")!;
+    const [legacyPayload] = (await runSourceProbe({ source_ids: [legacySource.id] }, [legacySource])).sources;
+    const stepEvent = legacyPayload?.sessions
+      .find(s => s.source_session_id === "sess_zcode_main")
+      ?.usage_events?.find(e => e.model === "z-legacy-step");
+    assert.ok(stepEvent);
+    assert.equal(stepEvent.token_usage.input_tokens, 160);
+    assert.equal(stepEvent.token_usage.cache_read_input_tokens, 140);
+    assert.equal(stepEvent.token_usage.output_tokens, 50);
+    assert.equal(stepEvent.token_usage.total_tokens, 350);
+    assert.ok(Math.abs((stepEvent.token_usage.reported_cost_usd ?? 0) - 0.02) < 1e-10);
+    const emptyTokEvent = legacyPayload?.sessions
+      .find(s => s.source_session_id === "sess_zcode_main")
+      ?.usage_events?.find(e => e.model === "z-legacy-empty-tok");
+    assert.ok(emptyTokEvent);
+    assert.equal(emptyTokEvent.token_usage.total_tokens, 60);
+    assert.ok(Math.abs((emptyTokEvent.token_usage.reported_cost_usd ?? 0) - 0.05) < 1e-10);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

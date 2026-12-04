@@ -252,6 +252,9 @@ export function parseCodexRecord(
         token_usage: helpers.extractTokenUsage(request.usage),
         thread_token_usage: helpers.extractTokenUsage(request.thread_token_usage),
         model: helpers.asString(request.model),
+        // Paginated subagent rollouts attach an explicit numeric `ordinal` to the
+        // child's own entries even when the file's physical line index precedes
+        // `subagent_history_start_ordinal`.
         inherited: isInheritedCodexRecord(record, draft) && parsed.ordinal === undefined,
       }));
     }
@@ -300,7 +303,10 @@ export function parseCodexRecord(
             checkpoint_usage_present: usage !== undefined,
             empty_checkpoint: emptyCheckpoint,
             model: helpers.asString(payload.model) ?? (helpers.isObject(payload.info) ? helpers.asString(payload.info.model) : undefined),
-            inherited: isInheritedCodexRecord(record, draft) && parsed.ordinal === undefined,
+            // Paginated subagent rollouts attach an explicit numeric `ordinal` to the
+        // child's own entries even when the file's physical line index precedes
+        // `subagent_history_start_ordinal`.
+        inherited: isInheritedCodexRecord(record, draft) && parsed.ordinal === undefined,
           }),
         );
         return { fragments, lossAudits };
@@ -786,6 +792,7 @@ function extractCodexEventMetadata(
     status: helpers.asString(payload.status),
     call_id: helpers.asString(payload.call_id),
     execution: helpers.asString(payload.execution),
+    turn_id: helpers.asString(payload.turn_id),
   };
 }
 

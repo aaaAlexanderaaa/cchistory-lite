@@ -40,6 +40,8 @@ export interface OpenCodeSqliteReadOptions {
   platform?: "opencode" | "zcode";
   targetSessionRefs?: readonly string[];
   budget?: SourceReadBudget;
+  /** Optional predicate for ZCode fork deduplication across legacy and migrated message tables. */
+  originalMessageExists?: (messageId: string) => boolean;
 }
 
 export function extractOpenCodeSqliteSeeds(
@@ -256,11 +258,21 @@ function buildSessionSeed(
     const parts = (messageId ? partsByMessage.get(messageId) : undefined) ?? [];
     const role = schema.version === 2 ? asString(message.type) : asString(parsed.role);
     const messageModel =
-      (platform === "zcode" ? zcodeModel(parsed) : undefined) ?? asString(parsed.modelID) ??
-      (isObject(parsed.model) ? asString(parsed.model.id) : undefined);
+      (platform === "zcode" ? zcodeModel(parsed) : undefined) ?? asString(parsed.modelId) ?? asString(parsed.modelID) ??
+      (isObject(parsed.model) ? asString(parsed.model.id) ?? asString(parsed.model.modelID) : undefined);
     const effectiveModel = messageModel ?? sessionModel ?? firstAssistantModel;
     const effectiveParsed = { ...parsed };
-    if (role === "assistant") {
+    const metadata = isObject(parsed.metadata) ? parsed.metadata : undefined;
+    const forkOrigin = isObject(metadata?.forkOrigin) ? metadata.forkOrigin : undefined;
+    const originalId = asString(forkOrigin?.messageId) ?? asString(forkOrigin?.messageID);
+    const isCopiedZcodeFork =
+      platform === "zcode" &&
+      Boolean(originalId && originalId !== messageId && options.originalMessageExists?.(originalId));
+    if (isCopiedZcodeFork) {
+      delete effectiveParsed.tokens;
+      delete effectiveParsed.cost;
+    }
+    if (role === "assistant" && !isCopiedZcodeFork) {
       const assistantUsage = platform === "zcode" ? normalizeZcodeTokenUsage(parsed.tokens, parsed) : normalizeOpenCodeUsage(parsed.tokens, parsed.cost);
       if (assistantUsage) {
         records.push({
@@ -279,9 +291,10 @@ function buildSessionSeed(
         // Usage is projected once as an independent call record so compaction
         // and assistant calls share one attribution path.
         delete effectiveParsed.tokens;
+        delete effectiveParsed.cost;
       }
     }
-    if (role === "compaction") {
+    if (role === "compaction" && !isCopiedZcodeFork) {
       const compactionUsage = platform === "zcode" ? normalizeZcodeTokenUsage(parsed.tokens, parsed) : normalizeOpenCodeUsage(parsed.tokens, parsed.cost);
       if (compactionUsage) {
         records.push({

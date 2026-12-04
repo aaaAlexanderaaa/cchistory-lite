@@ -38,7 +38,7 @@ export function pairCodexRequests(requests: Map<string, CodexObservation>, count
         const compatible = (counter: CodexObservation) => !used.has(counter.index) &&
           (!counter.model || !version.model || version.model === counter.model) &&
           signature(version.usage) === signature(counter.usage) &&
-          (compactions.get(id) ?? Infinity) > Math.max(version.index, counter.index);
+          (exact || (compactions.get(id) ?? Infinity) > Math.max(version.index, counter.index));
         const candidates = exact
           ? version.cumulative ? intervals.get(signature(version.cumulative)) ?? [] : []
           : [byIndex.get(version.index - 1), byIndex.get(version.index + 1)];
@@ -61,11 +61,12 @@ export function copiedCodexForkFragments(child: readonly SourceFragment[], paren
   const identity = (fragment: SourceFragment) => {
     const payload = fragment.payload;
     if (payload.source_event_type === "token_usage_record") return asString(payload.response_id);
-    if (payload.source_event_type !== "token_count" || !isObject(payload.cumulative_token_usage) ||
-        payload.checkpoint_usage_present === false) return undefined;
-    const total = extractTokenUsageFromPayload({token_usage: payload.cumulative_token_usage});
+    if (payload.source_event_type !== "token_count" || !isObject(payload.cumulative_token_usage)) return undefined;
+    const total = extractTokenUsageFromPayload({ token_usage: payload.cumulative_token_usage });
+    if (!total) return undefined;
+    if (payload.checkpoint_usage_present === false) return `checkpoint-total:${signature(total)}`;
     const last = extractTokenUsageFromPayload(payload);
-    return total && last ? `checkpoint:${signature(total)}:${signature(last)}` : undefined;
+    return last ? `checkpoint:${signature(total)}:${signature(last)}` : `checkpoint-total:${signature(total)}`;
   };
   const parentIds = new Set(parent.map(identity).filter(Boolean));
   const turns = new Set(parent.map(fragment => asString(fragment.payload.turn_id)).filter(Boolean));

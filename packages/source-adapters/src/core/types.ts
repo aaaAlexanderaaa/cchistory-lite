@@ -76,6 +76,15 @@ export interface ProbeOptions {
   source_file_plans?: Readonly<Record<string, import("./file-read-plan.js").SourceFileReadPlan | undefined>>;
   target_session_refs?: readonly string[];
   previous_payloads?: Record<string, SourceSyncPayload | undefined>;
+  /** Explicit host discovery context forwarded into supplemental root resolution and fork lookup. */
+  discovery_context?: Pick<
+    import("../platforms/types.js").SupplementalSourceRootsOptions,
+    "homeDir" | "env" | "platform" | "appDataDir"
+  >;
+  /** Source IDs explicitly pinned via --source-root (kept isolated from supplemental roots). */
+  explicit_source_ids?: ReadonlySet<string>;
+  /** Optional guard run on every supplemental root; rejected roots are skipped with a loss audit. */
+  validate_supplemental_root?: (rootDir: string) => Promise<void> | void;
   on_progress?: (event: SourceProbeProgressEvent) => void;
 }
 

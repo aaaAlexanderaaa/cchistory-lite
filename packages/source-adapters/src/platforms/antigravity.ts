@@ -1,7 +1,7 @@
 // Discover Antigravity app and agy native stores; decoding remains in antigravity/.
-import { homedir } from "node:os";
 import { hostedAntigravityStore, hostedAntigravityHome, listHostedAntigravityStores } from "./antigravity/profiles.js";
 import { existsSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { PlatformAdapter } from "./types.js";
 
@@ -65,7 +65,9 @@ export const antigravityAdapter: PlatformAdapter = {
   getDefaultBaseDirCandidates: (options) => {
     const homeDir = options.homeDir ?? "";
     const hostPlatform = options.platform ?? process.platform;
-    const appDataDir = options.appDataDir ?? process.env.APPDATA ?? path.join(homeDir, "AppData", "Roaming");
+    const isHostHome = Boolean(homeDir) && path.resolve(homeDir) === path.resolve(os.homedir());
+    const env = options.env ?? (isHostHome ? process.env : {});
+    const appDataDir = options.appDataDir ?? env.APPDATA ?? path.join(homeDir, "AppData", "Roaming");
     const nativeStores = ANTIGRAVITY_STORES.map(name => path.join(homeDir, ".gemini", name));
     const hostedStores = listHostedAntigravityStores(homeDir, options);
 
@@ -122,22 +124,26 @@ export const antigravityAdapter: PlatformAdapter = {
     return 4;
   },
   getSupplementalSourceRoots: (baseDir, options) => {
-    const roots = resolveAntigravityRoots(baseDir);
-    if (!roots.homeDir) {
-      return [];
-    }
     // When the caller explicitly pins one native store root (for example
     // --source-root antigravity=~/.gemini/antigravity-cli), keep scanning
     // scoped to that store instead of pulling in sibling stores.
     if (options?.explicitBaseDir && (isNativeAntigravityStorePath(baseDir) || hostedAntigravityStore(baseDir))) {
       return [];
     }
+    // Never fall back to options.homeDir for an explicit --source-root outside
+    // official IDE/native layouts, or a fixture root would pull in host ~/.gemini.
+    const homeDir = options?.explicitBaseDir
+      ? resolveAntigravityRoots(baseDir).homeDir
+      : (resolveAntigravityRoots(baseDir).homeDir ?? options?.homeDir);
+    if (!homeDir) {
+      return [];
+    }
     // A machine may use any subset of the app and CLI stores. Absent sibling
     // products are not missing history roots; an explicit root still gets checked.
     const pathExistsFn = options?.pathExists ?? existsSync;
     const normalizedBase = path.normalize(baseDir);
-    return [...ANTIGRAVITY_STORES.map(name => path.join(roots.homeDir!, ".gemini", name)),
-      ...listHostedAntigravityStores(roots.homeDir, options)]
+    return [...ANTIGRAVITY_STORES.map(name => path.join(homeDir, ".gemini", name)),
+      ...listHostedAntigravityStores(homeDir, options)]
       .filter((candidate) => path.normalize(candidate) !== normalizedBase && pathExistsFn(candidate));
   },
 };
@@ -175,7 +181,7 @@ function nativeStoreRoot(baseDir: string, homeDir: string): string {
 }
 
 export function deriveOfficialAntigravityHome(baseDir: string): string | undefined {
-  if (hostedAntigravityStore(baseDir)) return hostedAntigravityHome(baseDir) ?? homedir();
+  if (hostedAntigravityStore(baseDir)) return hostedAntigravityHome(baseDir);
   const normalizedBaseDir = normalizeAntigravityBaseDir(baseDir);
 
   for (const suffix of ANTIGRAVITY_HOME_SUFFIXES) {

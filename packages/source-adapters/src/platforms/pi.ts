@@ -32,9 +32,10 @@ export const piAdapter: PlatformAdapter = {
   sessionTargeting: "file",
   projectionBoundary: "source",
   getDefaultBaseDirCandidates: (options) => {
-    const env = options.env ?? process.env;
-    const pathExists = options.pathExists ?? existsSync;
     const homeDir = options.homeDir ?? "";
+    const isHostHome = Boolean(homeDir) && path.resolve(homeDir) === path.resolve(os.homedir());
+    const env = options.env ?? (isHostHome ? process.env : {});
+    const pathExists = options.pathExists ?? existsSync;
     // Pi has no PI_CONFIG_DIR; only its own agent dir can be relocated.
     const defaultAgentDir = path.join(homeDir, PI_CONFIG_DIR, "agent");
     const ompAgentDir = path.join(homeDir, ".omp", "agent");
@@ -64,12 +65,40 @@ export const piAdapter: PlatformAdapter = {
     return [...new Set(candidates)];
   },
   getSupplementalSourceRoots: (baseDir, options) => {
-    if (options?.explicitBaseDir || path.basename(baseDir) !== "sessions") return [];
-    const agent = path.dirname(baseDir);
-    const home = agent.endsWith(path.join(".pi", "agent")) ? path.dirname(path.dirname(agent)) : os.homedir();
+    if (options?.explicitBaseDir) return [];
+    const normalizedBase = path.normalize(baseDir);
+    const parent = path.dirname(normalizedBase);
+    const inferredHome = parent.endsWith(path.join(PI_CONFIG_DIR, "agent"))
+      ? path.dirname(path.dirname(parent))
+      : undefined;
+    const home = options?.homeDir ?? inferredHome;
+    if (!home) return [];
+    const isHostHome = path.resolve(home) === path.resolve(os.homedir());
+    const env = options?.env ?? (isHostHome ? process.env : {});
     const exists = options?.pathExists ?? existsSync;
-    return configuredPiSessionDirs(agent, home, process.env.PI_CODING_AGENT_SESSION_DIR)
-      .filter(dir => dir !== baseDir && exists(dir));
+    const defaultAgentDir = path.join(home, PI_CONFIG_DIR, "agent");
+    const ompAgentDir = path.join(home, ".omp", "agent");
+    const envAgentDir = envText(env.PI_CODING_AGENT_DIR);
+    const agentDirs = new Set<string>([defaultAgentDir]);
+    if (path.basename(normalizedBase) === "sessions") agentDirs.add(parent);
+    if (envAgentDir) {
+      const expanded = expandTilde(envAgentDir, home);
+      const normalized = expanded.replace(/\\/gu, "/");
+      const markerlessSafe =
+        !normalized.includes("/.omp/")
+        && (normalized.includes("/.pi/")
+          || (exists(defaultAgentDir) && !exists(ompAgentDir)));
+      if (markerlessSafe) agentDirs.add(expanded);
+    }
+    const sessionOverride = envText(env.PI_CODING_AGENT_SESSION_DIR);
+    const found = new Set<string>();
+    for (const agent of agentDirs) {
+      for (const dir of configuredPiSessionDirs(agent, home, sessionOverride)) {
+        const normalizedDir = path.normalize(dir);
+        if (normalizedDir !== normalizedBase && exists(normalizedDir)) found.add(normalizedDir);
+      }
+    }
+    return [...found];
   },
   matchesSourceFile: (filePath) => filePath.endsWith(".jsonl"),
   filterSourceFiles: (files) => [...files].sort((left, right) => left.localeCompare(right)),

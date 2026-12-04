@@ -62,9 +62,10 @@ export function parseAmpRecord(
       }),
     );
   }
+  const effectiveModel = messageModel ?? draft.model;
   const usage =
-    messageModel && extractedUsage && !extractedUsage.model
-      ? { ...extractedUsage, model: messageModel }
+    effectiveModel && extractedUsage && !extractedUsage.model
+      ? { ...extractedUsage, model: effectiveModel }
       : extractedUsage;
   const state = helpers.isObject(parsed.state) ? parsed.state : undefined;
   const stopReason = helpers.normalizeStopReason(state?.stopReason ?? parsed.stopReason);

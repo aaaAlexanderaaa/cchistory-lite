@@ -6,12 +6,14 @@ import {
   deriveHostId,
   deriveSourceInstanceId,
   deriveSourceSlotId,
+  diffTokenUsageMetrics,
   extractTokenUsage,
   getLocalPathBasename,
   isLegacySourceInstanceId,
   localPathIdentitiesMatch,
   formatRelativeTime,
   maxIso,
+  mergeMaxTokenUsageMetrics,
   minIso,
   normalizeLocalPathIdentity,
   normalizeSourceBaseDir,
@@ -678,4 +680,28 @@ test("native cost-only records and Claude cache-creation TTLs survive token extr
     assert.equal(usage?.total_tokens, 3000);
     assert.equal(usage?.cache_creation_1h_input_tokens, 2000);
   }
+  // Zero 1h cache write is omitted rather than stamped as an explicit 0 field.
+  const fiveMinOnly = extractTokenUsage({
+    cache_creation_input_tokens: 1000,
+    cache_creation: { ephemeral_5m_input_tokens: 1000, ephemeral_1h_input_tokens: 0 },
+  });
+  assert.equal(fiveMinOnly?.cache_creation_input_tokens, 1000);
+  assert.equal(fiveMinOnly?.cache_creation_1h_input_tokens, undefined);
+
+  // mergeMaxTokenUsageMetrics and diffTokenUsageMetrics preserve cache_creation_1h_input_tokens
+  // and keep total_tokens >= partSum when a component delta clamps to 0.
+  const merged = mergeMaxTokenUsageMetrics(
+    { input_tokens: 10, cache_creation_input_tokens: 100, cache_creation_1h_input_tokens: 40, output_tokens: 5, total_tokens: 115 },
+    { input_tokens: 20, cache_creation_input_tokens: 150, cache_creation_1h_input_tokens: 90, output_tokens: 10, total_tokens: 180 },
+  );
+  assert.equal(merged?.cache_creation_1h_input_tokens, 90);
+  const diffed = diffTokenUsageMetrics(
+    { input_tokens: 30, cache_creation_input_tokens: 150, cache_creation_1h_input_tokens: 90, output_tokens: 15, total_tokens: 195 },
+    { input_tokens: 50, cache_creation_input_tokens: 100, cache_creation_1h_input_tokens: 40, output_tokens: 5, total_tokens: 155 },
+  );
+  assert.equal(diffed?.cache_creation_1h_input_tokens, 50);
+  assert.equal(diffed?.input_tokens, 0);
+  assert.equal(diffed?.cache_creation_input_tokens, 50);
+  assert.equal(diffed?.output_tokens, 10);
+  assert.equal(diffed?.total_tokens, 60);
 });

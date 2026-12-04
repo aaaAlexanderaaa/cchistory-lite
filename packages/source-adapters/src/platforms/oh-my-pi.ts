@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { normalizePathSeparators } from "../core/utils.js";
 import type { PlatformAdapter } from "./types.js";
@@ -32,9 +33,10 @@ export const ohMyPiAdapter: PlatformAdapter = {
   sessionTargeting: "file",
   projectionBoundary: "source",
   getDefaultBaseDirCandidates: (options) => {
-    const env = options.env ?? process.env;
-    const pathExists = options.pathExists ?? existsSync;
     const homeDir = options.homeDir ?? "";
+    const isHostHome = Boolean(homeDir) && path.resolve(homeDir) === path.resolve(os.homedir());
+    const env = options.env ?? (isHostHome ? process.env : {});
+    const pathExists = options.pathExists ?? existsSync;
     const configDirName = envText(env.PI_CONFIG_DIR) ?? OMP_CONFIG_DIR;
     const configRoot = path.join(homeDir, configDirName);
     const defaultAgentDir = path.join(configRoot, "agent");
@@ -75,10 +77,16 @@ export const ohMyPiAdapter: PlatformAdapter = {
     return [...new Set(roots)];
   },
   getSupplementalSourceRoots: (baseDir, options) => {
-    if (options?.explicitBaseDir || process.platform === "win32" || !process.env.XDG_DATA_HOME ||
-        !baseDir.endsWith(path.join("agent", "sessions"))) return [];
-    const xdg = path.join(process.env.XDG_DATA_HOME, "omp", "sessions");
-    return (options?.pathExists ?? existsSync)(xdg) ? [xdg] : [];
+    const platform = options?.platform ?? process.platform;
+    if (options?.explicitBaseDir || platform === "win32" || !baseDir.endsWith(path.join("agent", "sessions"))) return [];
+    const inferredHome = path.dirname(path.dirname(path.dirname(path.normalize(baseDir))));
+    const home = options?.homeDir ?? inferredHome;
+    const isHostHome = Boolean(home) && path.resolve(home) === path.resolve(os.homedir());
+    const env = options?.env ?? (isHostHome ? process.env : {});
+    const xdgDataHome = envText(env.XDG_DATA_HOME);
+    if (!xdgDataHome || !path.isAbsolute(xdgDataHome)) return [];
+    const xdg = path.join(xdgDataHome, "omp", "sessions");
+    return path.normalize(xdg) !== path.normalize(baseDir) && (options?.pathExists ?? existsSync)(xdg) ? [xdg] : [];
   },
   matchesSourceFile: (filePath) => {
     const normalized = normalizePathSeparators(filePath);

@@ -63,27 +63,37 @@ flowchart LR
   Parse -->|"Unsupported or malformed evidence"| Diagnostics["Retained evidence and read diagnostics"]
 ```
 
-`codex-usage.ts` owns Codex call identity and compaction reconciliation. A normal counter
-that already includes a compaction covers that request once; a matched remote compaction
-adds its own request usage. Calls without a real user submission retain `turn_id: null` and
-contribute to session and aggregate totals. `usage.ts` buckets independent calls by their
-recorded timestamp; user-turn counts deduplicate actual turn identities across rows.
+`codex-usage.ts` and `codex-request-matching.ts` own Codex call identity, standalone
+`token_usage_record` pairing/revision reconciliation, compaction recovery, and fork-prefix
+exclusion. A normal counter that already includes a compaction covers that request once; a
+matched remote compaction or genuinely unmatched `token_usage_record` adds its own request
+usage. Calls without a real user submission retain `turn_id: null` and contribute to session
+and aggregate totals. `usage.ts` buckets independent calls by their recorded timestamp;
+user-turn counts deduplicate actual turn identities across rows.
 
 `model-name-matching.ts` owns generic model-name resolution, separator spellings, alias chains,
-numeric-version boundaries and independent rate qualifiers such as Fast/Flex. Authored spelling
+numeric-version boundaries and independent rate qualifiers such as Fast/Flex. Zero-tariff
+subscription-plan catalog entries (`-plan`) are excluded before candidate matching so dated
+variants fall back to paid base models rather than `$0` plan stubs. Authored spelling
 wins before separator fallback; equal-length conflicting prices remain unpriced. Opaque routing
 aliases and explicit price overrides remain configurable. Each synchronous aggregation reuses one
 resolution per raw model; later calibration reads the current config without a persistent cache.
 `usage-pricing.ts` selects whole-request context rates using the individual call's total input,
-including cache, before aggregation, and tracks per-call cache savings and `>200K` high-context
-tier call counts. Turn-only evidence retains base-rate estimates. `usage-time.ts` buckets local
+including cache, before aggregation, splits 5-minute vs 1-hour cache writes (`cache_write_1h`),
+and tracks per-call cache savings and `>200K` high-context tier call counts. For models covered
+by the catalog or `--pricing` overrides (with component token breakdowns), catalog/override
+pricing and component multipliers govern; native adapter `reported_cost_usd` acts as a fallback
+for unpriced or total-only/cost-only rows, while external flat billing digest `entries[]` keep
+`reported_cost_usd` authoritative with unit-price-weighted 5-part cost splits. Turn-only
+evidence retains base-rate estimates. `usage-time.ts` buckets local
 hours (`hour`), days, weeks, and months and selects hourly granularity automatically for `today`,
 `24h`, and custom ranges up to 48 hours. `usage-diagnostics.ts` derives cache hit rates, 5-part
 cost shares, dual-marker quota pace projections, 24-hour activity profiles, and enriched
 `by_session` rollups with subagent and tool counts. The manual refresh script owns upstream
 downloads; CLI/TUI execution uses bundled prices and explicit local configuration. Source paths,
 comparison evidence and remaining format coverage are recorded in
-[the ccusage accounting comparison](docs/research/2026-11-17-ccusage-accounting.md).
+[the ccusage accounting comparison](docs/research/2026-11-17-ccusage-accounting.md) and
+[the Magpie usage comparison](docs/research/2026-12-04-magpie-usage.md).
 
 ### `@cchistory/domain`
 
@@ -153,7 +163,10 @@ AMP shares its decoded root with native session identity extraction. Canonical c
 recorded byte lengths. A metadata-only previous payload cannot support native
 raw-text incremental reconciliation and therefore receives a fresh read.
 
-Large Codex/Claude/Factory JSONL uses bounded block reads and linear line assembly,
+Large Codex/Claude/Factory JSONL (and compressed Codex `.jsonl.zst` rollouts decoded via
+native Zstandard with a 256 MiB cumulative cap and live `SourceReadBudget` admission; older
+Node 22 runtimes without native Zstandard record a `codex_zstd_unsupported` warning diagnostic)
+uses bounded block reads and linear line assembly,
 parsing records as they arrive rather than collecting complete raw bodies first. Checksum capture
 and parsing remain separate passes because record identity depends on the complete checksum.
 Delimiter lookup uses buffer searches, capture reuses its block, and bounded tail copies avoid
@@ -168,6 +181,12 @@ inventory traversal. It does not retain a whole-source message/part body result 
 still allocate whole files, priced against live headroom; the 64 MiB fallback cap
 applies when no allocation budget is installed, and explicit whole-file caps remain
 binding. File size is not a replacement for allocation admission.
+
+Multi-home tools (Codex, Kimi, Antigravity, Pi, Oh My Pi) expose one `SourceDefinition` per
+slot and supply additional homes through `getSupplementalSourceRoots` when scanning default
+roots (explicit `--source-root` overrides isolate to the requested path). Pi child transcript
+references are resolved at the probe boundary before entering `canonical`, which reconciles
+recursive subagent usage without filesystem access.
 
 Codex also supplies bounded-line native activity evidence for one selective query plan: session
 identity, timestamp upper bounds and tool names. These are facts for runtime planning, not an
@@ -208,8 +227,10 @@ Additional runtime policies include:
   indexed in [`docs/contracts/empirical-constants.md`](docs/contracts/empirical-constants.md).
 - **Source-root guarding** (`assertLiteSourceRoot`): refuses any path containing a `.cchistory`
   segment, any `cchistory.sqlite`, any path overlapping `~/.cchistory`, and any Full bundle root
-  (a directory holding both `manifest.json` and `payloads`). Also guards explicit `--digest`
-  inputs and `--export-digest` outputs.
+  (a directory holding both `manifest.json` and `payloads`). Explicit source roots, `--digest`
+  inputs, and `--export-digest` outputs fail fast; auto-discovered supplemental roots that fail
+  the guard are skipped individually with a `supplemental_root_skipped` warning audit so one bad
+  config path never aborts the rest of the scan.
 - **Multi-root deduplication and digest I/O** (`usage-digest-io.ts`, `live-runtime/src/index.ts`):
   repeatable `--source-root <slot>=<path>` overrides scan rotated archive directories in one
   pass and deduplicate overlapping native sessions before snapshot materialization. Optional

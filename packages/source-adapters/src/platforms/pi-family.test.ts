@@ -446,5 +446,33 @@ test("[pi] default discovery follows native sessionDir and subagent defaultSessi
     const discovered = await listSourceFiles("pi", normal);
     assert.equal(discovered.length, 3);
     assert.deepEqual(await listSourceFiles("pi", normal, undefined, { explicitBaseDir: true }), [path.join(normal, "fixture.jsonl")]);
+    // Custom non-"sessions" baseDir still discovers subagent defaultSessionDir when homeDir is provided.
+    const fromCustom = await listSourceFiles("pi", custom, undefined, { homeDir: root });
+    assert.ok(fromCustom.includes(path.join(child, "fixture.jsonl")));
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("[pi] usage and assistant entries fall back to draft.model and preserve cost-only usage entries", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cchistory-pi-model-fallback-"));
+  try {
+    const file = path.join(root, "sessions", "bucket", "2026-12-01T10-00-00_pi-model-fallback.jsonl");
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, [
+      { type: "session", version: 3, id: "pi-model-fallback", timestamp: "2026-12-01T10:00:00Z", cwd: "/w" },
+      { type: "model_change", id: "m1", parentId: null, timestamp: "2026-12-01T10:00:01Z", model: "custom/pi-draft" },
+      { type: "message", id: "u1", parentId: "m1", timestamp: "2026-12-01T10:00:02Z", message: { role: "user", content: "Ping" } },
+      { type: "message", id: "a1", parentId: "u1", timestamp: "2026-12-01T10:00:03Z", message: { role: "assistant", content: "Pong", usage: { input: 10, output: 5 } } },
+      { type: "usage", id: "u2", parentId: "a1", timestamp: "2026-12-01T10:00:04Z", purpose: "summary", usage: { cost: { total: 0.03 } } },
+    ].map(line => JSON.stringify(line)).join("\n") + "\n");
+    const source = createSourceDefinition("src-pi-fallback", "pi", root);
+    const [payload] = (await runSourceProbe({ source_ids: [source.id] }, [source])).sources;
+    const events = payload?.sessions[0]?.usage_events ?? [];
+    assert.equal(events.length, 2);
+    assert.equal(events[0]?.model, "custom/pi-draft");
+    assert.equal(events[0]?.token_usage.total_tokens, 15);
+    assert.equal(events[1]?.model, "custom/pi-draft");
+    assert.equal(events[1]?.token_usage.reported_cost_usd, 0.03);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

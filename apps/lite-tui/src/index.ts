@@ -436,12 +436,21 @@ async function runInteractive(options: InteractiveOptions): Promise<number> {
         dispatch({ type: "set-status", status: { kind: "error", text: "Context unavailable for this turn." } });
         return;
       }
+      // Only forward explicit --source-root overrides for this slot when the initial
+      // scan used them; synthesizing sourceRoots from source.base_dir would mark the
+      // primary root as explicit and hide sessions discovered via supplemental roots.
+      const matchingExplicitRoots = scanOptions.sourceRoots?.filter(
+        (override) =>
+          override.sourceRef === source.slot_id ||
+          override.sourceRef === source.platform ||
+          override.sourceRef === source.id,
+      );
       const detailed = await scan({
         ...scanOptions,
         // A targeted rescan is already narrowed by source and session; keeping
         // --limit-files here would truncate the very files it needs.
         limitFiles: undefined,
-        sourceRoots: [{ sourceRef: source.slot_id, baseDir: source.base_dir }],
+        sourceRoots: matchingExplicitRoots?.length ? matchingExplicitRoots : undefined,
         sourceRefs: [source.slot_id],
         contextMode: "full",
         sessionRefs: [session.source_session_id ?? session.id],

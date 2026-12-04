@@ -1,4 +1,7 @@
-/** Locate account-specific Codex rollout directories without reading credentials. */
+/**
+ * Role: Locate explicit CODEX_HOME and dot-prefixed ~/.codex* account rollout directories
+ * without reading credentials or scanning unrelated project directories.
+ */
 import { existsSync, readdirSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,6 +13,18 @@ function directories(parent: string): string[] {
       .filter(entry => entry.isDirectory() || entry.isSymbolicLink())
       .map(entry => entry.name).sort();
   } catch { return []; }
+}
+
+/** Infer the user home directory from a dot-prefixed Codex root (e.g. ~/.codex or ~/.codex-profiles/work). */
+export function deriveCodexUserHome(baseDir: string): string | undefined {
+  const resolved = path.resolve(baseDir);
+  const withoutSessions = path.basename(resolved) === "sessions" || path.basename(resolved) === "archived_sessions"
+    ? path.dirname(resolved)
+    : resolved;
+  const parent = path.dirname(withoutSessions);
+  if (/^\.codex/iu.test(path.basename(withoutSessions))) return parent;
+  if (/^\.codex/iu.test(path.basename(parent))) return path.dirname(parent);
+  return undefined;
 }
 
 export function codexRolloutHomes(options: DefaultSourceResolutionOptions): string[] {
@@ -32,13 +47,13 @@ export function codexRolloutHomes(options: DefaultSourceResolutionOptions): stri
     return true;
   };
   add(main, true);
-  for (const parent of new Set([userHome, path.dirname(main)])) {
-    for (const name of directories(parent).filter(name => /^\.?codex/iu.test(name))) {
-      const dir = path.join(parent, name);
-      if (add(dir)) continue;
-      // A profiles container holds account homes one level below it.
-      for (const child of directories(dir)) add(path.join(dir, child));
-    }
+  // Only scan hidden dot-prefixed `.codex*` account/profile homes directly under userHome.
+  // Unrelated project directories like `~/codex-demo/` and siblings of `CODEX_HOME` are excluded.
+  for (const name of directories(userHome).filter(entry => /^\.codex/iu.test(entry))) {
+    const dir = path.join(userHome, name);
+    if (add(dir)) continue;
+    // A profiles container (e.g. `~/.codex-profiles/work`) holds account homes one level below it.
+    for (const child of directories(dir)) add(path.join(dir, child));
   }
   return roots;
 }

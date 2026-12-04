@@ -124,15 +124,16 @@ export function parseGenericConversationRecord(
     }];
   }
   const nativeUsage = message.usage ?? parsed.usage;
-  const extracted = (context.source.platform === "openclaw" ? normalizePiUsage(nativeUsage, meta.model, helpers) : undefined)
+  const effectiveModel = meta.model ?? draft.model;
+  const extracted = (context.source.platform === "openclaw" ? normalizePiUsage(nativeUsage, effectiveModel, helpers) : undefined)
     ?? helpers.extractTokenUsage(nativeUsage ?? parsed);
-  const usage = extracted && meta.model ? { ...extracted, model: meta.model } : extracted;
+  const usage = extracted && !extracted.model && effectiveModel ? { ...extracted, model: effectiveModel } : extracted;
   // These readers expose the provider response on the assistant message itself.
-  const nativeReply = normalizedRole === "assistant" && usage && (
+  const isNativeReplyPlatform =
     context.source.platform === "openclaw" || context.source.platform === "opencode" || context.source.platform === "zcode" ||
     context.source.platform === "codebuddy" || context.source.platform === "lobechat" ||
-    context.source.platform === "cursor" || context.source.platform === "cursor_agent" || context.source.platform === "grok_bot"
-  );
+    context.source.platform === "cursor" || context.source.platform === "cursor_agent" || context.source.platform === "grok_bot";
+  const nativeReply = normalizedRole === "assistant" && usage && isNativeReplyPlatform;
   const responseId = context.source.platform === "codebuddy" ? helpers.asString(parsed.response_id) : undefined;
   const usageEventId = nativeReply ? (responseId ? JSON.stringify([context.sessionId, responseId]) : record.id) : undefined;
   const stopReason = helpers.normalizeStopReason(
@@ -143,7 +144,15 @@ export function parseGenericConversationRecord(
 
   if (!role && fragments.length > 0 && contentItems.length === 0) {
     if (usage) {
-      fragments.push(helpers.createTokenUsageFragment(context, record, fragments.length, timeKey, usage));
+      fragments.push(helpers.createTokenUsageFragment(
+        context,
+        record,
+        fragments.length,
+        timeKey,
+        usage,
+        undefined,
+        isNativeReplyPlatform ? { scope: "call", independent_usage_event_id: record.id } : {},
+      ));
     }
     return { fragments, lossAudits };
   }

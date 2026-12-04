@@ -377,7 +377,8 @@ export function discoverDefaultSourcesForHost(
   return DEFAULT_SOURCE_SPECS.map((source) => {
     const slotId = source.slot_id || deriveSourceSlotId(source.platform);
     const adapter = getPlatformAdapter(source.platform);
-    const defaultCandidates = (adapter?.getDefaultBaseDirCandidates(buildDefaultResolutionContext(options)) ?? []).map(
+    const resolutionContext = buildDefaultResolutionContext(options);
+    const defaultCandidates = (adapter?.getDefaultBaseDirCandidates(resolutionContext) ?? []).map(
       (candidate, index) => ({
         kind: "default" as const,
         label: `default ${index + 1}`,
@@ -397,7 +398,13 @@ export function discoverDefaultSourcesForHost(
     }));
 
     for (const [index, supplementalPath] of (
-      adapter?.getSupplementalSourceRoots?.(selectedPath, { pathExists: pathExistsFn }) ?? []
+      adapter?.getSupplementalSourceRoots?.(selectedPath, {
+        pathExists: pathExistsFn,
+        homeDir: resolutionContext.homeDir,
+        env: resolutionContext.env,
+        platform: resolutionContext.platform,
+        appDataDir: resolutionContext.appDataDir,
+      }) ?? []
     ).entries()) {
       candidates.push({
         kind: "supplemental",
@@ -470,14 +477,17 @@ export function getDefaultSourcesForHost(
     if (!options.includeMissing && !discovery?.selected_exists) {
       return [];
     }
-    const roots = (source.platform === "kimi" || source.platform === "codex") && discovery?.selected_exists
-      ? discovery.candidates.filter(candidate => candidate.kind === "default" && candidate.exists).map(candidate => candidate.path)
-      : [baseDir];
-    return [...new Set(roots)].map(root => ({
-      ...source,
-      id: deriveSourceInstanceId({ host_id: hostId, slot_id: slotId, base_dir: root }),
-      base_dir: root,
-    }));
+    return [
+      {
+        ...source,
+        id: deriveSourceInstanceId({
+          host_id: hostId,
+          slot_id: slotId,
+          base_dir: baseDir,
+        }),
+        base_dir: baseDir,
+      },
+    ];
   });
 }
 

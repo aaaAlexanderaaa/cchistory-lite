@@ -456,11 +456,17 @@ function appendUsageRecords(
     }
   }
 
+  const FLOAT_COST_FIELDS = new Set<string>(["actual_cost_usd", "estimated_cost_usd"]);
+  const COST_RESIDUAL_EPSILON = 1e-9;
   const sessionUsage = Object.fromEntries(totals.map(field => {
     const total = asNumber(sessionRow[field]);
-    return [field, total === undefined ? undefined : Math.max(0, total - (mainAttributed.get(field) ?? 0))];
+    if (total === undefined) return [field, undefined];
+    const diff = total - (mainAttributed.get(field) ?? 0);
+    const cleaned = FLOAT_COST_FIELDS.has(field) ? (diff > COST_RESIDUAL_EPSILON ? diff : 0) : Math.max(0, diff);
+    return [field, cleaned];
   }));
-  if (Object.values(sessionUsage).some(value => value !== undefined && value > 0)) {
+  const meaningfulFields = ["input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "actual_cost_usd"] as const;
+  if (meaningfulFields.some(field => (sessionUsage[field] ?? 0) > 0)) {
     records.push({
       pointer: "sqlite:sessions:usage",
       observedAt: usageObservedAt,

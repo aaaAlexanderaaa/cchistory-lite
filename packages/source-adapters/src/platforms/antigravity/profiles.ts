@@ -1,6 +1,7 @@
 // Identify isolated native agy homes created by T3 Code and Cindy.
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { DefaultSourceResolutionOptions } from "../types.js";
 
@@ -36,20 +37,32 @@ function directories(dir: string): string[] {
 }
 
 export function listHostedAntigravityStores(home: string, options: DefaultSourceResolutionOptions = {}): string[] {
-  const env = options.env ?? process.env;
+  const isHostHome = Boolean(home) && path.resolve(home) === path.resolve(os.homedir());
+  const env = options.env ?? (isHostHome ? process.env : {});
   const platform = options.platform ?? process.platform;
-  const t3Home = env.T3CODE_HOME?.replace(/^~(?=\/|$)/u, home) || path.join(home, ".t3");
-  const config = platform === "darwin" ? path.join(home, "Library", "Application Support") :
-    platform === "win32" ? options.appDataDir ?? env.APPDATA ?? path.join(home, "AppData", "Roaming") :
-    env.XDG_CONFIG_HOME || path.join(home, ".config");
+  const rawT3Home = env.T3CODE_HOME?.trim()?.replace(/^~(?=\/|$)/u, home);
+  const t3Home = rawT3Home && path.isAbsolute(rawT3Home) ? rawT3Home : path.join(home, ".t3");
+  const rawXdgConfig = env.XDG_CONFIG_HOME?.trim();
+  const xdgConfig = rawXdgConfig && path.isAbsolute(rawXdgConfig) ? rawXdgConfig : path.join(home, ".config");
+  const darwinConfig = path.join(home, "Library", "Application Support");
+  const winConfig = options.appDataDir ?? env.APPDATA ?? path.join(home, "AppData", "Roaming");
+  // Check the host platform's native config directory first and also include cross-platform
+  // backup layouts (e.g. reading a Linux ~/.config backup on macOS via --home).
+  const configDirs = new Set<string>(
+    platform === "darwin" ? [darwinConfig, xdgConfig]
+      : platform === "win32" ? [winConfig, xdgConfig]
+      : [xdgConfig, darwinConfig],
+  );
   const stores = ["userdata", "dev"].flatMap(state =>
     directories(path.join(t3Home, state, "providers", "antigravity")).map(profile => path.join(profile, "antigravity-acp")));
-  for (const name of ["Cindy", "CindyGlobal"]) {
-    for (const owner of directories(path.join(config, name, "owners"))) {
-      const accounts = directories(path.join(owner, "plugin-engine-accounts", "_root__cindy-antigravity-acp", "agy"));
-      stores.push(...accounts.map(account => path.join(account, ".gemini", "antigravity-cli")));
+  for (const config of configDirs) {
+    for (const name of ["Cindy", "CindyGlobal"]) {
+      for (const owner of directories(path.join(config, name, "owners"))) {
+        const accounts = directories(path.join(owner, "plugin-engine-accounts", "_root__cindy-antigravity-acp", "agy"));
+        stores.push(...accounts.map(account => path.join(account, ".gemini", "antigravity-cli")));
+      }
     }
   }
   const exists = options.pathExists ?? existsSync;
-  return stores.filter(store => exists(path.join(store, "brain")) || exists(path.join(store, "conversations")));
+  return [...new Set(stores)].filter(store => exists(path.join(store, "brain")) || exists(path.join(store, "conversations")));
 }

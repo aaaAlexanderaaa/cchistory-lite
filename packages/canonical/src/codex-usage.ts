@@ -51,6 +51,7 @@ export function resolveCodexUsageAtoms(
   let previousCumulative: TokenUsageMetrics | undefined;
   const checkpoints = new Map<string, TokenUsageMetrics>();
   const checkpointOwners = new Map<string, string>();
+  const counterByOwnerId = new Map<string, CodexObservation>();
   let replyUsageAtomId: string | undefined;
   let replyUsageRecordId: string | undefined;
   let replyHasToolBoundary = false;
@@ -101,7 +102,7 @@ export function resolveCodexUsageAtoms(
     }
     const type = atom.payload.source_event_type;
     const recordModel = asString(atom.payload.model) ?? nativeModelByFragment.get(atom.fragment_refs[0] ?? "") ?? model;
-    if (atom.payload.signal_kind === "token_usage_signal" && type !== "token_count" && atom.payload.inherited !== true) {
+    if (atom.payload.signal_kind === "token_usage_signal" && type !== "token_count" && !inherited) {
       const usage = extractTokenUsageFromPayload(atom.payload);
       if (usage) {
         replacements.set(atom.id, call(atom, usage, undefined, asString(atom.payload.model) ?? model));
@@ -121,14 +122,23 @@ export function resolveCodexUsageAtoms(
         const cumulative = extractTokenUsageFromPayload({ token_usage: atom.payload.thread_token_usage });
         if (!prior) {
           requests.set(id, { atom, index: ++observation, boundary, usage, model: recordModel, cumulative });
-        } else if (atom.time_key > revisions.get(id)!) {
+          revisions.set(id, atom.time_key);
+        } else if (atom.time_key >= revisions.get(id)!) {
           if (!sameUsage(usage, prior.usage) || !sameUsage(cumulative, prior.cumulative) && cumulative) {
             (prior.priorVersions ??= []).push({ ...prior, priorVersions: undefined });
           }
           prior.usage = usage;
           prior.cumulative = cumulative;
+          if (recordModel) prior.model = recordModel;
+          revisions.set(id, atom.time_key);
+        } else {
+          // Out-of-order older revision still helps pair an interim token_count checkpoint
+          // without overwriting the newer final totals.
+          if (!sameUsage(usage, prior.usage) || !sameUsage(cumulative, prior.cumulative) && cumulative) {
+            (prior.priorVersions ??= []).push({ atom, index: ++observation, boundary, usage, model: recordModel, cumulative });
+          }
+          if (!prior.model && recordModel) prior.model = recordModel;
         }
-        revisions.set(id, atom.time_key);
       }
     }
     if (type !== "token_count" || atom.payload.signal_kind !== "token_usage_signal") continue;
@@ -171,14 +181,24 @@ export function resolveCodexUsageAtoms(
         const owner = replacements.get(ownerId)!;
         const fullUsage = mergeTokenUsageMetrics(extractTokenUsageFromPayload(owner.payload), ownUsage)!;
         replacements.set(ownerId, { ...owner, payload: { ...owner.payload, token_usage: fullUsage } });
+        const existingCounter = counterByOwnerId.get(ownerId);
+        if (existingCounter) {
+          existingCounter.usage = last ?? fullUsage;
+          if (cumulative) existingCounter.cumulative = cumulative;
+          if (model && !existingCounter.model) existingCounter.model = model;
+        }
         replacements.set(atom.id, { ...atom, payload: { ...atom.payload, token_usage: ownUsage,
           delta_token_usage: ownUsage, codex_usage_owner_id: ownerId } });
       } else {
         const resolved = call(atom, ownUsage, undefined, model);
         replacements.set(atom.id, resolved);
         if (resolved.payload.independent_usage_event_id) {
-          if (checkpointKey) checkpointOwners.set(checkpointKey, atom.id);
-          counters.push({ index: ++observation, boundary, atom, usage: last ?? ownUsage, model, cumulative });
+          const entry: CodexObservation = { index: ++observation, boundary, atom, usage: last ?? ownUsage, model, cumulative };
+          if (checkpointKey) {
+            checkpointOwners.set(checkpointKey, atom.id);
+            counterByOwnerId.set(atom.id, entry);
+          }
+          counters.push(entry);
         }
       }
     }
@@ -190,7 +210,9 @@ export function resolveCodexUsageAtoms(
       const owner = replacements.get(counter.atom.id)!;
       const corrected = request.priorVersions?.length && !sameUsage(request.usage, counter.usage)
         ? { token_usage: request.usage, delta_token_usage: request.usage } : {};
+      const resolvedModel = asString(owner.payload.model) ?? request.model;
       replacements.set(counter.atom.id, { ...owner, payload: { ...owner.payload, ...corrected,
+        ...(resolvedModel ? { model: resolvedModel } : {}),
         independent_usage_event_id: stableId("codex-usage", draft.source_id, draft.id, `response:${id}`) } });
     } else {
       replacements.set(request.atom.id, call(request.atom, request.usage, `response:${id}`, request.model));

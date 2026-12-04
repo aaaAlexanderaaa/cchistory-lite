@@ -45,6 +45,11 @@ export async function walkFiles(rootDir: string, limit?: number): Promise<string
 
 export interface ListSourceFilesOptions {
   explicitBaseDir?: boolean;
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  appDataDir?: string;
+  validateSupplementalRoot?: (rootDir: string) => Promise<void> | void;
 }
 
 export async function listSourceFiles(
@@ -56,10 +61,16 @@ export async function listSourceFiles(
   return (await inspectSourceFileInventory(platform, baseDir, limit, options)).files;
 }
 
+export interface SkippedSupplementalRoot {
+  path: string;
+  reason: string;
+}
+
 export interface SourceFileInventory {
   files: string[];
   roots: string[];
   missing_roots: string[];
+  skipped_supplemental_roots?: SkippedSupplementalRoot[];
   complete: boolean;
 }
 
@@ -70,14 +81,32 @@ export async function inspectSourceFileInventory(
   options?: ListSourceFilesOptions,
 ): Promise<SourceFileInventory> {
   const adapter = getPlatformAdapter(platform);
-  const roots = [
-    ...new Set(
-      [
-        ...(adapter?.getSourceRoots?.(baseDir) ?? [baseDir]),
-        ...(adapter?.getSupplementalSourceRoots?.(baseDir, { explicitBaseDir: options?.explicitBaseDir }) ?? []),
-      ].map((rootDir) => path.normalize(rootDir)),
-    ),
-  ];
+  const primaryRoots = (adapter?.getSourceRoots?.(baseDir) ?? [baseDir]).map((rootDir) => path.normalize(rootDir));
+  const rawSupplemental = adapter?.getSupplementalSourceRoots?.(baseDir, {
+    explicitBaseDir: options?.explicitBaseDir,
+    homeDir: options?.homeDir,
+    env: options?.env,
+    platform: options?.platform,
+    appDataDir: options?.appDataDir,
+  }) ?? [];
+  const admittedSupplemental: string[] = [];
+  const skippedSupplemental: SkippedSupplementalRoot[] = [];
+  for (const candidate of rawSupplemental) {
+    const normalized = path.normalize(candidate);
+    if (options?.validateSupplementalRoot) {
+      try {
+        await options.validateSupplementalRoot(normalized);
+      } catch (error) {
+        skippedSupplemental.push({
+          path: normalized,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+        continue;
+      }
+    }
+    admittedSupplemental.push(normalized);
+  }
+  const roots = [...new Set([...primaryRoots, ...admittedSupplemental])];
   const fileSet = new Set<string>();
   const missingRoots: string[] = [];
 
@@ -102,6 +131,7 @@ export async function inspectSourceFileInventory(
     files: typeof limit === "number" ? filtered.slice(0, limit) : filtered,
     roots,
     missing_roots: missingRoots,
+    ...(skippedSupplemental.length > 0 ? { skipped_supplemental_roots: skippedSupplemental } : {}),
     complete: missingRoots.length === 0,
   };
 }

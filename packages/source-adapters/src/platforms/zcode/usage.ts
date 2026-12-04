@@ -10,8 +10,13 @@ export function zcodeModel(message: Record<string, unknown>): string | undefined
 export function normalizeZcodeTokenUsage(
   rawTokens: unknown,
   parsedMessage: Record<string, unknown>,
+  overrideCost?: unknown,
 ) {
-  if (!isObject(rawTokens)) return undefined;
+  const reportedCost = asNumber(overrideCost) ?? asNumber(parsedMessage.cost);
+  const hasPositiveCost = reportedCost !== undefined && reportedCost > 0;
+  if (!isObject(rawTokens)) {
+    return hasPositiveCost ? { reported_cost_usd: reportedCost, model: zcodeModel(parsedMessage) } : undefined;
+  }
   const cache = isObject(rawTokens.cache) ? rawTokens.cache : undefined;
   const read = asNumber(cache?.read);
   const write = asNumber(cache?.write);
@@ -20,7 +25,6 @@ export function normalizeZcodeTokenUsage(
   // ZCode's AI SDK prompt includes cache reads and writes. Output includes reasoning.
   const uncached = input === undefined ? undefined : Math.max(0, input - (read ?? 0) - (write ?? 0));
   const total = [uncached, read, write, output].reduce<number>((sum, count) => sum + (count ?? 0), 0);
-  const reportedCost = asNumber(parsedMessage.cost);
   const usage = {
     input_tokens: uncached,
     output_tokens: output,
@@ -29,7 +33,7 @@ export function normalizeZcodeTokenUsage(
     cache_read_input_tokens: read,
     cache_creation_input_tokens: write,
     model: zcodeModel(parsedMessage),
-    ...(reportedCost !== undefined && reportedCost > 0 ? { reported_cost_usd: reportedCost } : {}),
+    ...(hasPositiveCost ? { reported_cost_usd: reportedCost } : {}),
   };
   return Object.entries(usage).some(([key, value]) => key !== "model" && typeof value === "number") ? usage : undefined;
 }

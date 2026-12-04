@@ -127,7 +127,7 @@ export function extractAntigravitySqliteSeeds(filePath: string, budget?: SourceR
         for (const index of coveredIndices) covered.add(index);
         if (!target) loss("unanchored_generation", `Generation ${row.idx} has usage with no resolving step indices or execution ID`);
         const previous = events.get(key);
-        events.set(key, { responseId: identity, usage, pointer, step: target, coveredStepIndices: [...new Set([...(previous?.coveredStepIndices ?? []), ...coveredIndices])] });
+        events.set(key, { responseId: identity, usage, pointer, step: target ?? previous?.step, coveredStepIndices: [...new Set([...(previous?.coveredStepIndices ?? []), ...coveredIndices])] });
       } catch (error) {
         loss("invalid_generation", `Generation ${row.idx}: ${error instanceof Error ? error.message : String(error)}`);
         records.push({ pointer: `sqlite:gen_metadata[${row.idx}]:opaque`, rawJson: JSON.stringify({

@@ -91,10 +91,16 @@ export function* iterateZcodeSqliteSeeds(
   const db = new DatabaseSync(filePath, { readOnly: true });
   try {
     db.exec("BEGIN");
-    const v2Sessions = tableExists(db, "session_message") && tableExists(db, "session_part")
-      ? openCodeSessionReaders(db, filePath, { platform: "zcode", targetSessionRefs, budget })
+    const hasLegacyTables = tableExists(db, "session") && tableExists(db, "message") && tableExists(db, "part");
+    const hasV2Tables = tableExists(db, "session_message") && tableExists(db, "session_part");
+    const checkLegacyMessage = hasLegacyTables ? db.prepare("SELECT 1 FROM message WHERE id = ? LIMIT 1") : undefined;
+    const checkV2Message = hasV2Tables ? db.prepare("SELECT 1 FROM session_message WHERE id = ? LIMIT 1") : undefined;
+    const originalMessageExists = (messageId: string) =>
+      Boolean(checkLegacyMessage?.get(messageId) || checkV2Message?.get(messageId));
+    const v2Sessions = hasV2Tables
+      ? openCodeSessionReaders(db, filePath, { platform: "zcode", targetSessionRefs, budget, originalMessageExists })
       : new Map<string, () => ExtractedSessionSeed | undefined>();
-    if (!tableExists(db, "session") || !tableExists(db, "message") || !tableExists(db, "part")) {
+    if (!hasLegacyTables) {
       for (const read of v2Sessions.values()) {
         const seed = read();
         if (seed) yield seed;
@@ -107,7 +113,6 @@ export function* iterateZcodeSqliteSeeds(
     const columns = new Set(db.prepare("PRAGMA table_info(session)").all().map(row => row.name));
     const sessionColumns = ["id", "parent_id", "directory", "path", "title", "task_type", "time_created", "time_updated", "time_archived", "trace_id"]
       .filter(column => columns.has(column));
-    const originalMessage = db.prepare("SELECT 1 FROM message WHERE id = ? LIMIT 1");
     const sessionRows = readBudgetedSqliteRows(db, `
       SELECT ${sessionColumns.join(", ")}
       FROM session
@@ -166,7 +171,7 @@ export function* iterateZcodeSqliteSeeds(
             budget?.admit(Number(entry.native_bytes), `${filePath}:part:${messageId}`);
             return readPart.get(entry.native_locator!) as unknown as ZcodePartRow;
           }),
-          id => Boolean(originalMessage.get(id)),
+          originalMessageExists,
           relationByChildSessionId,
           relationsByParentSessionId,
           targetIdSet,
@@ -300,7 +305,12 @@ function buildZcodeMessageRecord(
   const parsedMessage = parseJsonObject(helpers.asString(message.data), helpers);
   const role = helpers.asString(parsedMessage.role);
   const content: Record<string, unknown>[] = [];
-  let usage: TokenUsageLike | undefined = normalizeZcodeTokenUsage(parsedMessage.tokens, parsedMessage);
+  const messageLevelUsage = normalizeZcodeTokenUsage(parsedMessage.tokens, parsedMessage);
+  const hasMessageLevelTokens = hasZcodeTokenCounter(messageLevelUsage);
+  let stepUsage: TokenUsageLike | undefined;
+  let stepCostSum = 0;
+  let allStepPartsHadCost = true;
+  let stepPartCount = 0;
   let stopReason = helpers.asString(parsedMessage.finish);
 
   for (const part of parts) {
@@ -330,8 +340,41 @@ function buildZcodeMessageRecord(
       continue;
     }
     if (partType === "step-finish") {
-      usage ??= normalizeZcodeTokenUsage(parsedPart.tokens, parsedMessage);
+      if (!hasMessageLevelTokens) {
+        const partUsage = normalizeZcodeTokenUsage(
+          parsedPart.tokens,
+          { ...parsedMessage, cost: undefined },
+          parsedPart.cost,
+        );
+        if (partUsage) {
+          stepPartCount += 1;
+          const partCost = helpers.asNumber(parsedPart.cost);
+          if (partCost !== undefined && partCost >= 0) {
+            stepCostSum += partCost;
+          } else {
+            allStepPartsHadCost = false;
+          }
+          stepUsage = stepUsage ? mergeZcodeStepUsage(stepUsage, partUsage) : partUsage;
+        }
+      }
       stopReason = helpers.asString(parsedPart.reason) ?? stopReason;
+    }
+  }
+
+  if (stepUsage) {
+    if (stepPartCount > 0 && allStepPartsHadCost && stepCostSum > 0) {
+      stepUsage = { ...stepUsage, reported_cost_usd: stepCostSum };
+    } else {
+      const { reported_cost_usd: _ignored, ...rest } = stepUsage;
+      stepUsage = rest;
+    }
+  }
+  let usage: TokenUsageLike | undefined = hasMessageLevelTokens ? messageLevelUsage : stepUsage;
+  if (!hasMessageLevelTokens && messageLevelUsage?.reported_cost_usd !== undefined) {
+    if (!usage) {
+      usage = messageLevelUsage;
+    } else if (usage.reported_cost_usd === undefined) {
+      usage = { ...usage, reported_cost_usd: messageLevelUsage.reported_cost_usd };
     }
   }
 
@@ -406,6 +449,37 @@ function normalizeZcodeToolPart(
     });
   }
   return entries;
+}
+
+function hasZcodeTokenCounter(usage: TokenUsageLike | undefined): boolean {
+  if (!usage) return false;
+  return (
+    typeof usage.input_tokens === "number" ||
+    typeof usage.output_tokens === "number" ||
+    typeof usage.reasoning_output_tokens === "number" ||
+    typeof usage.total_tokens === "number" ||
+    typeof usage.cache_read_input_tokens === "number" ||
+    typeof usage.cache_creation_input_tokens === "number"
+  );
+}
+
+function mergeZcodeStepUsage(left: TokenUsageLike, right: TokenUsageLike): TokenUsageLike {
+  const sum = (a: number | undefined, b: number | undefined) =>
+    a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0);
+  const reportedCost =
+    left.reported_cost_usd !== undefined && right.reported_cost_usd !== undefined
+      ? left.reported_cost_usd + right.reported_cost_usd
+      : undefined;
+  return {
+    input_tokens: sum(left.input_tokens, right.input_tokens),
+    output_tokens: sum(left.output_tokens, right.output_tokens),
+    reasoning_output_tokens: sum(left.reasoning_output_tokens, right.reasoning_output_tokens),
+    total_tokens: sum(left.total_tokens, right.total_tokens),
+    cache_read_input_tokens: sum(left.cache_read_input_tokens, right.cache_read_input_tokens),
+    cache_creation_input_tokens: sum(left.cache_creation_input_tokens, right.cache_creation_input_tokens),
+    model: right.model ?? left.model,
+    ...(reportedCost !== undefined ? { reported_cost_usd: reportedCost } : {}),
+  };
 }
 
 function parseJsonObject(rawJson: string | undefined, helpers: ZcodeRuntimeHelpers): Record<string, unknown> {

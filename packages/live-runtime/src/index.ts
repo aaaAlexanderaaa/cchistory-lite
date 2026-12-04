@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { access, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -1030,17 +1030,19 @@ async function withPreparedScan<T extends LiveHistorySnapshot | LiveQueryRead>(o
         pending = prepareSourceScan(source, scanOptions, sourceAdapters, metadata).catch(async (error) => {
           if (!(error instanceof sourceAdapters.SourceFileReadPlanChangedError)) throw error;
           // Live metadata is an optimization, not a prerequisite for reading history.
-          const files = await sourceAdapters.listSourceFiles(
+          const inventory = await sourceAdapters.inspectSourceFileInventory(
             source.platform,
             source.base_dir,
             scanOptions.limitFiles,
-            { explicitBaseDir: isExplicitSourceRootOverride(source, scanOptions) },
+            buildListSourceFilesOptions(source, scanOptions),
           );
+          const files = inventory.files;
           const selected = scanOptions.sample
             ? await selectSampleSourceFiles(source, files, scanOptions.sample.perSource, sourceAdapters) : files;
           return { discoveredPrimaryFiles: files.length,
             readPlan: await sourceAdapters.createSourceFileReadPlan(source, selected, scanOptions.safeMode ?? false),
-            selectionEvidence: [] };
+            selectionEvidence: [],
+            skippedSupplementalRoots: inventory.skipped_supplemental_roots };
         });
         plans.set(key, pending);
       }
@@ -1113,18 +1115,23 @@ async function beginScanGuard(
     const directoryScoped = Boolean(scanOptions.directoryScope);
     // Planning failures must propagate before the generic estimator's best-effort walk.
     const prepared = new Map<string, PreparedSourceScan>();
+    const preparedByRoot = new Map<string, PreparedSourceScan>();
     if (!deps.walkRootBytes) {
-      for (const source of sources) prepared.set(source.slot_id, await getPlan(source, scanOptions));
+      for (const source of sources) {
+        const plan = await getPlan(source, scanOptions);
+        prepared.set(source.id, plan);
+        preparedByRoot.set(`${source.slot_id}\0${source.base_dir}`, plan);
+      }
     }
-    const walkRootBytes = deps.walkRootBytes ?? (async (_root: string, _limit: number | undefined, slotId?: string) => {
-      const plan = slotId && prepared.get(slotId);
-      if (!plan) throw new Error(`Scan estimate has no source for ${slotId}.`);
+    const walkRootBytes = deps.walkRootBytes ?? (async (root: string, _limit: number | undefined, slotId?: string) => {
+      const plan = slotId ? preparedByRoot.get(`${slotId}\0${root}`) : undefined;
+      if (!plan) throw new Error(`Scan estimate has no source for ${slotId ?? root}.`);
       return plan.readPlan.bytes;
     });
     const assessment = await assessScanRisk(
       {
         roots: sources.map((source) => {
-          const plan = prepared.get(source.slot_id);
+          const plan = prepared.get(source.id);
           return {
             path: source.base_dir,
             slot_id: source.slot_id,
@@ -1216,7 +1223,7 @@ async function scanResolvedSources(
     // runtime never infers independence from a file-oriented source shape.
     for (const source of sources) {
       const plan = await getPlan(source, scanOptions);
-      let result;
+      let result: Awaited<ReturnType<typeof scanSourceWithCollector>>;
       try {
         for (const evidence of plan.selectionEvidence) await sourceAdapters.assertSourceFileReadPlanCurrent(evidence);
         if (selection) await sourceAdapters.assertSourceFileReadPlanCurrent(plan.readPlan);
@@ -1238,6 +1245,34 @@ async function scanResolvedSources(
         result = await scanSourceWithCollector(source, scanOptions, contextMode, sourceAdapters, files, readPlan, false, work);
       }
       nextHost ??= result.host;
+      if (plan.skippedSupplementalRoots?.length) {
+        const now = new Date().toISOString();
+        const extraAudits: LossAuditRecord[] = plan.skippedSupplementalRoots.map((skipped) => {
+          const digest = (prefix: string, ...parts: string[]) =>
+            `${prefix}-${createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 16)}`;
+          const blobRef = digest("blob", source.id, skipped.path, "supplemental-root-skipped");
+          return {
+            id: digest("loss", source.id, blobRef, "supplemental_root_skipped"),
+            source_id: source.id,
+            stage_run_id: digest("stage-run", source.id, "capture"),
+            stage_kind: "capture",
+            diagnostic_code: "supplemental_root_skipped",
+            severity: "warning",
+            scope_ref: blobRef,
+            loss_kind: "unknown_fragment",
+            detail: `Skipped supplemental root ${skipped.path}: ${skipped.reason}`,
+            blob_ref: blobRef,
+            created_at: now,
+          };
+        });
+        result = {
+          ...result,
+          payload: {
+            ...result.payload,
+            loss_audits: [...result.payload.loss_audits, ...extraAudits],
+          },
+        };
+      }
       nextPayloads.push(result.payload);
       // Watchdog backstop: breaches recorded inside adapter progress callbacks
       // (where a throw can be swallowed as a per-file error) surface here at
@@ -1364,8 +1399,20 @@ function deduplicateOverlappingMultiRootPayloads(
     const keptSessionIds = new Set(keptSessions.map((s) => s.id));
     const keptTurns = payload.turns.filter((t) => keptSessionIds.has(t.session_id));
     const keptTurnIds = new Set(keptTurns.map((t) => t.id));
+    const droppedTurns = payload.turns.filter((t) => !keptSessionIds.has(t.session_id));
     const keptContexts = payload.contexts.filter((c) => keptTurnIds.has(c.turn_id));
     const keptAsk = payload.ask_user_question_turns.filter((a) => keptSessionIds.has(a.session_id));
+    const keptCandidates = payload.candidates.filter((c) => keptSessionIds.has(c.session_ref));
+    const droppedSessionIds = new Set(payload.sessions.filter((s) => !keptSessionIds.has(s.id)).map((s) => s.id));
+    const keptRelatedWork = payload.related_work?.filter(
+      (entry) =>
+        !droppedSessionIds.has(entry.source_session_ref) &&
+        !droppedSessionIds.has(entry.query_session_ref) &&
+        (!entry.evidence_session_ref || !droppedSessionIds.has(entry.evidence_session_ref)),
+    );
+    const keptBlobRefs = new Set<string>(keptTurns.flatMap((t) => t.lineage.blob_refs));
+    const droppedBlobRefs = new Set<string>(droppedTurns.flatMap((t) => t.lineage.blob_refs));
+    const keptBlobs = payload.blobs.filter((b) => keptBlobRefs.has(b.id) || !droppedBlobRefs.has(b.id));
     const keptEvidence = payload.conversation_evidence?.filter((e) => keptSessionIds.has(e.session_id));
     const keptContributions = payload.session_contributions?.filter((c) => keptSessionIds.has(c.session_ref));
     const keptChildren = payload.delegated_children?.filter((c) => keptSessionIds.has(c.parent_session_ref));
@@ -1373,10 +1420,14 @@ function deduplicateOverlappingMultiRootPayloads(
       ...payload,
       source: {
         ...payload.source,
+        total_blobs: keptBlobs.length,
         total_sessions: keptSessions.length,
         total_turns: keptTurns.length,
       },
+      blobs: keptBlobs,
+      candidates: keptCandidates,
       sessions: keptSessions,
+      ...(keptRelatedWork !== undefined ? { related_work: keptRelatedWork } : {}),
       turns: keptTurns,
       contexts: keptContexts,
       ask_user_question_turns: keptAsk,
@@ -1399,6 +1450,22 @@ interface PreparedSourceScan {
   selectSessionFiles?: boolean;
   groups?: readonly LogicalSessionScanGroup[];
   fallbackFiles?: readonly string[];
+  skippedSupplementalRoots?: ReadonlyArray<{ path: string; reason: string }>;
+}
+
+function buildListSourceFilesOptions(
+  source: SourceDefinition,
+  options: Pick<ScanLiteHistoryOptions, "sourceRoots" | "homeDir" | "env" | "platform" | "appDataDir">,
+) {
+  const effectiveHomeDir = options.homeDir ?? os.homedir();
+  return {
+    explicitBaseDir: isExplicitSourceRootOverride(source, options),
+    homeDir: effectiveHomeDir,
+    env: options.env,
+    platform: options.platform,
+    appDataDir: options.appDataDir,
+    validateSupplementalRoot: (rootDir: string) => assertLiteSourceRoot(rootDir, { homeDir: effectiveHomeDir }),
+  };
 }
 
 function computePlanPeakUnitBytes(plan: PreparedSourceScan): number {
@@ -1439,8 +1506,9 @@ async function prepareSourceScan(
   let discoveredPrimaryFiles: number;
   let groups: readonly LogicalSessionScanGroup[] | undefined;
   const selectionEvidence = new Set<SourceFileReadPlan>();
+  let skippedSupplementalRoots: ReadonlyArray<{ path: string; reason: string }> | undefined;
   if (adapter?.projectionBoundary === "logical_session") {
-    ({ files, groups, discoveredPrimaryFiles } = await prepareLogicalSessionGroups(source, options, adapters,
+    ({ files, groups, discoveredPrimaryFiles, skippedSupplementalRoots } = await prepareLogicalSessionGroups(source, options, adapters,
       async (filePaths, includeWorkspaceMetadata) => {
         const inspected = await metadata.inspect(source, filePaths, {
           includeWorkspaceMetadata,
@@ -1450,12 +1518,14 @@ async function prepareSourceScan(
         return inspected.metadata;
       }));
   } else {
-    files = await adapters.listSourceFiles(
+    const inventory = await adapters.inspectSourceFileInventory(
       source.platform,
       source.base_dir,
       options.limitFiles,
-      { explicitBaseDir: isExplicitSourceRootOverride(source, options) },
+      buildListSourceFilesOptions(source, options),
     );
+    files = inventory.files;
+    skippedSupplementalRoots = inventory.skipped_supplemental_roots;
     discoveredPrimaryFiles = files.length;
     if (options.directoryScope) {
       files = files.filter((file) => sourceFileMayBeInDirectoryScope(adapters, source, file, options.directoryScope!));
@@ -1468,7 +1538,15 @@ async function prepareSourceScan(
   // candidates before doing that work; retain the probe's existing targeting rule.
   const selectSessionFiles = adapter?.projectionBoundary !== "logical_session"
     && !options.directoryScope && !options.sample && Boolean(options.sessionRefs?.length);
-  return { discoveredPrimaryFiles, readPlan, selectionEvidence: [...selectionEvidence], selectSessionFiles, groups, fallbackFiles: groups ? files : undefined };
+  return {
+    discoveredPrimaryFiles,
+    readPlan,
+    selectionEvidence: [...selectionEvidence],
+    selectSessionFiles,
+    groups,
+    fallbackFiles: groups ? files : undefined,
+    skippedSupplementalRoots,
+  };
 }
 
 async function prepareSelectiveGroups(plan: PreparedSourceScan, query: LogicalQuery, work: QueryReadWork, guard: ActiveScanGuard, budget?: SourceReadBudget): Promise<SelectiveGroupPlan | undefined> {
@@ -1548,13 +1626,20 @@ async function prepareLogicalSessionGroups(
     filePaths: readonly string[],
     includeWorkspaceMetadata: boolean,
   ) => Promise<import("@cchistory/source-adapters").SourceFileLogicalSessionMetadata[]>,
-): Promise<{ files: readonly string[]; groups?: readonly LogicalSessionScanGroup[]; discoveredPrimaryFiles: number }> {
-  const listedFiles = await sourceAdapters.listSourceFiles(
+): Promise<{
+  files: readonly string[];
+  groups?: readonly LogicalSessionScanGroup[];
+  discoveredPrimaryFiles: number;
+  skippedSupplementalRoots?: ReadonlyArray<{ path: string; reason: string }>;
+}> {
+  const inventory = await sourceAdapters.inspectSourceFileInventory(
     source.platform,
     source.base_dir,
     options.limitFiles,
-    { explicitBaseDir: isExplicitSourceRootOverride(source, options) },
+    buildListSourceFilesOptions(source, options),
   );
+  const listedFiles = inventory.files;
+  const skippedSupplementalRoots = inventory.skipped_supplemental_roots;
   let files = options.directoryScope
     ? listedFiles.filter((filePath) => sourceFileMayBeInDirectoryScope(
       sourceAdapters,
@@ -1575,7 +1660,7 @@ async function prepareLogicalSessionGroups(
     files = await selectSampleSourceFiles(source, files, options.sample.perSource, sourceAdapters);
   }
   if (files.length === 0) {
-    return { files: [], discoveredPrimaryFiles: listedFiles.length };
+    return { files: [], discoveredPrimaryFiles: listedFiles.length, skippedSupplementalRoots };
   }
 
   const filesByGroup = new Map<string, {
@@ -1590,7 +1675,7 @@ async function prepareLogicalSessionGroups(
     Boolean(options.directoryScope || requestedSessionRefs.length > 0),
   );
   if (inspectedFiles.some((metadata) => metadata.sessionKeyState === "uncertain")) {
-    return { files, discoveredPrimaryFiles: listedFiles.length };
+    return { files, discoveredPrimaryFiles: listedFiles.length, skippedSupplementalRoots };
   }
   for (const [fileIndex, filePath] of files.entries()) {
     const metadata = inspectedFiles[fileIndex]!;
@@ -1677,10 +1762,10 @@ async function prepareLogicalSessionGroups(
   }));
 
   if (selectedGroupFiles.length === 0) {
-    return { files: [], discoveredPrimaryFiles: listedFiles.length };
+    return { files: [], discoveredPrimaryFiles: listedFiles.length, skippedSupplementalRoots };
   }
 
-  return { files, groups: selectedGroupFiles, discoveredPrimaryFiles: listedFiles.length };
+  return { files, groups: selectedGroupFiles, discoveredPrimaryFiles: listedFiles.length, skippedSupplementalRoots };
 }
 
 async function scanLogicalSessionGroups(
@@ -1959,6 +2044,7 @@ function buildProbeOptions(
   options: ScanLiteHistoryOptions,
   targetSessionRefs: readonly string[] | undefined = options.sessionRefs,
 ) {
+  const effectiveHomeDir = options.homeDir ?? os.homedir();
   return {
     source_ids: [source.id],
     retain_raw_records: false,
@@ -1966,6 +2052,14 @@ function buildProbeOptions(
     target_session_refs: targetSessionRefs,
     limit_files_per_source: options.limitFiles,
     safe_mode: options.safeMode,
+    discovery_context: {
+      homeDir: effectiveHomeDir,
+      env: options.env,
+      platform: options.platform,
+      appDataDir: options.appDataDir,
+    },
+    ...(isExplicitSourceRootOverride(source, options) ? { explicit_source_ids: new Set([source.id]) } : {}),
+    validate_supplemental_root: (rootDir: string) => assertLiteSourceRoot(rootDir, { homeDir: effectiveHomeDir }),
     on_progress: options.onProgress,
   };
 }
@@ -2250,7 +2344,7 @@ function isExplicitSourceRootOverride(
 }
 
 export async function resolveLiteSources(options: ResolveLiteSourcesOptions = {}): Promise<SourceDefinition[]> {
-  const { getDefaultSourcesForHost, listPlatformAdapters } = await import("@cchistory/source-adapters");
+  const { getDefaultSourcesForHost } = await import("@cchistory/source-adapters");
   const sourceRoots = options.sourceRoots ?? [];
   const sourceRefs = options.sourceRefs ?? [];
   const discoveryOptions = {
@@ -2327,11 +2421,6 @@ export async function resolveLiteSources(options: ResolveLiteSourcesOptions = {}
 
   for (const source of result) {
     await assertLiteSourceRoot(source.base_dir, { homeDir: options.homeDir });
-    if (source.platform === "pi" || source.platform === "oh_my_pi") {
-      const adapter = listPlatformAdapters().find(item => item.platform === source.platform);
-      const roots = adapter?.getSupplementalSourceRoots?.(source.base_dir, { explicitBaseDir: isExplicitSourceRootOverride(source, options) });
-      for (const root of roots ?? []) await assertLiteSourceRoot(root, { homeDir: options.homeDir });
-    }
   }
   return result;
 }
@@ -2364,14 +2453,23 @@ export async function assertLiteSourceRoot(
     throw new Error(`Source roots overlapping the Full store are not allowed in Lite: ${resolved}`);
   }
 
-  if (await pathExists(path.join(resolved, "cchistory.sqlite"))) {
-    throw new Error(`Full store paths are not Lite sources: ${resolved}`);
-  }
-  if (
-    await pathExists(path.join(resolved, "manifest.json")) &&
-    await pathExists(path.join(resolved, "payloads"))
-  ) {
-    throw new Error(`Full bundle paths are not Lite sources: ${resolved}`);
+  // Walk resolved and its ancestors so expanded subdirectories (such as
+  // `<full-bundle>/sessions` or `<store-dir>/sessions`) cannot bypass the
+  // Zero-Store guard on `cchistory.sqlite` or Full bundle roots.
+  let current = resolved;
+  while (true) {
+    if (await pathExists(path.join(current, "cchistory.sqlite"))) {
+      throw new Error(`Full store paths are not Lite sources: ${resolved}`);
+    }
+    if (
+      await pathExists(path.join(current, "manifest.json")) &&
+      await pathExists(path.join(current, "payloads"))
+    ) {
+      throw new Error(`Full bundle paths are not Lite sources: ${resolved}`);
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
   }
 }
 

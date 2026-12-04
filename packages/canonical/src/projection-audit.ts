@@ -163,6 +163,7 @@ export function auditProjectionConsistency(input: ProjectionAuditInput): Project
   for (const session of input.sessions) {
     const ownTurns = turnsBySessionId.get(session.id) ?? [];
     const eventTotals = new Map<string, number>();
+    const eventHasTokens = new Set<string>();
     for (const event of session.usage_events ?? []) {
       if (usageEventIds.has(event.id)) issues.push({ code: "duplicate-id", entity: "session", id: session.id, detail: `usage event ${event.id} appears more than once` });
       usageEventIds.add(event.id);
@@ -170,13 +171,17 @@ export function auditProjectionConsistency(input: ProjectionAuditInput): Project
         issues.push({ code: "usage-event-turn-mismatch", entity: "session", id: session.id,
           detail: `usage event ${event.id} points outside its own session: ${event.turn_id}` });
       }
-      if (event.turn_id !== null) eventTotals.set(event.turn_id,
-        (eventTotals.get(event.turn_id) ?? 0) + (resolveStructuredTokenTotal(event.token_usage) ?? 0));
+      if (event.turn_id !== null) {
+        const eventTotal = resolveStructuredTokenTotal(event.token_usage);
+        if (eventTotal !== undefined) eventHasTokens.add(event.turn_id);
+        eventTotals.set(event.turn_id, (eventTotals.get(event.turn_id) ?? 0) + (eventTotal ?? 0));
+      }
     }
     for (const turn of ownTurns) {
       const turnTotal = resolveStructuredTokenTotal(turn.context_summary.token_usage) ?? turn.context_summary.total_tokens;
       const checkEvents = eventTotals.has(turn.id) || Boolean(session.usage_events?.length && turnTotal !== undefined);
-      if (checkEvents && (eventTotals.get(turn.id) ?? 0) !== turnTotal) {
+      const expectedEventTotal = eventHasTokens.has(turn.id) ? (eventTotals.get(turn.id) ?? 0) : undefined;
+      if (checkEvents && expectedEventTotal !== turnTotal && !(expectedEventTotal === undefined && turnTotal === 0)) {
         issues.push({ code: "usage-event-total-mismatch", entity: "turn", id: turn.id,
           detail: "independent model-call usage differs from the turn's structured token total" });
       }

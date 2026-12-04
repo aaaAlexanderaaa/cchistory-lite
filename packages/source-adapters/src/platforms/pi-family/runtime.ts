@@ -100,11 +100,19 @@ export function parsePiFamilyRecord(
   }
 
   if (kind === "usage") {
-    appendUsageRecord(context, record, parsed, timeKey, fragments, helpers, {
-      sourceEventType: "pi_family_usage_entry",
-      callKind: helpers.asString(parsed.purpose) ?? "usage_entry",
-      childFiles: piResultSessionFiles(parsed.details),
-    });
+    appendUsageRecord(
+      context,
+      record,
+      { ...parsed, model: helpers.asString(parsed.model) ?? draft.model },
+      timeKey,
+      fragments,
+      helpers,
+      {
+        sourceEventType: "pi_family_usage_entry",
+        callKind: helpers.asString(parsed.purpose) ?? "usage_entry",
+        childFiles: piResultSessionFiles(parsed.details),
+      },
+    );
     return { fragments, lossAudits };
   }
 
@@ -280,7 +288,7 @@ function appendMessage(
     }
     appendUsageRecord(context, record, {
       usage: message.usage,
-      model: assistantModel,
+      model: assistantModel ?? draft.model,
       stop_reason: mapPiStopReason(helpers.asString(message.stopReason)),
       provider: helpers.asString(message.provider),
     }, messageTimeKey, fragments, helpers, {
@@ -474,12 +482,14 @@ export function normalizePiUsage(
   const reasoning = helpers.asNumber(raw.reasoning);
   const total = helpers.asNumber(raw.totalTokens);
   const values = [input, output, cacheRead, cacheWrite, reasoning, total];
-  if (values.every((value) => value === undefined)) {
+  const hasAnyToken = values.some((value) => value !== undefined);
+  const cost = helpers.isObject(raw.cost) ? helpers.asNumber(raw.cost.total) : undefined;
+  const hasPositiveCost = cost !== undefined && cost > 0;
+  if (!hasAnyToken && !hasPositiveCost) {
     return undefined;
   }
-  const cost = helpers.isObject(raw.cost) ? helpers.asNumber(raw.cost.total) : undefined;
   return {
-    ...(cost !== undefined && cost > 0 ? { reported_cost_usd: cost } : {}),
+    ...(hasPositiveCost ? { reported_cost_usd: cost } : {}),
     input_tokens: input,
     output_tokens: output,
     cache_read_input_tokens: cacheRead,
@@ -489,7 +499,9 @@ export function normalizePiUsage(
     reasoning_output_tokens: reasoning,
     // reasoning is a subset of output; the fallback mirrors Pi's own
     // input + output + cacheRead + cacheWrite total.
-    total_tokens: total ?? [input, output, cacheRead, cacheWrite].reduce<number>((sum, value) => sum + (value ?? 0), 0),
+    total_tokens: hasAnyToken
+      ? total ?? [input, output, cacheRead, cacheWrite].reduce<number>((sum, value) => sum + (value ?? 0), 0)
+      : undefined,
     model,
   };
 }

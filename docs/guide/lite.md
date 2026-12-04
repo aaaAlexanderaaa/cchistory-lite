@@ -204,9 +204,8 @@ cchistory-lite stats --digest ./digests/ --no-local --calendar --since year \
   --calendar-by source --calendar-metric adjusted_cost
 ```
 
-Native calls retain recorded USD amounts and the one-hour subset of cache writes when available.
-Turn and session aggregates use base rates because they contain no individual request context size.
-Lite can reprice earlier version 1 digests with the evidence present in those files.
+Native calls retain recorded USD amounts as a fallback for unpriced models (or cost-only/total-only rows) and preserve the one-hour subset of cache writes for catalog pricing. Known models continue to use Lite's catalog, `--pricing` overrides, context tiers, and component multipliers. Turn and session aggregates use base rates because they contain no individual request context size.
+Earlier v1 digests remain readable; fields absent from older files (recorded cost, 1-hour cache writes) fall back to catalog list rates.
 
 Overlapping sessions across local roots and rotated backups deduplicate
 automatically on `(source_platform, native_session_id, first_event_ts)` while

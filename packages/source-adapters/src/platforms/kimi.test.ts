@@ -256,11 +256,41 @@ test("[kimi] default discovery includes the CLI and moved desktop Work home and 
     const call = { type: "usage.record", model: "daimon-kimi-code", time: 1773000000000, usage: { inputOther: 7, output: 2 } };
     await writeFile(wire, JSON.stringify(call));
     const sources = getDefaultSourcesForHost({ homeDir: home, platform: "linux", env: {} }).filter(source => source.platform === "kimi");
-    assert.deepEqual(sources.map(source => source.base_dir), [cli, work]);
-    const [probe] = (await runSourceProbe({ source_ids: [sources[1]!.id] }, sources)).sources;
+    assert.deepEqual(sources.map(source => source.base_dir), [cli]);
+    const [probe] = (await runSourceProbe({
+      source_ids: [sources[0]!.id],
+      discovery_context: { homeDir: home, platform: "linux", env: {} },
+    }, sources)).sources;
     assert.equal(probe?.sessions[0]?.usage_events?.[0]?.model, "k2p6-agent");
     assert.equal(probe?.sessions[0]?.usage_events?.[0]?.token_usage.total_tokens, 9);
     assert.ok(probe?.records.some(record => record.raw_json.includes("daimon-kimi-code")));
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("[kimi] forked wires inherit pre-fork config.update model alias and apply it to model-less usage.record", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "cchistory-kimi-fork-model-"));
+  try {
+    const runtime = path.join(home, ".kimi", "daimon", "runtime", "kimi-code");
+    const work = path.join(runtime, "home");
+    const wire = path.join(work, "sessions", "wd_fixture", "session_fork_model", "agents", "main", "wire.jsonl");
+    await mkdir(path.dirname(wire), { recursive: true });
+    await writeFile(path.join(runtime, "config.toml"), '[models."daimon-alias"]\nmodel = "k2p6-resolved"\n');
+    const at = 1_773_000_000_000;
+    await writeFile(wire, [
+      { type: "config.update", modelAlias: "daimon-alias", time: at },
+      { type: "turn.prompt", input: [{ type: "text", text: "Inherited turn." }], time: at + 1 },
+      { type: "usage.record", time: at + 2, usage: { inputOther: 5, output: 1 } },
+      { type: "forked", time: at + 3 },
+      { type: "usage.record", time: at + 4, usage: { inputOther: 9, output: 3 } },
+    ].map(r => JSON.stringify(r)).join("\n") + "\n");
+    const source = createSourceDefinition("src-kimi-fork-model", "kimi", work);
+    const [probe] = (await runSourceProbe({ source_ids: [source.id] }, [source])).sources;
+    const events = probe?.sessions[0]?.usage_events ?? [];
+    assert.equal(events.length, 1);
+    assert.equal(events[0]?.model, "k2p6-resolved");
+    assert.equal(events[0]?.token_usage.total_tokens, 12);
   } finally {
     await rm(home, { recursive: true, force: true });
   }

@@ -258,14 +258,31 @@ function estimateMissExtraCostUsd(item: EvaluatedUsageRow, filters: UsageFilters
     execution_role: item.isSubagent ? "subagent" : item.row.execution_role,
     agent_name: item.agentKey ?? item.row.agent_name,
   });
-  const prices = resolved.unit_prices;
+  let prices = resolved.unit_prices;
   if (!prices) return 0;
+  let activeTier: import("@cchistory/domain").ModelContextPriceTier | undefined;
+  if (item.row.context_input_tokens !== undefined) {
+    const tier = prices.context_tiers?.filter(t => item.row.context_input_tokens! > t.above_input_tokens)
+      .sort((a, b) => b.above_input_tokens - a.above_input_tokens)[0];
+    if (tier) {
+      activeTier = tier;
+      prices = { ...prices, ...tier };
+    }
+  }
   const mult = resolved.multipliers;
   const cacheReadRate = (prices.cache_read ?? prices.input) * mult.model * mult.cache_read;
   const inputRate = prices.input * mult.model * mult.input;
   const cacheWriteRate = (prices.cache_write ?? prices.input) * mult.model * mult.cache_write;
+  const baseHourWriteRate =
+    activeTier?.cache_write_1h ??
+    (activeTier?.input !== undefined ? 2 * prices.input : (prices.cache_write_1h ?? 2 * prices.input));
+  const hourWriteRate = baseHourWriteRate * mult.model * mult.cache_write;
+  const hourWrites = Math.min(item.row.cache_creation_input_tokens, item.row.cache_creation_1h_input_tokens ?? 0);
+  const shortWrites = item.row.cache_creation_input_tokens - hourWrites;
   const extraFromUncached = Math.max(0, inputRate - cacheReadRate) * (item.row.input_tokens / 1_000_000);
-  const extraFromWrite = Math.max(0, cacheWriteRate - cacheReadRate) * (item.row.cache_creation_input_tokens / 1_000_000);
+  const extraFromWrite =
+    Math.max(0, cacheWriteRate - cacheReadRate) * (shortWrites / 1_000_000) +
+    Math.max(0, hourWriteRate - cacheReadRate) * (hourWrites / 1_000_000);
   return extraFromUncached + extraFromWrite;
 }
 

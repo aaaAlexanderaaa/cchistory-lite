@@ -3,6 +3,7 @@ import type { SourceFileReadPlan } from "../../core/file-read-plan.js";
 import { assertSourceFileReadCurrent } from "../../core/file-read-plan.js";
 import { streamBoundedJsonlLines, SESSION_METADATA_MAX_LINE_BYTES } from "../../core/session-grouping.js";
 import { coerceIso } from "../../core/type-guards.js";
+import { decodePackedRollout, isPackedCodexRollout } from "./packed-rollout.js";
 
 /** Native facts only. The runtime/canonical layer decides whether these permit a query plan. */
 export interface CodexActivityEvidence {
@@ -28,9 +29,15 @@ export async function inspectCodexActivityEvidence(plan: SourceFileReadPlan, fil
     return result;
   }
   const toolNames = new Set<string>();
-  const input = createReadStream(file);
-  async function* chunks() { for await (const chunk of input) { result.bytesRead += (chunk as Buffer).length; yield chunk as Buffer; } }
+  let rawInput: ReturnType<typeof createReadStream> | undefined;
+  let input: AsyncIterable<Buffer> & { destroy?: () => void } | undefined;
   try {
+    rawInput = createReadStream(file);
+    input = isPackedCodexRollout("codex", file)
+      ? decodePackedRollout(rawInput, { unit: file })
+      : rawInput;
+    const activeInput = input;
+    async function* chunks() { for await (const chunk of activeInput) { result.bytesRead += (chunk as Buffer).length; yield chunk as Buffer; } }
     for await (const line of streamBoundedJsonlLines(chunks(), SESSION_METADATA_MAX_LINE_BYTES)) {
       if (line.oversized) { reject("oversized_line"); break; }
       const text = line.buffer.toString("utf8").trim(); if (!text) continue;
@@ -58,7 +65,10 @@ export async function inspectCodexActivityEvidence(plan: SourceFileReadPlan, fil
       } else if (record.type !== "event_msg" || !events.has(String(payload.type))) { reject("shape"); break; }
     }
   } catch { reject("unreadable"); }
-  finally { input.destroy(); }
+  finally {
+    input?.destroy?.();
+    rawInput?.destroy();
+  }
   // A changed read is an invalid attempt, never downgraded to an uncertain-but-usable bound.
   await assertSourceFileReadCurrent(plan, file);
   if (!result.sessionId || !result.upperBound) reject(result.reason ?? "identity");

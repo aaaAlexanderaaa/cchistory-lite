@@ -2789,27 +2789,47 @@ test("Pi reconciles a subagent tool result with the independently readable trans
         const overview = snapshot.getUsageOverview({ timezone: "UTC" });
         assert.equal(overview.total_tokens, 40);
         assert.equal(overview.usage_event_count, hasChild ? 3 : 2);
-        assert.ok(Math.abs(overview.cost!.list_cost_usd - 1.00006875) < 1e-10);
+        // Known catalog models (gpt-5 + gpt-5-mini) use Lite catalog pricing rather than native reported_cost_usd.
+        const expectedCatalogCost = hasChild
+          ? (25 * 1.25 + 5 * 10 + 8 * 0.25 + 2 * 2) / 1_000_000
+          : (33 * 1.25 + 7 * 10) / 1_000_000;
+        assert.ok(Math.abs(overview.cost!.list_cost_usd - expectedCatalogCost) < 1e-10);
         if (hasChild) {
           const child = snapshot.listResolvedSessions().find(session => session.source_session_id === "pi-usage-child")!;
           assert.equal(child.usage_events![0]!.token_usage.total_tokens, 10);
         }
       }
     }
+    // For unpriced models, residual reported_cost_usd subtraction (1.0 - 0.25 = 0.75) keeps total cost invariant.
+    await cp(path.join(mockDataRoot, "fixtures/pi-tool-usage"), root, { recursive: true, force: true });
+    const parentFile = path.join(sessionDir, `${stem}.jsonl`);
+    const childFile = path.join(childDir, "run/run-0/session.jsonl");
+    await writeFile(parentFile, (await readFile(parentFile, "utf8")).replaceAll('"gpt-5"', '"custom/unlisted-pi"'));
+    await writeFile(childFile, (await readFile(childFile, "utf8")).replaceAll('"gpt-5-mini"', '"custom/unlisted-pi-child"'));
+    for (const hasChild of [true, false]) {
+      if (!hasChild) await rm(childDir, { recursive: true });
+      const snapshot = await scanLiteHistory({ homeDir: root, sourceRefs: ["pi"],
+        sourceRoots: [{ sourceRef: "pi", baseDir: root }], contextMode: "none" });
+      assert.deepEqual(snapshot.projectionIssues, []);
+      const overview = snapshot.getUsageOverview({ timezone: "UTC" });
+      assert.equal(overview.total_tokens, 40);
+      assert.ok(Math.abs(overview.cost!.list_cost_usd - 1.0) < 1e-10);
+    }
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("Codex discovers CODEX_HOME, sibling account homes and nested profiles and isolates explicit roots", async () => {
+test("Codex discovers CODEX_HOME, hidden ~/.codex* homes and nested profiles while ignoring dotless siblings and isolating explicit roots", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "cchistory-codex-accounts-"));
   try {
     const homeDir = path.join(root, "home");
     const external = path.join(root, "stores", "primary");
     const alternate = path.join(homeDir, ".codex-profiles", "work");
     const sibling = path.join(root, "stores", "codex-personal");
+    const dotlessHomeProject = path.join(homeDir, "codex-demo");
     const primary = path.join(homeDir, ".codex");
     const sample = await readFile(path.join(mockDataRoot, "fixtures/codex-accounting/no-user.jsonl"), "utf8");
     const { zstdCompressSync } = await import("node:zlib");
-    for (const [index, target] of [external, primary, alternate, sibling].entries()) {
+    for (const [index, target] of [external, primary, alternate, sibling, dotlessHomeProject].entries()) {
       const activeDir = path.join(target, "sessions", "2026");
       const archive = path.join(target, "archived_sessions");
       await mkdir(activeDir, { recursive: true });
@@ -2824,15 +2844,165 @@ test("Codex discovers CODEX_HOME, sibling account homes and nested profiles and 
       ...(baseDir ? { sourceRoots: [{ sourceRef: "codex", baseDir }] } : {}),
     });
     for (const [env, baseDir, expected] of [
-      [{ CODEX_HOME: external }, undefined, 4],
+      [{ CODEX_HOME: external }, undefined, 3],
       [undefined, undefined, 2],
       [{ CODEX_HOME: "relative" }, undefined, 2],
       [{ CODEX_HOME: external }, alternate, 1],
     ] as const) {
       const snapshot = await scan(env, baseDir);
       assert.deepEqual(snapshot.projectionIssues, []);
+      assert.equal(snapshot.listSources().length, 1);
       assert.equal(snapshot.listResolvedSessions().length, expected);
       assert.equal(snapshot.getUsageOverview({ timezone: "UTC" }).total_tokens, 22 * expected);
     }
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("bad supplemental root fails closed with supplemental_root_skipped warning without aborting primary scan", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cchistory-supp-skip-"));
+  try {
+    const homeDir = path.join(root, "home");
+    const forbiddenStore = path.join(homeDir, ".cchistory");
+    await mkdir(path.join(forbiddenStore, "sessions"), { recursive: true });
+    await writeFile(path.join(forbiddenStore, "cchistory.sqlite"), "not-a-source");
+
+    // 1. Codex: primary ~/.codex is healthy; ~/.codex-bad points to ~/.cchistory, and ~/.codex-bundle points to a non-.cchistory Full bundle.
+    const codexPrimary = path.join(homeDir, ".codex", "sessions", "2026");
+    await mkdir(codexPrimary, { recursive: true });
+    const codexSample = await readFile(path.join(mockDataRoot, "fixtures/codex-accounting/no-user.jsonl"), "utf8");
+    await writeFile(path.join(codexPrimary, "rollout-good.jsonl"), codexSample);
+    // Identical copy in ~/.codex-copy must deduplicate cleanly inside one unified Codex source (1x tokens, not 2x).
+    const codexCopy = path.join(homeDir, ".codex-copy", "sessions", "2026");
+    await mkdir(codexCopy, { recursive: true });
+    await writeFile(path.join(codexCopy, "rollout-good.jsonl"), codexSample);
+    await symlink(forbiddenStore, path.join(homeDir, ".codex-bad"), "junction");
+    const fullBundle = path.join(root, "exported-bundle");
+    await mkdir(path.join(fullBundle, "payloads"), { recursive: true });
+    await mkdir(path.join(fullBundle, "sessions"), { recursive: true });
+    await writeFile(path.join(fullBundle, "manifest.json"), "{}");
+    await writeFile(path.join(fullBundle, "sessions", "rollout-bad.jsonl"), codexSample.replaceAll("codex-no-user", "bundle-leak"));
+    await symlink(fullBundle, path.join(homeDir, ".codex-bundle"), "junction");
+
+    const codexSnap = await scanLiteHistory({ homeDir, env: {}, sourceRefs: ["codex"], contextMode: "none" });
+    assert.deepEqual(codexSnap.projectionIssues, []);
+    assert.equal(codexSnap.listResolvedSessions().length, 1);
+    assert.equal(codexSnap.getUsageOverview({ timezone: "UTC" }).total_tokens, 22);
+    assert.ok(
+      codexSnap.getReadStatus().loss_warning_count >= 2,
+      "both ~/.cchistory and non-.cchistory Full bundle supplemental roots must emit warning audits",
+    );
+
+    // 2. Pi: settings.json sessionDir points to ~/.cchistory; primary sessions still scan cleanly AND
+    //    dropInheritedPiForkPrefix must refuse to read a parentSession file inside blocked ~/.cchistory.
+    const piAgent = path.join(homeDir, ".pi", "agent");
+    const piSessions = path.join(piAgent, "sessions");
+    await mkdir(piSessions, { recursive: true });
+    const forbiddenParent = path.join(forbiddenStore, "sessions", "parent.jsonl");
+    const inheritedLine = JSON.stringify({
+      type: "message", id: "u1", parentId: null, timestamp: "2026-12-01T09:00:01Z",
+      message: { role: "user", content: "Hello" },
+    });
+    await writeFile(forbiddenParent, [
+      JSON.stringify({ type: "session", version: 3, id: "pi-forbidden-parent", timestamp: "2026-12-01T09:00:00Z", cwd: "/w" }),
+      inheritedLine,
+    ].join("\n") + "\n");
+    await writeFile(path.join(piAgent, "settings.json"), JSON.stringify({ sessionDir: path.join(forbiddenStore, "sessions") }));
+    await writeFile(path.join(piSessions, "ok.jsonl"), [
+      JSON.stringify({ type: "session", version: 3, id: "pi-safe", timestamp: "2026-12-01T09:00:00Z", cwd: "/w", parentSession: forbiddenParent }),
+      inheritedLine,
+    ].join("\n") + "\n");
+
+    const piSnap = await scanLiteHistory({ homeDir, env: {}, sourceRefs: ["pi"], contextMode: "none" });
+    assert.deepEqual(piSnap.projectionIssues, []);
+    assert.equal(piSnap.listResolvedSessions().length, 1);
+    // If dropInheritedPiForkPrefix had bypassed Zero-Store and read forbiddenParent, u1 would have been stripped (0 turns).
+    assert.equal(piSnap.listResolvedTurns().length, 1);
+    assert.ok(piSnap.getReadStatus().loss_warning_count >= 1);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("repeatable explicit source roots deduplicate overlapping sessions cleanly with zero projection issues", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cchistory-multi-root-dedup-"));
+  try {
+    const rootA = path.join(root, "root-a");
+    const rootB = path.join(root, "root-b");
+    await mkdir(path.join(rootA, "sessions"), { recursive: true });
+    await mkdir(path.join(rootB, "sessions"), { recursive: true });
+    const sample = await readFile(path.join(mockDataRoot, "fixtures/codex-accounting/accounting.jsonl"), "utf8");
+    await writeFile(path.join(rootA, "sessions", "rollout-shared.jsonl"), sample);
+    await writeFile(path.join(rootB, "sessions", "rollout-shared.jsonl"), sample);
+    const extra = (await readFile(path.join(mockDataRoot, "fixtures/codex-accounting/no-user.jsonl"), "utf8"));
+    await writeFile(path.join(rootB, "sessions", "rollout-extra.jsonl"), extra);
+
+    const snapshot = await scanLiteHistory({
+      homeDir: root,
+      sourceRefs: ["codex"],
+      sourceRoots: [
+        { sourceRef: "codex", baseDir: rootA },
+        { sourceRef: "codex", baseDir: rootB },
+      ],
+      contextMode: "none",
+    });
+    assert.deepEqual(snapshot.projectionIssues, []);
+    assert.equal(snapshot.listResolvedSessions().length, 2);
+    assert.equal(snapshot.getUsageOverview({ timezone: "UTC" }).total_tokens, 201410);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Pi tool reconciliation omits zero residual cost and avoids duplicate child or grandparent double-deduction", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cchistory-pi-reconcile-edge-"));
+  try {
+    const dir = path.join(root, "sessions", "bucket");
+    const childFile = path.join(dir, "2026-12-01T09-00-00_parent", "run", "child.jsonl");
+    const grandchildFile = path.join(dir, "2026-12-01T09-00-00_parent", "run", "grandchild.jsonl");
+    await mkdir(path.dirname(childFile), { recursive: true });
+    // Grandchild: 5 input, 5 output, cost 0.25
+    await writeFile(grandchildFile, [
+      { type: "session", version: 1, id: "grandchild", timestamp: "2026-12-01T09:00:00Z", cwd: "/w" },
+      { type: "message", id: "g1", timestamp: "2026-12-01T09:00:01Z", message: { role: "assistant", model: "custom/unlisted", content: "GC", usage: { input: 5, output: 5, cost: { total: 0.25 } } } },
+    ].map(r => JSON.stringify(r)).join("\n") + "\n");
+    // Child references grandchild (total 10 in, 5 out, cost 0.25 => remainder 5 in, 0 out, cost 0 omitted!).
+    await writeFile(childFile, [
+      { type: "session", version: 1, id: "child", timestamp: "2026-12-01T09:00:00Z", cwd: "/w" },
+      { type: "message", id: "c1", timestamp: "2026-12-01T09:00:02Z", message: {
+        role: "toolResult", toolName: "subagent", content: "done",
+        usage: { input: 10, output: 5, cost: { total: 0.25 } },
+        details: { results: [{ sessionFile: grandchildFile }, { sessionFile: grandchildFile }] },
+      } },
+    ].map(r => JSON.stringify(r)).join("\n") + "\n");
+    // Parent references BOTH child and grandchild; must not subtract grandchild twice.
+    const parentFile = path.join(dir, "2026-12-01T09-00-00_parent.jsonl");
+    await writeFile(parentFile, [
+      { type: "session", version: 1, id: "parent", timestamp: "2026-12-01T09:00:00Z", cwd: "/w" },
+      { type: "message", id: "u1", timestamp: "2026-12-01T09:00:00Z", message: { role: "user", content: "Run nested." } },
+      { type: "message", id: "p1", timestamp: "2026-12-01T09:00:03Z", message: {
+        role: "toolResult", toolName: "subagent", content: "done",
+        usage: { input: 20, output: 5, cost: { total: 0.50 } },
+        details: { results: [{ sessionFile: childFile }, { sessionFile: grandchildFile }] },
+      } },
+    ].map(r => JSON.stringify(r)).join("\n") + "\n");
+
+    const snapshot = await scanLiteHistory({
+      homeDir: root,
+      sourceRefs: ["pi"],
+      sourceRoots: [{ sourceRef: "pi", baseDir: root }],
+      contextMode: "none",
+    });
+    assert.deepEqual(snapshot.projectionIssues, []);
+    const childSess = snapshot.listResolvedSessions().find(s => s.source_session_id === "child")!;
+    // Child residual tokens = 5, residual cost = 0 (must be undefined, never 0!).
+    assert.equal(childSess.usage_events?.[0]?.token_usage.total_tokens, 5);
+    assert.equal(childSess.usage_events?.[0]?.token_usage.reported_cost_usd, undefined);
+    // Total tokens across parent remainder (10) + child remainder (5) + grandchild (10) = 25 (no double-deduction),
+    // and total unpriced reported cost stays conserved at $0.50 ($0.25 parent remainder + $0 child + $0.25 grandchild).
+    const overview = snapshot.getUsageOverview({ timezone: "UTC" });
+    assert.equal(overview.total_tokens, 25);
+    assert.ok(Math.abs((overview.cost?.list_cost_usd ?? 0) - 0.50) < 1e-10);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

@@ -247,13 +247,23 @@ test("Antigravity discovers standard, T3 and Cindy profiles with independent cas
     const host = getDefaultSourcesForHost({ homeDir: home, platform: "linux" }).find(x => x.platform === "antigravity")!;
     assert.equal(host.base_dir, standard);
     const [payload] = (await runSourceProbe({ safe_mode: true }, [host])).sources;
-    assert.deepEqual(payload?.sessions.map(s => s.usage_events?.[0]?.token_usage.total_tokens).sort(), [14, 25, 36]);
+    assert.deepEqual(payload?.sessions.map(s => s.usage_events?.[0]?.token_usage.total_tokens).sort((a, b) => (a ?? 0) - (b ?? 0)), [14, 25, 36]);
     assert.equal(new Set(payload?.sessions.map(s => s.id)).size, 3);
     await rm(standard, { recursive: true });
     const isolated = getDefaultSourcesForHost({ homeDir: home, platform: "linux" }).find(x => x.platform === "antigravity")!;
     assert.ok([t3, cindy].includes(isolated.base_dir));
     const [profiles] = (await runSourceProbe({ safe_mode: true }, [isolated])).sources;
-    assert.deepEqual(profiles?.sessions.map(s => s.usage_events?.[0]?.token_usage.total_tokens).sort(), [14, 25]);
+    assert.deepEqual(profiles?.sessions.map(s => s.usage_events?.[0]?.token_usage.total_tokens).sort((a, b) => (a ?? 0) - (b ?? 0)), [14, 25]);
     assert.deepEqual(await listSourceFiles("antigravity", cindy, undefined, { explicitBaseDir: true }), [path.join(logs(cindy), "transcript_full.jsonl")]);
+    // Explicit arbitrary fixture root must never pull in host ~/.gemini or hosted stores via homeDir fallback.
+    const arbitrary = path.join(home, "custom-fixture");
+    await mkdir(logs(arbitrary), { recursive: true });
+    await writeFile(path.join(logs(arbitrary), "transcript_full.jsonl"), JSON.stringify({
+      source: "MODEL", step_index: 1, input_tokens: 7, output_tokens: 2, created_at: "2026-10-01T00:00:00Z",
+    }));
+    assert.deepEqual(
+      await listSourceFiles("antigravity", arbitrary, undefined, { explicitBaseDir: true, homeDir: home, platform: "linux" }),
+      [path.join(logs(arbitrary), "transcript_full.jsonl")],
+    );
   } finally { await rm(home, { recursive: true, force: true }); }
 });

@@ -271,7 +271,10 @@ export function mergeUsageSourcesToRows(options: MergeUsageSourcesOptions): {
         const reasTok = nonNeg(tuple[10]);
         const totTok = nonNeg(tuple[11]);
         const reportedCost =
-          tuple.length >= 13 && typeof tuple[12] === "number" && Number.isFinite(tuple[12]) ? tuple[12] : undefined;
+          tuple.length >= 13 && typeof tuple[12] === "number" && Number.isFinite(tuple[12]) && tuple[12] >= 0
+            ? tuple[12]
+            : undefined;
+        const hourWrites = tuple.length >= 14 ? Math.min(cwTok, nonNeg(tuple[13])) : 0;
 
         const tokenParts = deriveBillingTokenParts(inTok, crTok, cwTok, outTok, reasTok, totTok);
         totalTokens += totTok;
@@ -301,7 +304,7 @@ export function mergeUsageSourcesToRows(options: MergeUsageSourcesOptions): {
           input_tokens: inTok,
           cache_read_input_tokens: crTok,
           cache_creation_input_tokens: cwTok,
-          cache_creation_1h_input_tokens: Math.min(cwTok, nonNeg(tuple[13] ?? 0)),
+          ...(hourWrites > 0 ? { cache_creation_1h_input_tokens: hourWrites } : {}),
           cached_input_tokens: tokenParts.cachedTok,
           output_tokens: outTok,
           reasoning_output_tokens: reasTok,

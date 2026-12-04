@@ -74,7 +74,7 @@ Each adapter is referenced by its slot id.
 
 | Slot | Tool | Default root | Tier |
 | --- | --- | --- | --- |
-| `codex` | Codex | `sessions` and `archived_sessions` under `CODEX_HOME` or `~/.codex`, plus discovered account homes | stable |
+| `codex` | Codex | `sessions` and `archived_sessions` under `CODEX_HOME` or `~/.codex`, plus hidden `~/.codex*` profile homes under `$HOME` (`.jsonl.zst` requires Node 22.15+) | stable |
 | `claude_code` | Claude Code | `~/.claude/projects` | stable |
 | `factory_droid` | Factory Droid | `~/.factory/sessions` | stable |
 | `amp` | AMP | `~/.local/share/amp/threads` | stable |

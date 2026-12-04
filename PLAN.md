@@ -6,12 +6,33 @@
 >
 > 可以并行修复,但并非所有适配器都有问题,也并非所有适配器都和magpie 有交集
 
-The comparison covers all 21 registered adapters. Parallel work covered Codex and Pi,
-Grok and Antigravity, and Kimi, ZCode and Hermes. The integration covered the other
-sources, canonical pricing, digest compatibility, and full repository verification.
-The baseline, paired fixture totals, source-specific repairs and coverage limits
-are in the [comparison with Magpie](docs/research/2026-12-04-magpie-usage.md).
-Implementation and release checks passed on the working tree.
+The comparison covers all 21 registered adapters against Magpie `v0.1.5535` (`d1470d21`).
+Initial repairs landed in `64c6e66`; post-review hardening on top of `64c6e66` resolved all
+confirmed P0/P1/P2 findings under the owner's 4 explicit design decisions:
+
+1. **Pricing precedence (Plan A)**: known models use Lite catalog + `--pricing` overrides +
+   context tiers + 1h cache-write rates + component multipliers; native `reported_cost_usd` is a
+   fallback for unpriced or cost-only/total-only rows; external flat billing digest `entries[]`
+   stay authoritative with unit-price-weighted 5-part splits; zero-tariff `-plan` catalog stubs
+   are excluded before prefix fallback.
+2. **Single-slot multi-root discovery**: unified `codex` and `kimi` back to 1 `SourceDefinition`
+   per slot + `getSupplementalSourceRoots` (matching `antigravity`/`pi`/`oh_my_pi`), threading
+   `homeDir`/`env`/`platform`/`appDataDir` cleanly and fixing cross-platform Cindy/Kimi Work
+   discovery on macOS.
+3. **Narrowed Codex homes & single-root Zero-Store skip**: `codexRolloutHomes` scans explicit
+   `CODEX_HOME` and hidden `~/.codex*` under `$HOME` only (no dotless `codex*` or `CODEX_HOME`
+   parent-dir siblings); any supplemental root failing `assertLiteSourceRoot` is skipped
+   individually with a `supplemental_root_skipped` warning audit instead of aborting the scan.
+4. **Adapter & canonical correctness**: fixed Codex pairing/revision/`compacted`/`.jsonl.zst`
+   decode-cap bugs, CodeBuddy Anthropic exclusive `input_tokens`, ZCode v2 `forkOrigin` +
+   multi-`step-finish` accumulation, Grok fallback double-counting, Hermes IEEE-754 float dust,
+   Pi recursive multi-level reconciliation & probe-boundary path resolution, Claude 1h dedup,
+   model fallback across independent usage events, and `beginScanGuard` / multi-root dedup
+   cleanup.
+
+Baseline numbers, paired fixture totals, Codex divergence notes (`ccusage 20.0.51`), and
+per-source changes are in [comparison with Magpie](docs/research/2026-12-04-magpie-usage.md).
+Status: **implemented and verified on working tree** (commit/push pending owner authorization).
 
 ## Previous work — 2026-12-01 Multi-host usage digests and calendar micro-treemap view
 

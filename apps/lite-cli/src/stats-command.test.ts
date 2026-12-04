@@ -43,7 +43,7 @@ function getMultiSourceSnapshot(): Promise<LiveHistorySnapshot> {
   return multiSnapshotPromise;
 }
 
-test("CLI stats and search include both Kimi homes for a slot and only one for an instance", async () => {
+test("CLI stats, search, and show source unify both Kimi homes under one source and isolate explicit roots", async () => {
   const tempHome = await mkdtemp(path.join(os.tmpdir(), "cchistory-kimi-filter-"));
   try {
     const roots = [
@@ -56,19 +56,35 @@ test("CLI stats and search include both Kimi homes for a slot and only one for a
       await mkdir(agent, { recursive: true });
       await copyFile(fixture, path.join(agent, "wire.jsonl"));
     }
-    const snapshot = await scanLiteHistory({ homeDir: tempHome, env: {}, sourceRefs: ["kimi"], safeMode: true });
-    const sources = snapshot.listSources();
-    assert.equal(sources.length, 2);
-    for (const [ref, count] of [["kimi", 2], [sources[0]!.id, 1]] as const) {
-      const flags = ["--no-dir", "--source", ref, "--json"];
-      const stats = captureCliIo(tempHome, { scan: async () => snapshot });
-      assert.equal(await runLiteCli(["stats", ...flags], stats.io), 0, stats.stderr.join(""));
-      assert.equal(JSON.parse(stats.stdout.join("")).overview.total_tokens, count * 155);
+    const unified = await scanLiteHistory({ homeDir: tempHome, env: {}, sourceRefs: ["kimi"], safeMode: true });
+    assert.equal(unified.listSources().length, 1);
 
-      const search = captureCliIo(tempHome, { scan: async () => snapshot });
-      assert.equal(await runLiteCli(["search", "semantic fixture", ...flags], search.io), 0, search.stderr.join(""));
-      assert.equal(JSON.parse(search.stdout.join("")).total, count);
-    }
+    const flags = ["--no-dir", "--source", "kimi", "--json"];
+    const stats = captureCliIo(tempHome, { scan: async () => unified });
+    assert.equal(await runLiteCli(["stats", "--by", "source", ...flags], stats.io), 0, stats.stderr.join(""));
+    const statsJson = JSON.parse(stats.stdout.join(""));
+    assert.equal(statsJson.overview.total_tokens, 310);
+    assert.equal(statsJson.rollup.rows.length, 1);
+
+    const search = captureCliIo(tempHome, { scan: async () => unified });
+    assert.equal(await runLiteCli(["search", "semantic fixture", ...flags], search.io), 0, search.stderr.join(""));
+    assert.equal(JSON.parse(search.stdout.join("")).total, 2);
+
+    const showSource = captureCliIo(tempHome, { scan: async () => unified });
+    assert.equal(await runLiteCli(["show", "source", "kimi", "--json"], showSource.io), 0, showSource.stderr.join(""));
+    assert.equal(JSON.parse(showSource.stdout.join("")).source.platform, "kimi");
+
+    // Explicit --source-root isolates to the requested Kimi home.
+    const isolated = await scanLiteHistory({
+      homeDir: tempHome,
+      env: {},
+      sourceRefs: ["kimi"],
+      sourceRoots: [{ sourceRef: "kimi", baseDir: roots[0]! }],
+      safeMode: true,
+    });
+    const isolatedStats = captureCliIo(tempHome, { scan: async () => isolated });
+    assert.equal(await runLiteCli(["stats", ...flags], isolatedStats.io), 0, isolatedStats.stderr.join(""));
+    assert.equal(JSON.parse(isolatedStats.stdout.join("")).overview.total_tokens, 155);
   } finally {
     await rm(tempHome, { recursive: true, force: true });
   }

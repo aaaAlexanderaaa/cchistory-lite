@@ -3,11 +3,16 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { ProjectIdentity, SessionProjection, SourceStatus, UserTurnProjection } from "@cchistory/domain";
 import {
+  addModelUsageToCostBreakdown,
+  auditProjectionConsistency,
   buildPricingConfigTemplate,
+  buildUsageRows,
   computeUsageBreakdown,
+  computeUsageDiagnosticsReport,
   computeUsageMatrix,
   computeUsageOverview,
   computeUsageRollup,
+  createEmptyCostBreakdown,
   parseDateOrRelativeStart,
   parseUsagePricingInput,
   resolveModelPricing,
@@ -854,4 +859,234 @@ test("ordinary cache writes do not inherit hour-long writes from another call on
   const result = computeUsageBreakdown({ filters: { timezone: "UTC" }, listResolvedSessions: () => [session], listResolvedTurns: () => [turn],
     listSources: () => [source], listProjects: () => [] });
   assert.ok(Math.abs(result.overview.cost!.list_cost_usd - 0.00975) < 1e-12);
+});
+
+test("known models use catalog/custom pricing while native reported_cost_usd is fallback-only and external flat entries remain authoritative", () => {
+  // 1. Known model ignores native reported_cost_usd so catalog pricing, custom overrides, multipliers, and cache savings remain intact.
+  const knownNative = createEmptyCostBreakdown();
+  addModelUsageToCostBreakdown(
+    knownNative,
+    "claude-sonnet-4-6",
+    {
+      input_tokens: 100_000,
+      cache_read_input_tokens: 200_000,
+      cache_creation_input_tokens: 0,
+      non_reasoning_output_tokens: 50_000,
+      reasoning_for_billing_tokens: 0,
+      total_tokens: 350_000,
+      reported_cost_usd: 99.0,
+    },
+    {
+      use_builtin_rules: false,
+      rules: [{ id: "in-2x", match: { model: "claude-sonnet-4-6" }, parts: { input: 2 } }],
+    },
+  );
+  // claude-sonnet-4-6: input $3/M ($0.30), cache_read $0.30/M ($0.06), output $15/M ($0.75) => list $1.11, adjusted $1.41
+  assert.ok(Math.abs(knownNative.list_cost_usd - 1.11) < 1e-10);
+  assert.ok(Math.abs(knownNative.adjusted_cost_usd - 1.41) < 1e-10);
+  assert.ok((knownNative.cache_list_savings_usd ?? 0) > 0);
+  assert.equal(knownNative.rule_adjusted_tokens, 100_000);
+
+  // 2. Unpriced model falls back to native reported_cost_usd and matches model-scoped rules against m.model.
+  const unpricedNative = createEmptyCostBreakdown();
+  addModelUsageToCostBreakdown(
+    unpricedNative,
+    "custom/unlisted-local",
+    {
+      input_tokens: 500,
+      cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 0,
+      non_reasoning_output_tokens: 500,
+      reasoning_for_billing_tokens: 0,
+      total_tokens: 1_000,
+      reported_cost_usd: 0.42,
+    },
+    {
+      use_builtin_rules: false,
+      rules: [{ id: "local-2x", match: { model: "custom/unlisted-local" }, multiply: 2 }],
+    },
+  );
+  assert.ok(Math.abs(unpricedNative.list_cost_usd - 0.42) < 1e-10);
+  assert.ok(Math.abs(unpricedNative.adjusted_cost_usd - 0.84) < 1e-10);
+  assert.equal(unpricedNative.rule_adjusted_tokens, 1_000);
+  assert.equal(unpricedNative.unpriced_tokens, 0);
+
+  // 3. External authoritative billing entry (e.g. OpenRouter CSV digest) overrides catalog and weights 5-part mix by catalog unit prices.
+  const externalAuthoritative = createEmptyCostBreakdown();
+  addModelUsageToCostBreakdown(
+    externalAuthoritative,
+    "claude-sonnet-4-6",
+    {
+      input_tokens: 100_000,
+      cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 0,
+      non_reasoning_output_tokens: 100_000,
+      reasoning_for_billing_tokens: 0,
+      total_tokens: 200_000,
+      reported_cost_usd: 1.80,
+      reported_cost_authoritative: true,
+    },
+    { use_builtin_rules: false },
+  );
+  assert.ok(Math.abs(externalAuthoritative.list_cost_usd - 1.80) < 1e-10);
+  // Output ($15/M) is 5x input ($3/M), so output share of $1.80 should be $1.50 and input share $0.30 (not $0.90/$0.90).
+  assert.ok(Math.abs(externalAuthoritative.input_list_cost_usd - 0.30) < 1e-10);
+  assert.ok(Math.abs(externalAuthoritative.output_list_cost_usd - 1.50) < 1e-10);
+});
+
+test("zero-tariff -plan catalog entries are excluded before prefix fallback so qwen3-max dated variants resolve to paid qwen3-max", () => {
+  const dated = resolveModelPricing("qwen3-max-2026-01-23");
+  assert.notEqual(dated.match_kind, "unpriced");
+  assert.equal(dated.resolved_model, "qwen3-max");
+  assert.ok((dated.unit_prices?.input ?? 0) > 0);
+  assert.ok((dated.unit_prices?.output ?? 0) > 0);
+});
+
+test("high-context tier scales default 1h cache write rate and miss-cost estimation prices 1h writes accurately", () => {
+  const tieredPricing = parseUsagePricingInput({
+    schema: "cchistory-lite-pricing/v2",
+    use_builtin_rules: false,
+    catalog_overrides: {
+      "custom-tiered-1h": {
+        input: 3,
+        output: 15,
+        cache_read: 0.3,
+        cache_write: 3.75,
+        cache_write_1h: 6,
+        context_tiers: [
+          { above_input_tokens: 200_000, input: 6, output: 22.5, cache_read: 0.6, cache_write: 7.5 },
+        ],
+      },
+    },
+  });
+  const cost = createEmptyCostBreakdown();
+  addModelUsageToCostBreakdown(
+    cost,
+    "custom-tiered-1h",
+    {
+      input_tokens: 150_000,
+      cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 100_000,
+      cache_creation_1h_input_tokens: 100_000,
+      non_reasoning_output_tokens: 0,
+      reasoning_for_billing_tokens: 0,
+      total_tokens: 250_000,
+      context_input_tokens: 250_000,
+    },
+    tieredPricing,
+  );
+  // Active high-context tier has input = $6/M and omits cache_write_1h => 1h rate scales to 2 * $6/M = $12/M.
+  // 150K * $6/M ($0.90) + 100K * $12/M ($1.20) = $2.10.
+  assert.ok(Math.abs(cost.list_cost_usd - 2.10) < 1e-10);
+  assert.ok(Math.abs(cost.cache_write_list_cost_usd - 1.20) < 1e-10);
+
+  // Diagnostics cache-miss extra cost uses cache_write_1h ($6/M) for 1h writes instead of 5m cache_write ($3.75/M).
+  const source = createSource({ slot_id: "claude_code", platform: "claude_code" });
+  const session = createSession(source, { id: "sess-miss-1h", model: "custom-tiered-1h" });
+  const turn = createTurn(source, session, { id: "turn-miss-1h" });
+  turn.context_summary.token_usage = {
+    input_tokens: 10_000,
+    cache_read_input_tokens: 10_000,
+    cache_creation_input_tokens: 100_000,
+    cache_creation_1h_input_tokens: 100_000,
+    output_tokens: 100,
+    total_tokens: 120_100,
+  };
+  session.usage_events = [
+    {
+      id: "call-1",
+      turn_id: turn.id,
+      created_at: "2026-11-17T00:00:00.000Z",
+      model: "custom-tiered-1h",
+      token_usage: { input_tokens: 10_000, cache_read_input_tokens: 10_000, output_tokens: 50, total_tokens: 20_050 },
+    },
+    {
+      id: "call-2",
+      turn_id: turn.id,
+      created_at: "2026-11-17T00:00:30.000Z",
+      model: "custom-tiered-1h",
+      token_usage: {
+        input_tokens: 0,
+        cache_read_input_tokens: 0,
+        cache_creation_input_tokens: 100_000,
+        cache_creation_1h_input_tokens: 100_000,
+        output_tokens: 50,
+        total_tokens: 100_050,
+      },
+    },
+  ];
+  const sourceData = {
+    listResolvedSessions: () => [session],
+    listResolvedTurns: () => [turn],
+    listSources: () => [source],
+    listProjects: () => [],
+  };
+  const diagFilters = { timezone: "UTC", pricing: tieredPricing };
+  const { evaluated } = computeUsageDiagnosticsReport({
+    rows: buildUsageRows({ ...sourceData, filters: diagFilters }),
+    filters: diagFilters,
+    sourceData,
+  });
+  const missCall = evaluated.find(e => e.row.cache_creation_1h_input_tokens === 100_000);
+  assert.ok(missCall, "expected evaluated 1h cache miss call");
+  // Extra cost over cache_read ($0.30/M) for 100K 1h write ($6.00/M) = ($6.00 - $0.30) * 0.1 = $0.57 (not $0.345 from 5m write).
+  assert.ok(Math.abs(missCall.missExtraCostUsd - 0.57) < 1e-10);
+});
+
+test("cost-only events with zero tokens pass projection audit and survive usage filtering", () => {
+  const source = createSource({ slot_id: "zcode", platform: "zcode" });
+  const session = createSession(source, { id: "sess-cost-only", model: "custom/billed-only" });
+  const turn = createTurn(source, session, { id: "turn-cost-only" });
+  turn.context_summary = {
+    assistant_reply_count: 0,
+    tool_call_count: 0,
+    primary_model: "custom/billed-only",
+    has_errors: false,
+    token_usage: { reported_cost_usd: 0.07 },
+  };
+  session.usage_events = [
+    {
+      id: "ev-cost-only",
+      turn_id: turn.id,
+      created_at: turn.created_at,
+      model: "custom/billed-only",
+      token_usage: { reported_cost_usd: 0.07 },
+    },
+  ];
+  const issues = auditProjectionConsistency({
+    sources: [source],
+    projects: [],
+    sessions: [session],
+    turns: [turn],
+    contexts: [],
+  });
+  assert.deepEqual(issues, []);
+  const breakdown = computeUsageBreakdown({
+    filters: { timezone: "UTC" },
+    listResolvedSessions: () => [session],
+    listResolvedTurns: () => [turn],
+    listSources: () => [source],
+    listProjects: () => [],
+  });
+  assert.equal(breakdown.overview.usage_event_count, 1);
+  assert.ok(Math.abs((breakdown.overview.cost?.list_cost_usd ?? 0) - 0.07) < 1e-10);
+
+  // Known catalog model cost-only row (0 tokens, reported_cost_usd > 0) must also fall back to reported_cost_usd, not $0.
+  const knownCostOnly = createEmptyCostBreakdown();
+  addModelUsageToCostBreakdown(
+    knownCostOnly,
+    "claude-sonnet-4-6",
+    {
+      input_tokens: 0,
+      cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 0,
+      non_reasoning_output_tokens: 0,
+      reasoning_for_billing_tokens: 0,
+      total_tokens: 0,
+      reported_cost_usd: 0.07,
+    },
+    { use_builtin_rules: false },
+  );
+  assert.ok(Math.abs(knownCostOnly.list_cost_usd - 0.07) < 1e-10);
+  assert.ok(Math.abs(knownCostOnly.adjusted_cost_usd - 0.07) < 1e-10);
 });

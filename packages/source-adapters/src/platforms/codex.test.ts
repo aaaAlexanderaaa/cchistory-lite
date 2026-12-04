@@ -1161,3 +1161,117 @@ test("[codex] counter resets, repeated totals and completed compactions preserve
     }
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test("[codex] handles out-of-order request revisions, compacted pairing, model-less turn_context, and packed zst decode budget", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cchistory-codex-regressions-"));
+  try {
+    const file = path.join(root, "rollout-edge.jsonl");
+    const records = [
+      { timestamp: "2026-12-01T00:00:00.000Z", type: "session_meta", payload: { id: "codex-edge", cwd: "/w" } },
+      { timestamp: "2026-12-01T00:00:01.000Z", type: "turn_context", payload: { turn_id: "turn-alpha" } },
+      { timestamp: "2026-12-01T00:00:02.000Z", type: "event_msg", payload: { type: "user_message", message: "Check edge pairing." } },
+      // Same checkpoint updated with higher token total, then compacted before exact token_usage_record arrives.
+      { timestamp: "2026-12-01T00:00:03.000Z", type: "event_msg", payload: { type: "token_count", info: {
+        last_token_usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 5, total_tokens: 15 },
+        total_token_usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 5, total_tokens: 15 },
+      } } },
+      { timestamp: "2026-12-01T00:00:03.000Z", type: "event_msg", payload: { type: "token_count", info: {
+        last_token_usage: { input_tokens: 20, cached_input_tokens: 0, output_tokens: 10, total_tokens: 30 },
+        total_token_usage: { input_tokens: 20, cached_input_tokens: 0, output_tokens: 10, total_tokens: 30 },
+      } } },
+      { timestamp: "2026-12-01T00:00:04.000Z", type: "compacted", payload: { message: "compacted" } },
+      // Exact cumulative match across compaction boundary carries model back onto the paired checkpoint.
+      { timestamp: "2026-12-01T00:00:05.000Z", type: "token_usage_record", payload: {
+        response_id: "req-1", model: "gpt-6.1-terra",
+        usage: { input_tokens: 20, cached_input_tokens: 0, output_tokens: 10, total_tokens: 30 },
+        thread_token_usage: { input_tokens: 20, cached_input_tokens: 0, output_tokens: 10, total_tokens: 30 },
+      } },
+      // Out-of-order revision for standalone req-2: newer timestamp arrives first, older revision second.
+      { timestamp: "2026-12-01T00:00:09.000Z", type: "token_usage_record", payload: {
+        response_id: "req-2", model: "gpt-6.2-sol",
+        usage: { input_tokens: 40, cached_input_tokens: 0, output_tokens: 10, total_tokens: 50 },
+        thread_token_usage: { input_tokens: 70, cached_input_tokens: 0, output_tokens: 20, total_tokens: 90 },
+      } },
+      // An interim token_count matching the out-of-order older revision must still pair instead of double-counting.
+      { timestamp: "2026-12-01T00:00:07.000Z", type: "event_msg", payload: { type: "token_count", info: {
+        last_token_usage: { input_tokens: 5, cached_input_tokens: 0, output_tokens: 5, total_tokens: 10 },
+        total_token_usage: { input_tokens: 25, cached_input_tokens: 0, output_tokens: 15, total_tokens: 40 },
+      } } },
+      { timestamp: "2026-12-01T00:00:07.000Z", type: "token_usage_record", payload: {
+        response_id: "req-2", model: "gpt-6.1-old",
+        usage: { input_tokens: 5, cached_input_tokens: 0, output_tokens: 5, total_tokens: 10 },
+        thread_token_usage: { input_tokens: 25, cached_input_tokens: 0, output_tokens: 15, total_tokens: 40 },
+      } },
+    ];
+    await writeFile(file, records.map(r => JSON.stringify(r)).join("\n") + "\n");
+    const source = createSourceDefinition("src-codex-edge", "codex", root);
+    const [payload] = (await runSourceProbe({}, [source])).sources;
+    assert.ok(payload);
+    // Model-less turn_context must still emit a turn_id metadata fragment.
+    assert.ok(payload.fragments.some(f => f.payload.signal_kind === "turn_context" && f.payload.turn_id === "turn-alpha"));
+    const events = payload.sessions[0]?.usage_events ?? [];
+    assert.equal(events.length, 2);
+    assert.deepEqual(events.map(e => [e.model, e.token_usage.total_tokens]), [
+      ["gpt-6.1-terra", 30],
+      ["gpt-6.2-sol", 50],
+    ]);
+
+    // Packed .jsonl.zst enforces cumulative decoded byte budget (guards against zstd bombs).
+    const zstRoot = await mkdtemp(path.join(os.tmpdir(), "cchistory-codex-zst-budget-"));
+    try {
+      const { zstdCompressSync } = await import("node:zlib");
+      const { decodePackedRollout } = await import("./codex/packed-rollout.js");
+      const { SourceReadBudgetExceededError } = await import("../index.js");
+      const line = JSON.stringify({ timestamp: "2026-12-01T00:00:00.000Z", type: "event_msg", payload: { type: "user_message", message: "x".repeat(512) } });
+      const raw = Buffer.from(Array.from({ length: 20 }, () => line).join("\n") + "\n");
+      const compressed = zstdCompressSync(raw);
+      // Direct stream decode rejects when maxDecodedBytes is exceeded.
+      await assert.rejects(async () => {
+        const stream = decodePackedRollout((async function* () { yield compressed; })(), { maxDecodedBytes: 2048 });
+        for await (const _chunk of stream) {
+          // consume
+        }
+      }, SourceReadBudgetExceededError);
+      // Full probe skips the file safely under a stateless SourceReadBudget (matching live-runtime).
+      await writeFile(path.join(zstRoot, "rollout-bomb.jsonl.zst"), compressed);
+      const zstSource = createSourceDefinition("src-codex-zst", "codex", zstRoot);
+      const [zstPayload] = (await runSourceProbe({
+        read_budget: {
+          admit(bytes: number, unit: string) {
+            if (bytes > 2048) throw new SourceReadBudgetExceededError(unit, bytes, 2048);
+          },
+        },
+      }, [zstSource])).sources;
+      assert.equal(zstPayload?.sessions.length, 0);
+      assert.ok((zstPayload?.loss_audits.length ?? 0) >= 1);
+
+      // Concatenated multi-frame .jsonl.zst decodes every frame on Node 22 (no silent truncation after frame 1).
+      const multiRoot = await mkdtemp(path.join(os.tmpdir(), "cchistory-codex-multiframe-"));
+      try {
+        const frame1 = zstdCompressSync(Buffer.from(
+          JSON.stringify({ timestamp: "2026-12-01T00:00:00.000Z", type: "session_meta", payload: { id: "codex-mf", cwd: "/w" } }) + "\n",
+        ));
+        const frame2 = zstdCompressSync(Buffer.from(
+          JSON.stringify({ timestamp: "2026-12-01T00:00:01.000Z", type: "event_msg", payload: {
+            type: "token_count",
+            info: {
+              last_token_usage: { input_tokens: 12, cached_input_tokens: 0, output_tokens: 8, total_tokens: 20 },
+              total_token_usage: { input_tokens: 12, cached_input_tokens: 0, output_tokens: 8, total_tokens: 20 },
+            },
+          } }) + "\n",
+        ));
+        await writeFile(path.join(multiRoot, "rollout-mf.jsonl.zst"), Buffer.concat([frame1, frame2]));
+        const mfSource = createSourceDefinition("src-codex-mf", "codex", multiRoot);
+        const [mfPayload] = (await runSourceProbe({}, [mfSource])).sources;
+        assert.equal(mfPayload?.sessions[0]?.source_session_id, "codex-mf");
+        assert.equal(mfPayload?.sessions[0]?.usage_events?.[0]?.token_usage.total_tokens, 20);
+      } finally {
+        await rm(multiRoot, { recursive: true, force: true });
+      }
+    } finally {
+      await rm(zstRoot, { recursive: true, force: true });
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -91,6 +91,25 @@ export function mergeMaxTokenUsageMetrics(
       result[field] = rightValue;
     }
   }
+  if (right.cache_creation_1h_input_tokens !== undefined) {
+    const left1h = left.cache_creation_1h_input_tokens;
+    const merged1h = left1h === undefined || right.cache_creation_1h_input_tokens > left1h
+      ? right.cache_creation_1h_input_tokens
+      : left1h;
+    const maxWrites = result.cache_creation_input_tokens;
+    const clamped1h = maxWrites !== undefined ? Math.min(merged1h, maxWrites) : merged1h;
+    if (clamped1h > 0) {
+      result.cache_creation_1h_input_tokens = clamped1h;
+    } else {
+      delete result.cache_creation_1h_input_tokens;
+    }
+  }
+  if (right.reported_cost_usd !== undefined) {
+    const leftCost = left.reported_cost_usd;
+    if (leftCost === undefined || right.reported_cost_usd > leftCost) {
+      result.reported_cost_usd = right.reported_cost_usd;
+    }
+  }
   if (right.model) result.model = right.model;
   return result;
 }
@@ -237,6 +256,7 @@ export function normalizeTokenUsageObject(value: Record<string, unknown>): Token
     total ??
     sumDefinedNumbers(input, output, cacheCreation, cacheRead);
 
+  const clampedHourWrites = hourWrites !== undefined ? Math.max(0, Math.min(hourWrites, cacheCreation ?? 0)) : 0;
   const metrics: TokenUsageMetrics = {
     input_tokens: input,
     output_tokens: output,
@@ -245,7 +265,7 @@ export function normalizeTokenUsageObject(value: Record<string, unknown>): Token
     cache_creation_input_tokens: cacheCreation,
     cached_input_tokens: cachedInput,
     reasoning_output_tokens: reasoningOutput,
-    ...(hourWrites !== undefined ? { cache_creation_1h_input_tokens: Math.max(0, Math.min(hourWrites, cacheCreation ?? 0)) } : {}),
+    ...(clampedHourWrites > 0 ? { cache_creation_1h_input_tokens: clampedHourWrites } : {}),
     ...(hasReportedCost ? { reported_cost_usd: reportedCost } : {}),
     model: asString(value.model),
   };
@@ -331,14 +351,32 @@ export function diffTokenUsageMetrics(
     if (cur == null && prev == null) return undefined;
     return Math.max(0, (cur ?? 0) - (prev ?? 0));
   };
+  const input = diffField(current.input_tokens, previous.input_tokens);
+  const output = diffField(current.output_tokens, previous.output_tokens);
+  const cacheRead = diffField(current.cache_read_input_tokens, previous.cache_read_input_tokens);
+  const cacheCreation = diffField(current.cache_creation_input_tokens, previous.cache_creation_input_tokens);
+  const rawHourWrites = diffField(current.cache_creation_1h_input_tokens, previous.cache_creation_1h_input_tokens);
+  const clampedHourWrites = rawHourWrites !== undefined
+    ? Math.min(rawHourWrites, cacheCreation ?? rawHourWrites)
+    : 0;
+  const hourWrites = clampedHourWrites > 0 ? clampedHourWrites : undefined;
+  const cached = diffField(current.cached_input_tokens, previous.cached_input_tokens);
+  const reasoning = diffField(current.reasoning_output_tokens, previous.reasoning_output_tokens);
+  const rawTotal = diffField(current.total_tokens, previous.total_tokens);
+  const cacheForSum = cacheRead !== undefined || cacheCreation !== undefined
+    ? (cacheRead ?? 0) + (cacheCreation ?? 0)
+    : cached;
+  const partSum = sumDefinedNumbers(input, output, cacheForSum);
+  const total = rawTotal !== undefined && partSum !== undefined ? Math.max(rawTotal, partSum) : rawTotal;
   return {
-    input_tokens: diffField(current.input_tokens, previous.input_tokens),
-    output_tokens: diffField(current.output_tokens, previous.output_tokens),
-    total_tokens: diffField(current.total_tokens, previous.total_tokens),
-    cache_read_input_tokens: diffField(current.cache_read_input_tokens, previous.cache_read_input_tokens),
-    cache_creation_input_tokens: diffField(current.cache_creation_input_tokens, previous.cache_creation_input_tokens),
-    cached_input_tokens: diffField(current.cached_input_tokens, previous.cached_input_tokens),
-    reasoning_output_tokens: diffField(current.reasoning_output_tokens, previous.reasoning_output_tokens),
+    input_tokens: input,
+    output_tokens: output,
+    total_tokens: total,
+    cache_read_input_tokens: cacheRead,
+    cache_creation_input_tokens: cacheCreation,
+    ...(hourWrites !== undefined ? { cache_creation_1h_input_tokens: hourWrites } : {}),
+    cached_input_tokens: cached,
+    reasoning_output_tokens: reasoning,
     model: current.model,
   };
 }

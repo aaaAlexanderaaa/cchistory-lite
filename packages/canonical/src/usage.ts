@@ -69,6 +69,7 @@ export interface UsageAggregationRow {
   is_call_event?: boolean;
   usage_scope?: "call" | "turn" | "session" | "day";
   reported_cost_usd?: number;
+  reported_cost_authoritative?: boolean;
   native_session_id?: string;
   project_repo_remote?: string | null;
   turn_id: string | null;
@@ -174,6 +175,7 @@ export function resolveTokenUsageProjection(
   return {
     has_token_usage:
       values.some((value) => typeof value === "number") ||
+      (typeof usage?.reported_cost_usd === "number" && usage.reported_cost_usd > 0) ||
       typeof fallbackTotalTokens === "number",
     input_tokens: usage?.input_tokens,
     cache_read_input_tokens: usage?.cache_read_input_tokens,
@@ -515,6 +517,8 @@ export function extractUnfilteredUsageRows(
     return events.map((event) => {
       const isCallEvent = (event.usage_scope ?? "call") === "call";
       const eventAgentName = resolveRowAgentName(session, turn.session_id, event.subagent_key);
+      const amounts = usageAmounts(event.token_usage, isCallEvent);
+      const eventHasUsage = amounts.total_tokens > 0 || (amounts.reported_cost_usd ?? 0) > 0;
       return {
         ...baseRow,
         event_id: event.id,
@@ -530,8 +534,10 @@ export function extractUnfilteredUsageRows(
         is_call_event: isCallEvent,
         usage_scope: event.usage_scope ?? "call",
         model: event.model ?? "unknown",
+        has_token_usage: baseRow.has_token_usage || eventHasUsage,
+        zero_token_reason: eventHasUsage ? undefined : baseRow.zero_token_reason,
         ...bucketTime(event.created_at),
-        ...usageAmounts(event.token_usage, isCallEvent),
+        ...amounts,
       };
     });
   });

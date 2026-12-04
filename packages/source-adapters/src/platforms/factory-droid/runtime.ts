@@ -106,9 +106,10 @@ export function parseFactoryRecord(
         }),
       );
     }
+    const effectiveModel = messageModel ?? draft.model;
     const usage =
-      messageModel && extractedUsage && !extractedUsage.model
-        ? { ...extractedUsage, model: messageModel }
+      effectiveModel && extractedUsage && !extractedUsage.model
+        ? { ...extractedUsage, model: effectiveModel }
         : extractedUsage;
     const stopReason = helpers.normalizeStopReason(message.stop_reason);
     let usageApplied = false;
@@ -335,13 +336,33 @@ function previewFactoryLifecycleText(text: string): string {
   return normalized.length <= 240 ? normalized : `${normalized.slice(0, 237)}...`;
 }
 
-// Settings cover the entire session. Keep only the share not already present on native replies.
+// Settings cover the entire session. Keep only the share not already present on native replies,
+// and backfill the settings model onto earlier JSONL calls when .settings.json was read last.
 export function reconcileFactorySessionUsage(fragments: SourceFragment[]): void {
+  const settingsModelSignal = fragments.find(
+    fragment => fragment.fragment_kind === "model_signal" && typeof fragment.payload.model === "string" && fragment.payload.model.trim(),
+  );
   const settingsIndex = fragments.findIndex(fragment => fragment.payload.source_event_type === "settings_token_usage");
-  if (settingsIndex < 0) return;
-  const settings = fragments[settingsIndex]!;
+  const settings = settingsIndex >= 0 ? fragments[settingsIndex] : undefined;
+  const settingsModel =
+    (typeof settings?.payload.model === "string" && settings.payload.model.trim()) ||
+    (settings ? extractTokenUsageFromPayload(settings.payload)?.model : undefined) ||
+    (typeof settingsModelSignal?.payload.model === "string" ? settingsModelSignal.payload.model.trim() : undefined);
   const calls = fragments.filter(fragment => fragment !== settings && fragment.payload.independent_usage_event_id);
-  if (!calls.length) return;
+  if (settingsModel) {
+    for (const call of calls) {
+      const existingModel =
+        (typeof call.payload.model === "string" && call.payload.model.trim()) ||
+        extractTokenUsageFromPayload(call.payload)?.model;
+      if (!existingModel) {
+        call.payload.model = settingsModel;
+        if (call.payload.token_usage && typeof call.payload.token_usage === "object" && !Array.isArray(call.payload.token_usage)) {
+          (call.payload.token_usage as Record<string, unknown>).model = settingsModel;
+        }
+      }
+    }
+  }
+  if (!settings || !calls.length) return;
   const usage = extractTokenUsageFromPayload(settings.payload);
   if (!usage) return;
   let observed: TokenUsageMetrics | undefined;

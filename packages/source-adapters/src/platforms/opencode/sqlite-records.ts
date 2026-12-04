@@ -113,9 +113,12 @@ export function buildMessageRecord(
   }
 
   const usage = role === "compaction" ? undefined : normalizeOpenCodeUsage(parsed.tokens, parsed.cost);
+  const modelObj = isObject(parsed.model) ? parsed.model : undefined;
   const model =
+    asString(parsed.modelId) ??
     asString(parsed.modelID) ??
-    (isObject(parsed.model) ? asString(parsed.model.id) : undefined);
+    asString(modelObj?.id) ??
+    asString(modelObj?.modelID);
   const stopReason = asString(parsed.finish);
 
   if (content.length === 0 && !usage && !model && role !== "user" && role !== "compaction") {
@@ -151,8 +154,9 @@ export function buildMessageRecord(
 }
 
 export function normalizeOpenCodeUsage(tokens: unknown, cost?: unknown): Record<string, number> | undefined {
+  const hasPositiveCost = typeof cost === "number" && Number.isFinite(cost) && cost > 0;
   if (!isObject(tokens)) {
-    return undefined;
+    return hasPositiveCost ? { reported_cost_usd: cost } : undefined;
   }
   const cache = isObject(tokens.cache) ? tokens.cache : undefined;
   const inputTokens = asNumber(tokens.input);
@@ -162,11 +166,11 @@ export function normalizeOpenCodeUsage(tokens: unknown, cost?: unknown): Record<
   const cacheCreationTokens = asNumber(cache?.write);
   const values = [inputTokens, outputTokens, reasoningTokens, cacheReadTokens, cacheCreationTokens];
   if (values.every((value) => value === undefined)) {
-    return undefined;
+    return hasPositiveCost ? { reported_cost_usd: cost } : undefined;
   }
   const totalTokens = values.reduce<number>((total, value) => total + (value ?? 0), 0);
   return {
-    ...(typeof cost === "number" && cost > 0 ? { reported_cost_usd: cost } : {}),
+    ...(hasPositiveCost ? { reported_cost_usd: cost } : {}),
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),

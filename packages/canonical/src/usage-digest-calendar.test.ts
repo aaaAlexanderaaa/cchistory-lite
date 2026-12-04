@@ -398,8 +398,9 @@ test("one-hour cache writes, recorded costs and turn granularity survive digest 
   const row = makeRow({ model: "claude-sonnet-4-6", input_tokens: 0, cache_read_input_tokens: 0,
     cache_creation_input_tokens: 3000, cache_creation_1h_input_tokens: 2000, output_tokens: 0,
     non_reasoning_output_tokens: 0, total_tokens: 3000, usage_scope: "turn", is_call_event: false });
+  const unpricedRow = { ...row, model: "custom/unlisted-local", reported_cost_usd: 0.0045 };
   const digest = buildUsageDigestV1({ hostId: "test", originLabel: "test", collectedAt: row.created_at!,
-    rows: [row, { ...row, reported_cost_usd: 0.0045 }] });
+    rows: [row, unpricedRow] });
   const { rows } = mergeUsageSourcesToRows({ digests: [{ digest: parseUsageDigestInput(digest), filePath: "rotation" }] });
   assert.equal(rows.length, 2);
   const cost = createEmptyCostBreakdown();
@@ -409,4 +410,50 @@ test("one-hour cache writes, recorded costs and turn granularity survive digest 
     addModelUsageToCostBreakdown(cost, restored.model, restored);
   }
   assert.ok(Math.abs(cost.list_cost_usd - (0.00375 + 0.012 + 0.0045)) < 1e-10);
+
+  // Zero 1h cache writes keep the compact 12-element tuple, and negative cost/1h fields degrade safely on merge.
+  const plainRow = makeRow({
+    model: "claude-sonnet-4-6",
+    cache_creation_input_tokens: 1000,
+    cache_creation_1h_input_tokens: 0,
+  });
+  const plainDigest = buildUsageDigestV1({
+    hostId: "test",
+    originLabel: "test",
+    collectedAt: plainRow.created_at!,
+    rows: [plainRow],
+  });
+  assert.equal(plainDigest.sessions?.[0]?.events[0]?.length, 12);
+
+  const negativeFieldsDigest = structuredClone(digest);
+  const firstEvent = negativeFieldsDigest.sessions![0]!.events[0]!;
+  (firstEvent as unknown[])[12] = -5;
+  (firstEvent as unknown[])[13] = -100;
+  const mergedNeg = mergeUsageSourcesToRows({ digests: [{ digest: negativeFieldsDigest, filePath: "neg-fields" }] });
+  assert.equal(mergedNeg.rows[0]?.reported_cost_usd, undefined);
+  assert.equal(mergedNeg.rows[0]?.cache_creation_1h_input_tokens, undefined);
+
+  // Authoritative external flat billing entries preserve entries[] and reported_cost_authoritative across re-export.
+  const externalDigest: UsageDigestV1 = {
+    schema: USAGE_DIGEST_SCHEMA,
+    host_id: "openrouter",
+    collected_at: "2026-12-01T00:00:00Z",
+    entries: [
+      {
+        date: "2026-11-18",
+        source: "openrouter",
+        model: "claude-sonnet-4-6",
+        input_tokens: 100_000,
+        output_tokens: 10_000,
+        reported_cost_usd: 9.99,
+      },
+    ],
+  };
+  const firstLoad = mergeUsageSourcesToRows({ digests: [{ digest: externalDigest, filePath: "ext.json" }] });
+  const reExported = buildUsageDigestV1({ hostId: "merged", collectedAt: "2026-12-02T00:00:00Z", rows: firstLoad.rows });
+  assert.equal(reExported.entries?.length, 1);
+  const secondLoad = mergeUsageSourcesToRows({ digests: [{ digest: parseUsageDigestInput(reExported), filePath: "merged.json" }] });
+  const roundTripCost = createEmptyCostBreakdown();
+  for (const r of secondLoad.rows) addModelUsageToCostBreakdown(roundTripCost, r.model, r, { use_builtin_rules: false });
+  assert.ok(Math.abs(roundTripCost.list_cost_usd - 9.99) < 1e-10);
 });

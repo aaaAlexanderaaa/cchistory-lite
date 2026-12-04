@@ -3,7 +3,7 @@ doc_type: contract
 status: current
 authority: reference
 contract_role: constants-registry
-last_reconciled: 2026-12-01
+last_reconciled: 2026-12-04
 ---
 
 # Empirical constants and heuristics registry
@@ -30,6 +30,7 @@ when workloads, upstream tools, or measurements change.
 | `STREAMING_BACKING_BLOCK_BYTES` / `STREAMING_TAIL_RETENTION_BYTES` | [parser.ts](../../packages/source-adapters/src/core/parser.ts) | `4 MiB` / `64 KiB` | Balances syscall count against in-flight buffer size (~25 reads per 100 MiB) and retains the tail window for timestamp watermarks. | Only on I/O benchmark evidence. |
 | Pi fork parent fallback ceiling (`64 MiB`) | [parser.ts](../../packages/source-adapters/src/core/parser.ts) | `budget.maximumUnitBytes()` (unguarded fallback `64 MiB`) | Aligned with `probe.ts`: live `SourceReadBudget` governs guarded scans; `64 MiB` applies only when unguarded. | Keep aligned with `DEFAULT_MAX_FILE_BYTES`. |
 | DeepSeek Zstd `MAX_DECODED_BYTES` / `MAX_RECORD_BYTES` | [deepseek-harness/reader.ts](../../packages/source-adapters/src/platforms/deepseek-harness/reader.ts) | `256 MiB` / `16 MiB` | Bounds decompression-bomb expansion and single-line allocations while respecting live `SourceReadBudget`. | If legitimate single compressed sessions exceed 256 MiB decoded. |
+| Codex Zstd `MAX_PACKED_CODEX_DECODED_BYTES` | [codex/packed-rollout.ts](../../packages/source-adapters/src/platforms/codex/packed-rollout.ts) | `256 MiB` | Cumulative decompressed-byte cap enforced alongside live `SourceReadBudget` on `.jsonl.zst` rollouts (prevents decompression bombs). | If legitimate single compressed Codex rollouts exceed 256 MiB decoded. |
 | `MAX_USAGE_DIGEST_UNCOMPRESSED_BYTES` | [usage-digest-io.ts](../../packages/live-runtime/src/usage-digest-io.ts) | `256 MiB` | Bounds `.json.gz` usage digest decompression memory against corrupt or hostile archives. | If a single-host annual usage digest exceeds 256 MiB uncompressed JSON. |
 
 ## 2. In-memory caches and retention estimators
@@ -54,6 +55,8 @@ when workloads, upstream tools, or measurements change.
 | `MAX_TOOL_SUMMARIES_PER_CALL` / `MAX_TOOL_SIGNATURE_CHARS` / `MAX_SANE_TOOL_DURATION_MS` | [tool-call-summary.ts](../../packages/canonical/src/tool-call-summary.ts) | `16` / `80 chars` / `24 h` | Bounds per-call diagnostic metadata size and filters corrupt clock jumps in tool timings. | Rarely. |
 | Quota pace thresholds (`MIN_ELAPSED_FOR_PROJECTION_MS`, `0.05`, `1.15`/`0.85`, rolling `85%`/`50%`) | [usage-diagnostics.ts](../../packages/canonical/src/usage-diagnostics.ts) | `60 s`, `5%` elapsed, `±15%` pace band | Avoids noisy pace projections at the very start of a period and classifies `fast` vs `under_pace`. | If quota reporting adds custom tolerance settings. |
 | `BUILTIN_PRICING_RULES` (default quota multipliers) | [usage-pricing-rules.ts](../../packages/canonical/src/usage-pricing-rules.ts) | `codex` `gpt-6.1-sol` `cache_read ×1.5`; `codex` `gpt-6-astra` & `gpt-6.2-*` `cache_read ×2` (`antigravity` subagent/custom-agent `×4` retired 2026-12-02) | Platform-specific quota weighting applied to `adjusted_cost_usd` (`list_cost_usd` remains 1× API catalog rates); overridable by rule `id` or disabled via `--no-builtin-rules` / `"use_builtin_rules": false`. | Update when platform quota multiplier policies change. |
+| Default 1-hour cache-write rate fallback (`2 × input`) | [usage-pricing.ts](../../packages/canonical/src/usage-pricing.ts), [usage-call-evaluation.ts](../../packages/canonical/src/usage-call-evaluation.ts) | `cache_write_1h ?? 2 * input` (scales with active high-context tier `input` when tier omits explicit `cache_write_1h`) | Matches Anthropic's published 1-hour prompt-cache write rate (2× base input vs 1.25× for 5-minute writes) when a catalog entry or tier does not carry an explicit `cache_write_1h` override. | If providers change 1-hour cache write multipliers or publish distinct per-tier rates. |
+| Cost residual epsilons (`COST_RESIDUAL_EPSILON`, `RESIDUAL_COST_EPSILON`) | [hermes/sqlite.ts](../../packages/source-adapters/src/platforms/hermes/sqlite.ts), [pi-tool-usage.ts](../../packages/canonical/src/pi-tool-usage.ts) | `1e-9` USD (Hermes SQLite); `1e-12` USD (Pi subagent remainder) | Prevents IEEE-754 floating-point rounding dust when subtracting per-model or child-session USD totals from a parent/session aggregate from emitting synthetic zero-token or `$0` events. | Rarely. |
 
 ## 4. Startup token estimation and upstream product caps
 

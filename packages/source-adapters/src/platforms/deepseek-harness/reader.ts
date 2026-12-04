@@ -2,6 +2,12 @@ import path from "node:path";
 import * as zlib from "node:zlib";
 import { isObject, asString, asNumber } from "../../core/type-guards.js";
 import { SourceReadBudgetExceededError, type SourceReadBudget } from "../../core/read-budget.js";
+import {
+  scanNextZstdFrame,
+  ZSTD_FRAME_MAGIC,
+  ZSTD_SKIPPABLE_MAGIC_MAX,
+  ZSTD_SKIPPABLE_MAGIC_MIN,
+} from "../../core/zstd-frames.js";
 import type { ExtractedSessionSeed } from "../../core/conversation-seeds.js";
 
 /**
@@ -14,9 +20,6 @@ import type { ExtractedSessionSeed } from "../../core/conversation-seeds.js";
  * Lite keeps its zero-store, read-only contract.
  */
 
-const ZSTD_FRAME_MAGIC = 0xfd2fb528;
-const ZSTD_SKIPPABLE_MAGIC_MIN = 0x184d2a50;
-const ZSTD_SKIPPABLE_MAGIC_MAX = 0x184d2a5f;
 /** Current logical session format this adapter interprets. */
 export const SUPPORTED_SESSION_FORMAT_VERSION = 4;
 const MAX_DECODED_BYTES = 256 * 1024 * 1024;
@@ -53,85 +56,6 @@ function isZstdMagic(fileBuffer: Buffer): boolean {
     magic === ZSTD_FRAME_MAGIC ||
     (magic >= ZSTD_SKIPPABLE_MAGIC_MIN && magic <= ZSTD_SKIPPABLE_MAGIC_MAX)
   );
-}
-
-type FrameScanResult =
-  | { kind: "frame"; start: number; end: number }
-  | { kind: "skippable"; start: number; end: number }
-  | { kind: "truncated" | "invalid"; reason: string };
-
-/**
- * Locate the exact RFC 8878 byte span of one Zstandard (or skippable) frame.
- * Node 22's `node:zlib` Zstd decoder stops after the first frame in a
- * concatenated stream, so slicing frames explicitly keeps multi-frame decoding
- * and torn-tail detection consistent across Node 22 and newer runtimes.
- */
-function scanNextZstdFrame(buffer: Buffer, offset: number): FrameScanResult {
-  if (offset + 4 > buffer.length) {
-    return { kind: "truncated", reason: "incomplete Zstandard frame magic" };
-  }
-  const magic = buffer.readUInt32LE(offset);
-  if (magic >= ZSTD_SKIPPABLE_MAGIC_MIN && magic <= ZSTD_SKIPPABLE_MAGIC_MAX) {
-    if (offset + 8 > buffer.length) {
-      return { kind: "truncated", reason: "incomplete skippable frame header" };
-    }
-    const frameSize = buffer.readUInt32LE(offset + 4);
-    const end = offset + 8 + frameSize;
-    if (end > buffer.length) {
-      return { kind: "truncated", reason: "incomplete skippable frame body" };
-    }
-    return { kind: "skippable", start: offset, end };
-  }
-  if (magic !== ZSTD_FRAME_MAGIC) {
-    return { kind: "invalid", reason: `unexpected Zstandard frame magic 0x${magic.toString(16)}` };
-  }
-  if (offset + 5 > buffer.length) {
-    return { kind: "truncated", reason: "incomplete Zstandard frame header descriptor" };
-  }
-  let pos = offset + 4;
-  const fhd = buffer[pos++]!;
-  const fcsFlag = (fhd >>> 6) & 3;
-  const singleSegment = (fhd & 0x20) !== 0;
-  if ((fhd & 0x08) !== 0) {
-    return { kind: "invalid", reason: "reserved bit set in Zstandard frame header" };
-  }
-  const hasChecksum = (fhd & 0x04) !== 0;
-  const dictFlag = fhd & 3;
-  if (!singleSegment) {
-    pos += 1;
-  }
-  pos += dictFlag === 0 ? 0 : dictFlag === 1 ? 1 : dictFlag === 2 ? 2 : 4;
-  pos += fcsFlag === 0 ? (singleSegment ? 1 : 0) : fcsFlag === 1 ? 2 : fcsFlag === 2 ? 4 : 8;
-  if (pos > buffer.length) {
-    return { kind: "truncated", reason: "incomplete Zstandard frame header" };
-  }
-  while (true) {
-    if (pos + 3 > buffer.length) {
-      return { kind: "truncated", reason: "incomplete Zstandard block header" };
-    }
-    const blockHeader = buffer[pos]! | (buffer[pos + 1]! << 8) | (buffer[pos + 2]! << 16);
-    pos += 3;
-    const lastBlock = (blockHeader & 1) === 1;
-    const blockType = (blockHeader >>> 1) & 3;
-    const blockSize = blockHeader >>> 3;
-    if (blockType === 3) {
-      return { kind: "invalid", reason: "reserved Zstandard block type" };
-    }
-    pos += blockType === 1 ? 1 : blockSize;
-    if (pos > buffer.length) {
-      return { kind: "truncated", reason: "incomplete Zstandard block payload" };
-    }
-    if (lastBlock) {
-      break;
-    }
-  }
-  if (hasChecksum) {
-    pos += 4;
-    if (pos > buffer.length) {
-      return { kind: "truncated", reason: "incomplete Zstandard content checksum" };
-    }
-  }
-  return { kind: "frame", start: offset, end: pos };
 }
 
 function readMaxDecodedBytes(budget: SourceReadBudget | undefined): number {

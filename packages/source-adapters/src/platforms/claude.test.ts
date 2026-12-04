@@ -478,3 +478,64 @@ test("[claude] root history jsonl stays out of default capture when scanning the
   assert.ok(payload.sessions.length >= 2);
   assert.ok(payload.turns.every((turn) => !turn.canonical_text.startsWith("/")));
 });
+
+test("[claude] duplicate (message.id, requestId) prefers nonzero 1h cache write tokens over 0", async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), "cchistory-claude-1h-dedup-"));
+  try {
+    const file = path.join(tempRoot, "sess-1h.jsonl");
+    await writeFile(file, [
+      {
+        timestamp: "2026-03-09T01:00:00.000Z",
+        type: "user",
+        sessionId: "sess-1h",
+        cwd: "/workspace",
+        message: { role: "user", content: [{ type: "text", text: "Check 1h dedup." }] },
+      },
+      {
+        timestamp: "2026-03-09T01:00:01.000Z",
+        type: "assistant",
+        sessionId: "sess-1h",
+        requestId: "req-1h",
+        cwd: "/workspace",
+        message: {
+          id: "msg-1h",
+          role: "assistant",
+          model: "claude-sonnet-4-6",
+          content: [{ type: "text", text: "Part 1" }],
+          usage: {
+            input_tokens: 100,
+            output_tokens: 20,
+            cache_creation_input_tokens: 500,
+            cache_creation: { ephemeral_5m_input_tokens: 500, ephemeral_1h_input_tokens: 0 },
+          },
+        },
+      },
+      {
+        timestamp: "2026-03-09T01:00:02.000Z",
+        type: "assistant",
+        sessionId: "sess-1h",
+        requestId: "req-1h",
+        cwd: "/workspace",
+        message: {
+          id: "msg-1h",
+          role: "assistant",
+          model: "claude-sonnet-4-6",
+          content: [{ type: "text", text: "Part 2" }],
+          usage: {
+            input_tokens: 100,
+            output_tokens: 20,
+            cache_creation_input_tokens: 500,
+            cache_creation: { ephemeral_5m_input_tokens: 100, ephemeral_1h_input_tokens: 400 },
+          },
+        },
+      },
+    ].map(line => JSON.stringify(line)).join("\n") + "\n");
+    const source = createSourceDefinition("src-claude-1h", "claude_code", tempRoot);
+    const [payload] = (await runSourceProbe({ source_ids: [source.id] }, [source])).sources;
+    const events = payload?.sessions[0]?.usage_events ?? [];
+    assert.equal(events.length, 1);
+    assert.equal(events[0]?.token_usage.cache_creation_1h_input_tokens, 400);
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});

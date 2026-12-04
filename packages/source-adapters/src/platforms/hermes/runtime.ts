@@ -52,7 +52,7 @@ export function parseHermesRecord(
   }
 
   if (kind === "usage") {
-    appendSessionUsage(context, helpers, record, parsed, timeKey, fragments);
+    appendSessionUsage(context, helpers, record, parsed, draft, timeKey, fragments);
     return { fragments, lossAudits };
   }
 
@@ -132,6 +132,7 @@ function appendSessionUsage(
   helpers: CommonParseRuntimeHelpers,
   record: RawRecord,
   parsed: Record<string, unknown>,
+  draft: SessionDraftLike,
   timeKey: string,
   fragments: SourceFragment[],
 ): void {
@@ -141,7 +142,7 @@ function appendSessionUsage(
     cache_read_input_tokens: helpers.asNumber(parsed.cache_read_tokens),
     cache_creation_input_tokens: helpers.asNumber(parsed.cache_write_tokens),
     reasoning_output_tokens: helpers.asNumber(parsed.reasoning_tokens),
-    model: helpers.asString(parsed.model),
+    model: helpers.asString(parsed.model) ?? draft.model,
   };
   // Hermes' reasoning_tokens is a subset of output_tokens, so it must not be
   // added to the total a second time.

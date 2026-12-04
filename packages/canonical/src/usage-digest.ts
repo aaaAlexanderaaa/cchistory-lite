@@ -138,12 +138,38 @@ export function buildUsageDigestV1(options: BuildUsageDigestOptions): UsageDiges
   // Group by (source_id, source_platform, native_session_id) first so overlapping rotated
   // roots passed to the same scan can be deduplicated per session instead of concatenated.
   const perRootSessions = new Map<string, MutableDigestSession>();
+  const flatEntries: UsageDigestFlatEntry[] = [];
 
   for (const row of options.rows) {
     if (!row.has_token_usage && row.total_tokens === 0 && row.reported_cost_usd === undefined) {
       continue;
     }
     const ts = Number.isFinite(row.timestamp_ms) ? Math.round(row.timestamp_ms) : 0;
+    // Preserve external authoritative billing rows in `entries[]` so re-exporting a merged
+    // digest never downgrades invoice USD into fallback-only session tuples.
+    if (row.reported_cost_authoritative === true) {
+      flatEntries.push({
+        ...(ts > 0 ? { timestamp: new Date(ts).toISOString() } : { date: row.day }),
+        source: row.source_platform && row.source_platform !== "other" ? row.source_platform : (row.source_label || "other"),
+        ...(row.source_label ? { source_label: row.source_label } : {}),
+        ...(row.host_id ? { host_id: row.host_id } : {}),
+        model: row.model,
+        ...(row.project_label && row.project_label !== "Unassigned" ? { project: row.project_label } : {}),
+        ...(row.project_repo_remote ? { repo_remote: row.project_repo_remote } : {}),
+        ...(row.execution_role && row.execution_role !== "main" ? { role: row.execution_role } : {}),
+        ...(row.usage_scope ? { granularity: row.usage_scope } : {}),
+        input_tokens: row.input_tokens,
+        cache_read_input_tokens: row.cache_read_input_tokens,
+        cache_creation_input_tokens: row.cache_creation_input_tokens,
+        output_tokens: row.output_tokens,
+        reasoning_output_tokens: row.reasoning_output_tokens,
+        total_tokens: row.total_tokens,
+        ...(typeof row.reported_cost_usd === "number" && Number.isFinite(row.reported_cost_usd) && row.reported_cost_usd >= 0
+          ? { reported_cost_usd: row.reported_cost_usd }
+          : {}),
+      });
+      continue;
+    }
     const sourcePlatform = row.source_platform || "other";
     const sourceIdx = internSource(sourcePlatform, row.source_label);
     const nativeSessionId = row.native_session_id?.trim() || row.session_id;
@@ -187,10 +213,13 @@ export function buildUsageDigestV1(options: BuildUsageDigestOptions): UsageDiges
       SCOPE_TO_CODE[scope], compactTurnKey, row.input_tokens, row.cache_read_input_tokens,
       row.cache_creation_input_tokens, row.output_tokens, row.reasoning_output_tokens, row.total_tokens,
     ];
-    if (row.reported_cost_usd !== undefined || row.cache_creation_1h_input_tokens !== undefined) {
-      baseTuple[12] = row.reported_cost_usd ?? null;
+    const hourWrites = nonNeg(row.cache_creation_1h_input_tokens ?? 0);
+    const hasReportedCost =
+      typeof row.reported_cost_usd === "number" && Number.isFinite(row.reported_cost_usd) && row.reported_cost_usd >= 0;
+    if (hasReportedCost || hourWrites > 0) {
+      baseTuple[12] = hasReportedCost ? row.reported_cost_usd! : null;
     }
-    if (row.cache_creation_1h_input_tokens !== undefined) baseTuple[13] = row.cache_creation_1h_input_tokens;
+    if (hourWrites > 0) baseTuple[13] = Math.min(row.cache_creation_input_tokens, hourWrites);
     sess.events.push(baseTuple);
     sess.totalTokens += row.total_tokens;
   }
@@ -236,6 +265,14 @@ export function buildUsageDigestV1(options: BuildUsageDigestOptions): UsageDiges
       events: sess.events.sort((a, b) => a[0] - b[0]),
     }));
 
+  for (const entry of flatEntries) {
+    const entryTs = entry.timestamp ? Date.parse(entry.timestamp) : entry.date ? Date.parse(`${entry.date}T00:00:00Z`) : Number.NaN;
+    if (Number.isFinite(entryTs) && entryTs > 0) {
+      if (entryTs < minTs) minTs = entryTs;
+      if (entryTs > maxTs) maxTs = entryTs;
+    }
+  }
+
   const effectiveRange =
     options.timeRange ??
     (Number.isFinite(minTs) && Number.isFinite(maxTs)
@@ -259,6 +296,7 @@ export function buildUsageDigestV1(options: BuildUsageDigestOptions): UsageDiges
     projects,
     agents,
     sessions,
+    ...(flatEntries.length > 0 ? { entries: flatEntries } : {}),
   };
 }
 
@@ -402,6 +440,7 @@ export function decodeFlatEntry(
     is_call_event: scope === "call",
     usage_scope: scope,
     reported_cost_usd: reportedCost,
+    ...(reportedCost !== undefined ? { reported_cost_authoritative: true } : {}),
     native_session_id: entry.session_id?.trim() || sessionId,
     project_repo_remote: canonicalRemote,
     turn_id: entry.turn_id ?? null,
@@ -421,7 +460,9 @@ export function decodeFlatEntry(
     input_tokens: inTok,
     cache_read_input_tokens: crTok,
     cache_creation_input_tokens: cwTok,
-    cache_creation_1h_input_tokens: Math.min(cwTok, nonNeg(entry.cache_creation_1h_input_tokens ?? 0)),
+    ...(entry.cache_creation_1h_input_tokens && nonNeg(entry.cache_creation_1h_input_tokens) > 0
+      ? { cache_creation_1h_input_tokens: Math.min(cwTok, nonNeg(entry.cache_creation_1h_input_tokens)) }
+      : {}),
     cached_input_tokens: tokenParts.cachedTok,
     output_tokens: outTok,
     reasoning_output_tokens: reasTok,

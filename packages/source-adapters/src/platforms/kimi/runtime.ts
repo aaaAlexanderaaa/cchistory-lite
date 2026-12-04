@@ -64,7 +64,15 @@ export function parseKimiRecord(
       parent_uuid: parent, child_session_id: context.sessionId, agent_id: agent, is_sidechain: true,
     }));
   }
-  if (record.record_path_or_offset.startsWith("inherited:")) return { fragments, lossAudits };
+  if (record.record_path_or_offset.startsWith("inherited:")) {
+    // Preserve model bindings from a copied fork prefix so post-fork calls retain their model.
+    const inheritedType = helpers.asString(parsed.type);
+    if (inheritedType === "config.update" || inheritedType === "profile.bind") {
+      const inheritedModel = helpers.asString(parsed.modelAlias) ?? helpers.asString(parsed.model);
+      if (inheritedModel) draft.model = inheritedModel;
+    }
+    return { fragments, lossAudits };
+  }
   if (record.record_path_or_offset === "state") {
     const createdAt = helpers.epochMillisToIso(helpers.asNumber(parsed.createdAt)) ?? helpers.coerceIso(parsed.createdAt);
     const updatedAt = helpers.epochMillisToIso(helpers.asNumber(parsed.updatedAt)) ?? helpers.coerceIso(parsed.updatedAt);
@@ -94,6 +102,11 @@ export function parseKimiRecord(
   const timeKey = helpers.epochMillisToIso(helpers.asNumber(parsed.time)) ?? record.observed_at ?? helpers.nowIso();
 
   if (recordType === "metadata") {
+    const model = helpers.asString(parsed.modelAlias) ?? helpers.asString(parsed.model);
+    if (model) {
+      draft.model = model;
+      fragments.push(helpers.createFragment(context, record, fragments.length, "model_signal", timeKey, { model }));
+    }
     fragments.push(helpers.createFragment(context, record, fragments.length, "session_meta", timeKey, parsed));
     return { fragments, lossAudits };
   }
@@ -174,10 +187,11 @@ export function parseKimiRecord(
   }
 
   if (recordType === "usage.record") {
-    const usage = extractKimiUsage(parsed, helpers);
-    if (!usage && parsed.usage !== null) {
+    const rawUsage = extractKimiUsage(parsed, helpers);
+    if (!rawUsage && parsed.usage !== null) {
       return unhandledKimiRecord(context, record, recordType, parsed, timeKey, helpers);
     }
+    const usage = rawUsage && !rawUsage.model && draft.model ? { ...rawUsage, model: draft.model } : rawUsage;
     if (usage && usage.total_tokens! > 0) {
       fragments.push(helpers.createTokenUsageFragment(context, record, fragments.length, timeKey, usage, undefined, {
         scope: "call",

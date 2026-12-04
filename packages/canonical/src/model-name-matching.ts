@@ -84,18 +84,36 @@ function containsKey(value: string, key: string): boolean {
 function pricesKey(entry: ModelCatalogEntry): string {
   const p = entry.prices;
   return JSON.stringify([p.input, p.output, p.cache_read ?? p.input, p.cache_write ?? p.input,
-    p.reasoning ?? p.output, p.context_tiers ?? []]);
+    p.cache_write_1h ?? null, p.reasoning ?? p.output, p.context_tiers ?? []]);
+}
+
+/** A bundled subscription plan with all-zero token tariffs carries no per-token price. */
+function isZeroTariffPlanEntry(entry: ModelCatalogEntry): boolean {
+  if (!entry.provider?.includes("-plan")) return false;
+  const p = entry.prices;
+  const numericRates = [p.input, p.output, p.cache_read, p.cache_write, p.cache_write_1h, p.reasoning]
+    .filter((rate): rate is number => typeof rate === "number");
+  return numericRates.length > 0 && numericRates.every(rate => rate === 0) && !(p.context_tiers?.length);
 }
 
 function catalogNames(catalog: Readonly<Record<string, ModelCatalogEntry>>, source: CatalogName["source"]): CatalogName[] {
-  return Object.entries(catalog).map(([key, entry]) => {
-    const spelling = normalizeSpelling(key);
-    return { key, entry, source, spelling, comparable: withoutToolLabel(spelling), qualifiers: qualifiers(spelling) };
-  });
+  return Object.entries(catalog)
+    .filter(([, entry]) => source === "custom" || !isZeroTariffPlanEntry(entry))
+    .map(([key, entry]) => {
+      const spelling = normalizeSpelling(key);
+      return { key, entry, source, spelling, comparable: withoutToolLabel(spelling), qualifiers: qualifiers(spelling) };
+    });
 }
 
-function literalLookup(catalog: Readonly<Record<string, ModelCatalogEntry>>, key: string): ModelCatalogEntry | undefined {
-  return Object.prototype.hasOwnProperty.call(catalog, key) ? catalog[key] : undefined;
+function literalLookup(
+  catalog: Readonly<Record<string, ModelCatalogEntry>>,
+  key: string,
+  excludeZeroPlan = false,
+): ModelCatalogEntry | undefined {
+  if (!Object.prototype.hasOwnProperty.call(catalog, key)) return undefined;
+  const entry = catalog[key];
+  if (excludeZeroPlan && entry && isZeroTariffPlanEntry(entry)) return undefined;
+  return entry;
 }
 
 function chooseEquivalent(names: CatalogName[]): CatalogName | null {
@@ -178,7 +196,7 @@ export function createModelNameMatcher(
       }
       const literalCustom = literalLookup(customCatalog, current);
       if (literalCustom) return found({ key: current, entry: literalCustom, source: "custom", spelling: current, comparable: current, qualifiers: "" }, true);
-      const literalBuiltin = literalLookup(builtinCatalog, current);
+      const literalBuiltin = literalLookup(builtinCatalog, current, true);
       if (literalBuiltin) return found({ key: current, entry: literalBuiltin, source: "builtin", spelling: current, comparable: current, qualifiers: "" }, true);
       if (customTarget !== undefined) { current = customTarget.trim().toLowerCase(); usedAlias = true; continue; }
       const defaultTarget = findAlias(current, defaultAliases);
@@ -191,7 +209,7 @@ export function createModelNameMatcher(
       for (const form of literalForms) {
         const custom = literalLookup(customCatalog, form);
         if (custom) return found({ key: form, entry: custom, source: "custom", spelling: form, comparable: form, qualifiers: "" });
-        const builtin = literalLookup(builtinCatalog, form);
+        const builtin = literalLookup(builtinCatalog, form, true);
         if (builtin) return found({ key: form, entry: builtin, source: "builtin", spelling: form, comparable: form, qualifiers: "" });
         const normalized = normalizeSpelling(form);
         const exact = allNames().filter(name => name.qualifiers === required &&

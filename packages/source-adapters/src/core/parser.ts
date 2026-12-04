@@ -557,6 +557,7 @@ export async function extractMultiSessionSeeds(
   blobId: string,
   targetSessionRefs?: readonly string[],
   budget?: SourceReadBudget,
+  supplementalOptions?: import("../platforms/types.js").SupplementalSourceRootsOptions,
 ): Promise<ExtractedSessionSeed[] | undefined> {
   if (source.platform === "antigravity" && path.basename(filePath) === "conversation_summaries.db") {
     return extractAntigravitySummarySeeds(filePath, budget);
@@ -680,7 +681,7 @@ export async function extractMultiSessionSeeds(
       }
       return [];
     }
-    return [await dropInheritedPiForkPrefix(seed, filePath, fileBuffer, source, budget)];
+    return [await dropInheritedPiForkPrefix(seed, filePath, fileBuffer, source, budget, supplementalOptions)];
   }
   if (source.platform === "opencode" || source.platform === "gemini") {
     const exportSeeds = await extractConversationExportSeeds(source, filePath, fileBuffer, blobId);
@@ -1313,7 +1314,16 @@ function compareClaudeTokenUsageFragments(left: SourceFragment, right: SourceFra
   if (leftMain !== rightMain) return leftMain - rightMain;
   const totalDifference = tokenUsageTotal(left.payload) - tokenUsageTotal(right.payload);
   if (totalDifference !== 0) return totalDifference;
+  const hourDifference = tokenUsageHourWrites(left.payload) - tokenUsageHourWrites(right.payload);
+  if (hourDifference !== 0) return hourDifference;
   return tokenUsageCompleteness(left.payload) - tokenUsageCompleteness(right.payload);
+}
+
+function tokenUsageHourWrites(payload: Record<string, unknown>): number {
+  const usage = payload.token_usage;
+  if (!usage || typeof usage !== "object") return 0;
+  const value = (usage as Record<string, unknown>).cache_creation_1h_input_tokens;
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
 function tokenUsageCompleteness(payload: Record<string, unknown>): number {
@@ -1333,6 +1343,7 @@ function tokenUsageFingerprint(payload: Record<string, unknown>): string {
     usage.input_tokens ?? null,
     usage.cache_read_input_tokens ?? null,
     usage.cache_creation_input_tokens ?? null,
+    usage.cache_creation_1h_input_tokens ?? null,
     usage.output_tokens ?? null,
     usage.total_tokens ?? null,
   ]);
@@ -1708,6 +1719,7 @@ async function dropInheritedPiForkPrefix(
   fileBuffer: Buffer,
   source: SourceDefinition,
   budget?: SourceReadBudget,
+  supplementalOptions?: import("../platforms/types.js").SupplementalSourceRootsOptions,
 ): Promise<ExtractedSessionSeed> {
   const parentPath = seed.parent_session_path;
   if (!parentPath) {
@@ -1724,10 +1736,22 @@ async function dropInheritedPiForkPrefix(
   // complete native entry below, inside the selected roots.
   if (!(await pathExists(resolvedPath))) resolvedPath = path.join(path.dirname(filePath), path.basename(parentPath));
   const adapter = getPlatformAdapter(source.platform);
+  const rawSupplementalRoots = adapter?.getSupplementalSourceRoots?.(source.base_dir, supplementalOptions) ?? [];
+  const allowedSupplementalRoots: string[] = [];
+  for (const rootDir of rawSupplementalRoots) {
+    if (supplementalOptions?.validateSupplementalRoot) {
+      try {
+        await supplementalOptions.validateSupplementalRoot(rootDir);
+      } catch {
+        continue;
+      }
+    }
+    allowedSupplementalRoots.push(rootDir);
+  }
   const candidateRoots = [
     source.base_dir,
     ...(adapter?.getSourceRoots?.(source.base_dir) ?? []),
-    ...(adapter?.getSupplementalSourceRoots?.(source.base_dir) ?? []),
+    ...allowedSupplementalRoots,
   ];
   let realParentPath: string;
   let realFilePath: string;

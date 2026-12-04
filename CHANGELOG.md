@@ -7,6 +7,40 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Reconciled native token counting, multi-home discovery, and pricing semantics across all 21
+  adapters against Magpie `v0.1.5535`:
+  - Pricing precedence keeps bundled catalog, `--pricing` overrides, context tiers, 1-hour
+    cache-write rates (`cache_write_1h`), and component multipliers authoritative for known
+    models; native `reported_cost_usd` serves as a fallback for unpriced or cost-only/total-only
+    rows, while external billing digest `entries[]` remain authoritative with unit-price-weighted
+    5-part cost splits.
+  - Zero-tariff `-plan` catalog entries are excluded before prefix matching so dated model
+    variants resolve to paid base entries (for example `qwen3-max-2026-01-23` → `qwen3-max`).
+  - Unified Codex (`CODEX_HOME`, `~/.codex`, hidden `~/.codex*` profiles, archives) and Kimi
+    (CLI + Kimi Work Daimon homes) to single-slot `SourceDefinition`s with supplemental root
+    discovery matching Antigravity, Pi, and Oh My Pi; invalid supplemental roots skip with a
+    `supplemental_root_skipped` warning audit rather than aborting the scan.
+
+### Fixed
+
+- Codex: paired standalone/revised `token_usage_record` calls with `token_count` checkpoints
+  (including across `compacted` boundaries and out-of-order revisions), excluded inherited fork
+  checkpoints across fork families, added `.jsonl.zst` streaming decompression with a 256 MiB /
+  `SourceReadBudget` decoded cap and graceful Node <22.15 diagnostics, and preserved `turn_id`
+  on model-less `turn_context` records.
+- Antigravity, Kimi, Grok, ZCode, CodeBuddy, Hermes, Pi / Oh My Pi, OpenCode, OpenClaw,
+  Factory Droid, Accio, Amp, and Claude Code: fixed cross-platform Cindy/Kimi-Work profile
+  discovery, Anthropic vs OpenAI inclusive prompt token handling in CodeBuddy, ZCode v2
+  `forkOrigin` deduplication and multi-`step-finish` accumulation, Grok fallback double-counting,
+  Hermes IEEE-754 cost-dust ghost records, Pi recursive multi-level subagent reconciliation and
+  path-boundary isolation, Claude Code 1h cache-write deduplication, and model inheritance across
+  independent usage records.
+- Runtime multi-root scanning: fixed `beginScanGuard` collisions on repeatable `--source-root`
+  arguments and cleaned up losing `candidates`, `related_work`, and `blobs` during overlapping
+  session deduplication.
+
 ## [0.9.5] - 2026-12-03
 
 ### Added

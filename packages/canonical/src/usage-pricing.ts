@@ -46,8 +46,10 @@ export interface UsageTokenQuantities {
   non_reasoning_output_tokens: number;
   reasoning_for_billing_tokens: number;
   total_tokens: number;
-  /** Optional authoritative external-billing USD spend (e.g. API provider CSV export). */
+  /** Optional USD spend reported by an external invoice or native agent log. */
   reported_cost_usd?: number;
+  /** True for external billing flat entries (e.g. API invoice exports) whose USD supersedes catalog rates. */
+  reported_cost_authoritative?: boolean;
 }
 
 export function normalizeMultipliers(
@@ -100,10 +102,7 @@ export function resolveModelPricing(
     context,
   });
 
-  // A bundled subscription entry with zero token tariffs provides no per-token price.
-  const planOnly = matched && matched.kind !== "custom" && matched.entry.provider?.includes("-plan")
-    && Object.values(matched.entry.prices).every(rate => rate === 0);
-  if (!matched || planOnly) {
+  if (!matched) {
     return {
       raw_model: trimmed,
       match_kind: "unpriced",
@@ -189,8 +188,23 @@ export function addResolvedModelUsageToCostBreakdown(
     tokens.cache_creation_input_tokens +
     tokens.non_reasoning_output_tokens +
     tokens.reasoning_for_billing_tokens;
+  const hasPositiveReportedCost =
+    typeof tokens.reported_cost_usd === "number" &&
+    Number.isFinite(tokens.reported_cost_usd) &&
+    tokens.reported_cost_usd > 0;
+  const isCostOnlyRow = partTokenSum === 0 && tokens.total_tokens === 0 && hasPositiveReportedCost;
+  const hasComponentBreakdown = partTokenSum > 0 || (tokens.total_tokens === 0 && !isCostOnlyRow);
+  const canPriceFromCatalog = Boolean(resolved.unit_prices) && hasComponentBreakdown;
+  const hasAuthoritativeReportedCost =
+    tokens.reported_cost_authoritative === true &&
+    typeof tokens.reported_cost_usd === "number" &&
+    Number.isFinite(tokens.reported_cost_usd) &&
+    tokens.reported_cost_usd >= 0;
+  const hasFallbackReportedCost = !canPriceFromCatalog && hasPositiveReportedCost;
+  const useReportedCost = hasAuthoritativeReportedCost || hasFallbackReportedCost;
+
   let callRuleAdjTokens = 0;
-  if (partTokenSum === 0 && tokens.total_tokens > 0) {
+  if (useReportedCost || (partTokenSum === 0 && tokens.total_tokens > 0)) {
     if (Math.abs(m.model - 1) > 1e-9) callRuleAdjTokens = tokens.total_tokens;
   } else {
     if (inAdjusted) callRuleAdjTokens += tokens.input_tokens;
@@ -202,26 +216,38 @@ export function addResolvedModelUsageToCostBreakdown(
   }
   target.rule_adjusted_tokens = (target.rule_adjusted_tokens ?? 0) + callRuleAdjTokens;
 
-  if (typeof tokens.reported_cost_usd === "number" && Number.isFinite(tokens.reported_cost_usd) && tokens.reported_cost_usd >= 0) {
-    const baseUsd = tokens.reported_cost_usd;
+  if (useReportedCost) {
+    const baseUsd = tokens.reported_cost_usd!;
     const modelFactor = m.model;
     const adjUsd = baseUsd * modelFactor;
-    if (partTokenSum > 0) {
-      const inShare = tokens.input_tokens / partTokenSum;
-      const crShare = tokens.cache_read_input_tokens / partTokenSum;
-      const cwShare = tokens.cache_creation_input_tokens / partTokenSum;
-      const outShare = tokens.non_reasoning_output_tokens / partTokenSum;
-      const reasShare = tokens.reasoning_for_billing_tokens / partTokenSum;
-      target.input_list_cost_usd += baseUsd * inShare;
-      target.cache_read_list_cost_usd += baseUsd * crShare;
-      target.cache_write_list_cost_usd += baseUsd * cwShare;
-      target.output_list_cost_usd += baseUsd * outShare;
-      target.reasoning_list_cost_usd += baseUsd * reasShare;
-      target.input_adjusted_cost_usd += adjUsd * inShare;
-      target.cache_read_adjusted_cost_usd += adjUsd * crShare;
-      target.cache_write_adjusted_cost_usd += adjUsd * cwShare;
-      target.output_adjusted_cost_usd += adjUsd * outShare;
-      target.reasoning_adjusted_cost_usd += adjUsd * reasShare;
+    if (partTokenSum > 0 && resolved.unit_prices) {
+      const p = resolved.unit_prices;
+      const crRate = p.cache_read ?? p.input;
+      const cwRate = p.cache_write ?? p.input;
+      const hw = Math.min(tokens.cache_creation_input_tokens, tokens.cache_creation_1h_input_tokens ?? 0);
+      const hwRate = p.cache_write_1h ?? 2 * p.input;
+      const reasRate = p.reasoning ?? p.output;
+      const inW = tokens.input_tokens * p.input;
+      const crW = tokens.cache_read_input_tokens * crRate;
+      const cwW = (tokens.cache_creation_input_tokens - hw) * cwRate + hw * hwRate;
+      const outW = tokens.non_reasoning_output_tokens * p.output;
+      const reasW = tokens.reasoning_for_billing_tokens * reasRate;
+      const wSum = inW + crW + cwW + outW + reasW;
+      if (wSum > 0) {
+        target.input_list_cost_usd += baseUsd * (inW / wSum);
+        target.cache_read_list_cost_usd += baseUsd * (crW / wSum);
+        target.cache_write_list_cost_usd += baseUsd * (cwW / wSum);
+        target.output_list_cost_usd += baseUsd * (outW / wSum);
+        target.reasoning_list_cost_usd += baseUsd * (reasW / wSum);
+        target.input_adjusted_cost_usd += adjUsd * (inW / wSum);
+        target.cache_read_adjusted_cost_usd += adjUsd * (crW / wSum);
+        target.cache_write_adjusted_cost_usd += adjUsd * (cwW / wSum);
+        target.output_adjusted_cost_usd += adjUsd * (outW / wSum);
+        target.reasoning_adjusted_cost_usd += adjUsd * (reasW / wSum);
+      } else {
+        target.input_list_cost_usd += baseUsd;
+        target.input_adjusted_cost_usd += adjUsd;
+      }
     } else {
       target.input_list_cost_usd += baseUsd;
       target.input_adjusted_cost_usd += adjUsd;
@@ -240,7 +266,7 @@ export function addResolvedModelUsageToCostBreakdown(
     return resolved;
   }
 
-  if (!resolved.unit_prices || (partTokenSum === 0 && tokens.total_tokens > 0)) {
+  if (!canPriceFromCatalog) {
     target.unpriced_tokens += tokens.total_tokens;
     if (!target.unpriced_models.includes(resolved.raw_model)) {
       target.unpriced_models.push(resolved.raw_model);
@@ -248,12 +274,14 @@ export function addResolvedModelUsageToCostBreakdown(
     return resolved;
   }
 
-  let prices = resolved.unit_prices;
+  let prices = resolved.unit_prices!;
   let highContextTierApplied = false;
+  let activeTier: import("@cchistory/domain").ModelContextPriceTier | undefined;
   if (tokens.context_input_tokens !== undefined) {
     const tier = prices.context_tiers?.filter(item => tokens.context_input_tokens! > item.above_input_tokens)
       .sort((left, right) => right.above_input_tokens - left.above_input_tokens)[0];
     if (tier) {
+      activeTier = tier;
       prices = { ...prices, ...tier };
       highContextTierApplied = true;
     }
@@ -265,7 +293,9 @@ export function addResolvedModelUsageToCostBreakdown(
   const inList = (tokens.input_tokens / 1_000_000) * prices.input;
   const crList = (tokens.cache_read_input_tokens / 1_000_000) * cacheReadRate;
   const hourWrites = Math.min(tokens.cache_creation_input_tokens, tokens.cache_creation_1h_input_tokens ?? 0);
-  const hourWriteRate = prices.cache_write_1h ?? 2 * prices.input;
+  const hourWriteRate =
+    activeTier?.cache_write_1h ??
+    (activeTier?.input !== undefined ? 2 * prices.input : (prices.cache_write_1h ?? 2 * prices.input));
   const cwList = ((tokens.cache_creation_input_tokens - hourWrites) * cacheWriteRate + hourWrites * hourWriteRate) / 1_000_000;
   const outList = (tokens.non_reasoning_output_tokens / 1_000_000) * prices.output;
   const reasonList = (tokens.reasoning_for_billing_tokens / 1_000_000) * reasoningRate;

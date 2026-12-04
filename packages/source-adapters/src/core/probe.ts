@@ -1,4 +1,4 @@
-import { decodePackedRollout, isPackedCodexRollout } from "../platforms/codex/packed-rollout.js";
+import { CodexZstdUnsupportedError, decodePackedRollout, isPackedCodexRollout, MAX_PACKED_CODEX_DECODED_BYTES } from "../platforms/codex/packed-rollout.js";
 import { SourceReadBudgetExceededError, type SourceReadBudget } from "./read-budget.js";
 import type { InterpretParsedSession } from "@cchistory/domain";
 import os from "node:os";
@@ -31,7 +31,7 @@ import {
   formatErrorMessage,
   createLossAudit,
   dedupeById,
-  listSourceFiles,
+  inspectSourceFileInventory,
   readGitProjectEvidence,
   deriveSessionId,
   extractSourceSessionIdFromCanonicalSessionId,
@@ -507,9 +507,39 @@ async function* streamCollectedFileInputs(
   const listFilesStartedAt = Date.now();
   const readPlan = options.source_file_plans?.[source.id] ?? options.source_file_plans?.[source.slot_id];
   const selectedFiles = options.source_file_paths?.[source.id] ?? options.source_file_paths?.[source.slot_id] ?? readPlan?.files;
-  const listedFiles = selectedFiles
-    ? [...selectedFiles].slice(0, remainingFileLimit)
-    : await listSourceFiles(source.platform, source.base_dir, remainingFileLimit);
+  const supplementalOptions: import("../platforms/types.js").SupplementalSourceRootsOptions = {
+    explicitBaseDir: options.explicit_source_ids?.has(source.id),
+    ...options.discovery_context,
+  };
+  let listedFiles: string[];
+  if (selectedFiles) {
+    listedFiles = [...selectedFiles].slice(0, remainingFileLimit);
+  } else {
+    const inventory = await inspectSourceFileInventory(source.platform, source.base_dir, remainingFileLimit, {
+      ...supplementalOptions,
+      validateSupplementalRoot: options.validate_supplemental_root,
+    });
+    listedFiles = inventory.files;
+    for (const skipped of inventory.skipped_supplemental_roots ?? []) {
+      const detail = `Skipped supplemental root ${skipped.path}: ${skipped.reason}`;
+      const blobRef = stableId("blob", source.id, skipped.path, "supplemental-root-skipped");
+      yield {
+        originPath: skipped.path,
+        sessionInputs: [],
+        orphanBlobs: [],
+        lossAudits: [
+          createLossAudit(source.id, blobRef, "unknown_fragment", detail, {
+            stageKind: "capture",
+            diagnosticCode: "supplemental_root_skipped",
+            severity: "warning",
+            blobRef,
+            sourceFormatProfileId: sourceFormatProfile.id,
+          }),
+        ],
+        trustedBytesByBlobId: new Map(),
+      };
+    }
+  }
   const files = options.target_session_refs?.length && !selectedFiles
     ? await selectTargetSourceFiles(source, adapter, listedFiles, options.target_session_refs)
     : listedFiles;
@@ -900,9 +930,14 @@ async function* streamSingleFileInputs(
         file_count: fileCount,
       });
     }
+    const supplementalOptions: import("../platforms/types.js").SupplementalSourceRootsOptions = {
+      explicitBaseDir: options.explicit_source_ids?.has(source.id),
+      ...options.discovery_context,
+      validateSupplementalRoot: options.validate_supplemental_root,
+    };
     const adapterResults = appendedResults ?? (capturedBlob
       ? (capturedBlobHasFileBuffer(capturedBlob)
-        ? await processBlob(source, sourceFormatProfile, filePath, capturedBlob, options.target_session_refs, options.read_budget, options.retain_raw_records !== false)
+        ? await processBlob(source, sourceFormatProfile, filePath, capturedBlob, options.target_session_refs, options.read_budget, options.retain_raw_records !== false, supplementalOptions)
         : capturedBlobIsStreaming(capturedBlob)
           ? await processStreamingJsonlBlob(source, sourceFormatProfile, filePath, capturedBlob, options)
           : await processPathBackedSqliteBlob(
@@ -1255,6 +1290,18 @@ function mergeSessionBuildInput(
 ): void {
   const current = sessionsById.get(sessionInput.draft.id);
   if (current) {
+    // When multiple homes under one unified slot (e.g. ~/.codex + ~/.codex-backup or
+    // ~/.kimi-code + Kimi Work) hold identical copies of the same transcript file,
+    // skip the duplicate blob instead of doubling turns and usage events.
+    if (
+      (current.draft.source_platform === "codex" || current.draft.source_platform === "kimi") &&
+      sessionInput.blobs.length > 0 &&
+      sessionInput.blobs.every((incomingBlob) =>
+        Boolean(incomingBlob.checksum) && current.blobs.some((existingBlob) => existingBlob.checksum === incomingBlob.checksum),
+      )
+    ) {
+      return;
+    }
     let replacedAntigravityDb = false;
     if (
       current.draft.source_platform === "antigravity" &&
@@ -2313,10 +2360,60 @@ async function processCollectedSessions(
   }
 
   const piSessionAtomsByFile = new Map<string, readonly ConversationAtom[]>();
+  const piSessionBlobsByFile = new Map<string, readonly CapturedBlob[]>();
   for (const input of sessionsById.values()) {
     if (input.draft.source_platform !== "pi" && input.draft.source_platform !== "oh_my_pi") continue;
-    for (const blob of input.blobs) piSessionAtomsByFile.set(blob.origin_path, input.atoms);
+    for (const blob of input.blobs) {
+      piSessionAtomsByFile.set(blob.origin_path, input.atoms);
+      piSessionBlobsByFile.set(blob.origin_path, input.blobs);
+    }
   }
+  const resolvePiRelocatedFile = (
+    ref: string,
+    ownerBlobs: readonly CapturedBlob[],
+  ): { target: string; atoms: readonly ConversationAtom[] } | undefined => {
+    const direct = piSessionAtomsByFile.get(ref);
+    if (direct) return { target: ref, atoms: direct };
+    // Relocate copied native trees only for descendants of the parent's uniquely named artifact dir.
+    const native = ref.replaceAll("\\", "/");
+    for (const blob of ownerBlobs) {
+      const parent = path.basename(blob.origin_path, ".jsonl");
+      const marker = `/${parent}/`;
+      const offset = native.lastIndexOf(marker);
+      if (offset < 0) continue;
+      const parts = native.slice(offset + marker.length).split("/");
+      if (parts.includes("..")) continue;
+      const candidate = path.join(path.dirname(blob.origin_path), parent, ...parts);
+      const relocated = piSessionAtomsByFile.get(candidate);
+      if (relocated) return { target: candidate, atoms: relocated };
+    }
+    return undefined;
+  };
+  const buildPiChildAtomMap = (sessionInput: SessionBuildInput): ReadonlyMap<string, readonly ConversationAtom[]> | undefined => {
+    if ((sessionInput.draft.source_platform !== "pi" && sessionInput.draft.source_platform !== "oh_my_pi") || !piSessionAtomsByFile.size) {
+      return undefined;
+    }
+    const resolved = new Map<string, readonly ConversationAtom[]>();
+    const queue: Array<{ atoms: readonly ConversationAtom[]; blobs: readonly CapturedBlob[] }> = [
+      { atoms: sessionInput.atoms, blobs: sessionInput.blobs },
+    ];
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      for (const atom of current.atoms) {
+        const refs = atom.payload.child_session_files;
+        if (!Array.isArray(refs)) continue;
+        for (const ref of refs) {
+          if (typeof ref !== "string" || resolved.has(ref)) continue;
+          const hit = resolvePiRelocatedFile(ref, current.blobs);
+          if (!hit) continue;
+          resolved.set(ref, hit.atoms);
+          const childBlobs = piSessionBlobsByFile.get(hit.target);
+          if (childBlobs) queue.push({ atoms: hit.atoms, blobs: childBlobs });
+        }
+      }
+    }
+    return resolved.size > 0 ? resolved : undefined;
+  };
   reconcileAntigravitySessionUsage([...sessionsById.values()].filter(input => input.draft.source_platform === "antigravity"));
   for (const sessionInput of sessionsById.values()) {
     if (options.retainRawRecords === false) {
@@ -2337,7 +2434,12 @@ async function processCollectedSessions(
       : undefined;
     const fork = asString(header?.payload.forked_from_id);
     const parent = fork && fork !== sessionInput.draft.source_session_id ? sessionsById.get(`sess:codex:${fork}`) : undefined;
-    const interpreted = interpretSession({ ...sessionInput, gitProjectEvidence, codexForkParentFragments: parent?.fragments, piSessionAtomsByFile });
+    const interpreted = interpretSession({
+      ...sessionInput,
+      gitProjectEvidence,
+      codexForkParentFragments: parent?.fragments,
+      piSessionAtomsByFile: buildPiChildAtomMap(sessionInput),
+    });
 
     blobs.push(...sessionInput.blobs);
     records.push(...sessionInput.records);
@@ -2420,6 +2522,7 @@ async function tryProcessPathOpenedContainer(
   budget?: SourceReadBudget,
   retainRawRecords = true,
   onSession?: (count: number) => void,
+  supplementalOptions?: import("../platforms/types.js").SupplementalSourceRootsOptions,
 ): Promise<AdapterBlobResult[] | undefined> {
   const blobId = blob.id;
 
@@ -2497,7 +2600,7 @@ async function tryProcessPathOpenedContainer(
 
   const multiSessionSeeds = source.platform === "zcode"
     ? iterateZcodeSeeds(source, filePath, targetSessionRefs, budget, retainRawRecords)
-    : await extractMultiSessionSeeds(source, filePath, fileBuffer, blobId, targetSessionRefs, budget);
+    : await extractMultiSessionSeeds(source, filePath, fileBuffer, blobId, targetSessionRefs, budget, supplementalOptions);
   if (!multiSessionSeeds) {
     return undefined;
   }
@@ -2563,6 +2666,7 @@ async function processBlob(
   targetSessionRefs?: readonly string[],
   budget?: SourceReadBudget,
   retainRawRecords = true,
+  supplementalOptions?: import("../platforms/types.js").SupplementalSourceRootsOptions,
 ): Promise<AdapterBlobResult[]> {
   const { blob, fileBuffer } = capturedBlob;
   const pathOpened = await tryProcessPathOpenedContainer(
@@ -2573,6 +2677,9 @@ async function processBlob(
     fileBuffer,
     targetSessionRefs,
     budget,
+    retainRawRecords,
+    undefined,
+    supplementalOptions,
   );
   if (pathOpened) {
     return pathOpened;
@@ -2674,24 +2781,49 @@ async function processStreamingJsonlBlob(
   const profileId = sourceFormatProfile.id;
 
   const packed = isPackedCodexRollout(source.platform, filePath);
-  const readChunks = () => packed ? decodePackedRollout(capturedBlob.streamingLineReader()) : capturedBlob.streamingLineReader();
+  const readChunks = (admitBudget: boolean) => packed
+    ? decodePackedRollout(capturedBlob.streamingLineReader(), {
+        maxDecodedBytes: MAX_PACKED_CODEX_DECODED_BYTES,
+        budget: admitBudget ? options.read_budget : undefined,
+        unit: `${filePath}:zstd`,
+      })
+    : capturedBlob.streamingLineReader();
   let head: Buffer;
-  if (packed) {
-    head = Buffer.alloc(0);
-    for await (const line of streamBoundedJsonlLines(readChunks(), SESSION_METADATA_MAX_LINE_BYTES)) {
-      if (line.oversized || line.buffer.toString("utf8").trim()) {
-        if (!line.oversized) head = line.buffer;
-        break;
+  try {
+    if (packed) {
+      head = Buffer.alloc(0);
+      for await (const line of streamBoundedJsonlLines(readChunks(false), SESSION_METADATA_MAX_LINE_BYTES)) {
+        if (line.oversized || line.buffer.toString("utf8").trim()) {
+          if (!line.oversized) head = line.buffer;
+          break;
+        }
       }
+    } else head = await capturedBlob.prefixReader(SESSION_METADATA_MAX_LINE_BYTES);
+  } catch (error) {
+    if (error instanceof CodexZstdUnsupportedError) {
+      const sessionId = deriveSessionId(source.platform, filePath, Buffer.alloc(0));
+      const builder = createAdapterBlobBuilder(source, sourceFormatProfile, blob.host_id, filePath,
+        blob.capture_run_id, blob, sessionId, {}, [
+          createLossAudit(source.id, blobId, "unknown_fragment", error.message, {
+            stageKind: "extract_records",
+            diagnosticCode: "codex_zstd_unsupported",
+            severity: "warning",
+            sessionRef: sessionId,
+            blobRef: blobId,
+            sourceFormatProfileId: profileId,
+          }),
+        ], options.retain_raw_records !== false);
+      return [builder.finish()];
     }
-  } else head = await capturedBlob.prefixReader(SESSION_METADATA_MAX_LINE_BYTES);
+    throw error;
+  }
   const sessionId = deriveSessionId(source.platform, filePath, head);
   const builder = createAdapterBlobBuilder(source, sourceFormatProfile, blob.host_id, filePath,
     blob.capture_run_id, blob, sessionId, {}, [], options.retain_raw_records !== false);
   let parsedRecords = 0;
 
   const records = await collectJsonlRecordsStreaming(
-    readChunks(),
+    readChunks(true),
     {
       sourceId: source.id,
       blobId,
@@ -2707,11 +2839,8 @@ async function processStreamingJsonlBlob(
         return retained;
       },
       admitLineBytes: packed || options.retain_raw_records === false
-        ? bytes => {
-          const unit = `${filePath}:JSONL record`;
-          if (packed && bytes > 256 * 1024 * 1024) throw new SourceReadBudgetExceededError(unit, bytes, 256 * 1024 * 1024);
-          options.read_budget?.admit(bytes, unit);
-        } : undefined,
+        ? bytes => options.read_budget?.admit(bytes, `${filePath}:JSONL record`)
+        : undefined,
       sidecars:
         source.platform === "factory_droid"
           ? [

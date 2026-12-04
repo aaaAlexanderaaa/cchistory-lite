@@ -384,3 +384,40 @@ test("[hermes] id-less messages, malformed tool_calls, and _delegate_from-only t
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("[hermes] IEEE-754 float dust in actual_cost_usd does not create a ghost session usage event", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cchistory-hermes-dust-"));
+  try {
+    const db = new DatabaseSync(path.join(root, "state.db"));
+    try {
+      db.exec(`
+        CREATE TABLE sessions (
+          id TEXT PRIMARY KEY, source TEXT NOT NULL, model TEXT, started_at REAL NOT NULL,
+          input_tokens INTEGER, output_tokens INTEGER, actual_cost_usd REAL
+        );
+        CREATE TABLE messages (
+          id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT,
+          timestamp REAL NOT NULL
+        );
+        CREATE TABLE session_model_usage (
+          session_id TEXT NOT NULL, model TEXT, task TEXT,
+          input_tokens INTEGER, output_tokens INTEGER, actual_cost_usd REAL
+        );
+      `);
+      // 0.1 + 0.2 in IEEE-754 is 0.30000000000000004 while the two per-model rows sum to 0.30 (diff ~5.5e-17).
+      db.prepare("INSERT INTO sessions VALUES ('sess_dust', 'cli', 'gpt-5', 1773000000.0, 100, 50, ?)").run(0.1 + 0.2);
+      db.prepare("INSERT INTO messages VALUES (1, 'sess_dust', 'user', 'Check float dust.', 1773000001.0)").run();
+      db.prepare("INSERT INTO messages VALUES (2, 'sess_dust', 'assistant', 'Done.', 1773000002.0)").run();
+      db.prepare("INSERT INTO session_model_usage VALUES ('sess_dust', 'gpt-5', NULL, 50, 25, 0.1)").run();
+      db.prepare("INSERT INTO session_model_usage VALUES ('sess_dust', 'gpt-5', NULL, 50, 25, 0.2)").run();
+    } finally {
+      db.close();
+    }
+    const source = hermesSource(root);
+    const [payload] = (await runSourceProbe({ source_ids: [source.id] }, [source])).sources;
+    assert.ok(payload);
+    assert.equal(payload.records.some(r => r.record_path_or_offset === "sqlite:sessions:usage"), false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

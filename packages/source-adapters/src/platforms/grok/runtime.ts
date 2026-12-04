@@ -197,21 +197,56 @@ export function interleaveGrokTurnCompletedRecords(records: RawRecord[]): RawRec
   }
   const retained = completed.filter(record => !(forkTime && Date.parse(record.observed_at) < forkTime));
   const result = [...other];
-  if (!completed.length) return [...result, ...chat];
+  if (!completed.length) {
+    if (!forkTime) return [...result, ...chat];
+    return [...result, ...chat.map(entry => Date.parse(entry.observed_at) < forkTime
+      ? grokParsedHint(entry, { grok_usage_from_completion: true })
+      : entry)];
+  }
+  const hasNumericGrokUsage = (value: unknown): boolean => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    const obj = value as Record<string, unknown>;
+    return ["inputTokens", "outputTokens", "cachedReadTokens", "cacheCreationTokens", "reasoningTokens", "totalTokens"]
+      .some((key) => typeof obj[key] === "number" && Number.isFinite(obj[key] as number));
+  };
+  const completionHasUsage = (record: RawRecord): boolean => {
+    try {
+      const parsed = JSON.parse(record.raw_json) as { params?: { update?: { usage?: unknown } } };
+      const rawUsage = parsed?.params?.update?.usage;
+      if (!rawUsage || typeof rawUsage !== "object" || Array.isArray(rawUsage)) return false;
+      const usageObj = rawUsage as Record<string, unknown>;
+      if (hasNumericGrokUsage(usageObj)) return true;
+      const modelUsage = usageObj.modelUsage;
+      return Boolean(
+        modelUsage &&
+        typeof modelUsage === "object" &&
+        !Array.isArray(modelUsage) &&
+        Object.values(modelUsage as Record<string, unknown>).some((entry) => hasNumericGrokUsage(entry)),
+      );
+    } catch {
+      return false;
+    }
+  };
   if (turns.length !== completed.length || !turns.every(turn => turn.some(isGrokRealUserRecord))) {
-    // The two files have no common turn ID. Keep these events on the
-    // session when their positional correspondence cannot be established.
+    // updates.jsonl and chat_history.jsonl share no turn ID; keep completion events at session
+    // scope and suppress inline assistant usage whenever retained completions carry usage or precede a fork.
+    const anyCompletionUsage = retained.some(completionHasUsage);
     for (const record of retained) result.push(grokParsedHint(record, { grok_unassigned: true }));
-    return [...result, ...chat];
+    for (const entry of chat) {
+      const suppressInline = anyCompletionUsage || Boolean(forkTime && Date.parse(entry.observed_at) < forkTime);
+      result.push(suppressInline ? grokParsedHint(entry, { grok_usage_from_completion: true }) : entry);
+    }
+    return result;
   }
   const kept = new Set(retained);
   for (const [index, turn] of turns.entries()) {
     const completion = completed[index]!;
     const iso = grokTimestampFromRecord(completion);
-    const update = JSON.parse(completion.raw_json).params.update;
+    const hasUsage = completionHasUsage(completion);
+    const beforeFork = Boolean(forkTime && Date.parse(completion.observed_at) < forkTime);
     for (const entry of turn) {
       const stamped = iso ? { ...entry, observed_at: iso } : entry;
-      result.push(update.usage ? grokParsedHint(stamped, { grok_usage_from_completion: true }) : stamped);
+      result.push(hasUsage || beforeFork ? grokParsedHint(stamped, { grok_usage_from_completion: true }) : stamped);
     }
     if (kept.has(completion)) result.push(completion);
   }
@@ -260,7 +295,14 @@ function grokTokenUsage(raw: Record<string, unknown>, helpers: CommonParseRuntim
   if (!usage || typeof raw.inputTokens !== "number") return usage;
   const cache = (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0);
   const input = Math.max(0, raw.inputTokens - cache);
-  return { ...usage, input_tokens: input, total_tokens: input + cache + (usage.output_tokens ?? 0) };
+  const output = usage.output_tokens ?? 0;
+  const reasoning = usage.reasoning_output_tokens ?? 0;
+  const baseTotal = input + cache + output;
+  const separateReasoning =
+    reasoning > 0 &&
+    typeof raw.totalTokens === "number" &&
+    raw.totalTokens === baseTotal + reasoning;
+  return { ...usage, input_tokens: input, total_tokens: separateReasoning ? baseTotal + reasoning : baseTotal };
 }
 
 function isGrokTurnCompletedRecord(record: RawRecord): boolean {
@@ -469,7 +511,9 @@ function parseGrokAssistantRecord(
     }));
   }
 
-  const usage = parsed.grok_usage_from_completion ? undefined : grokTokenUsage(helpers.isObject(parsed.usage) ? parsed.usage : parsed, helpers);
+  const rawUsage = parsed.grok_usage_from_completion ? undefined : grokTokenUsage(helpers.isObject(parsed.usage) ? parsed.usage : parsed, helpers);
+  const effectiveModel = model ?? draft.model;
+  const usage = rawUsage && !rawUsage.model && effectiveModel ? { ...rawUsage, model: effectiveModel } : rawUsage;
   if (usage) {
     fragments.push(helpers.createTokenUsageFragment(context, record, fragments.length, timeKey, usage, undefined, {
       scope: "call",
