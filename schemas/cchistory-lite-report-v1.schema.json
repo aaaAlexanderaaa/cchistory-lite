@@ -34,7 +34,9 @@
         "start_date": { "type": "string" },
         "end_date": { "type": "string" },
         "total_days": { "type": "integer", "minimum": 0 },
-        "clamped_to_max_year": { "type": "boolean" }
+        "clamped_to_max_year": { "type": "boolean" },
+        "calendar_start_date": { "type": "string" },
+        "calendar_end_date": { "type": "string" }
       }
     },
     "scope": {

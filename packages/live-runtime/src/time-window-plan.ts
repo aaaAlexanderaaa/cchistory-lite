@@ -125,14 +125,43 @@ async function buildConservativeFileFamilies(
       if (cur !== key) parent.set(key, cur);
       return cur;
     };
-    const knownKeys = new Set(
-      inspected.filter((m) => m.sessionKeyState === "known").map((m) => m.sessionKey),
-    );
+    const expectedPrefix = `sess:${source.platform}:`;
+    const knownKeys = new Set<string>();
+    const exactKeyLookup = new Map<string, string>();
     for (const meta of inspected) {
-      if (meta.sessionKeyState === "known" && meta.forkParentKey && knownKeys.has(meta.forkParentKey)) {
-        const a = rootOf(meta.sessionKey);
-        const b = rootOf(meta.forkParentKey);
-        if (a !== b) parent.set(a, b);
+      if (meta.sessionKeyState !== "known") continue;
+      knownKeys.add(meta.sessionKey);
+      exactKeyLookup.set(meta.sessionKey, meta.sessionKey);
+      const canonical = meta.sessionKey.startsWith(expectedPrefix)
+        ? meta.sessionKey
+        : `${expectedPrefix}${meta.sessionKey}`;
+      const native = canonical.startsWith(expectedPrefix)
+        ? canonical.slice(expectedPrefix.length)
+        : meta.sessionKey;
+      exactKeyLookup.set(canonical, meta.sessionKey);
+      exactKeyLookup.set(native, meta.sessionKey);
+    }
+    const union = (left: string, right: string) => {
+      const a = rootOf(left);
+      const b = rootOf(right);
+      if (a !== b) parent.set(a, b);
+    };
+    for (const meta of inspected) {
+      if (meta.sessionKeyState !== "known") continue;
+      if (meta.forkParentKey && knownKeys.has(meta.forkParentKey)) {
+        union(meta.sessionKey, meta.forkParentKey);
+      }
+      for (const relRef of meta.relatedSessionRefs ?? []) {
+        const directMatch = exactKeyLookup.get(relRef);
+        if (directMatch) {
+          if (directMatch !== meta.sessionKey) union(meta.sessionKey, directMatch);
+          continue;
+        }
+        for (const candidateKey of knownKeys) {
+          if (candidateKey !== meta.sessionKey && sessionRefMatchesGroup(relRef, candidateKey, source)) {
+            union(meta.sessionKey, candidateKey);
+          }
+        }
       }
     }
     const grouped = new Map<string, string[]>();
@@ -147,4 +176,26 @@ async function buildConservativeFileFamilies(
   }
 
   return files.map((filePath) => [filePath]);
+}
+
+export function sessionRefMatchesGroup(ref: string, groupKey: string, source: SourceDefinition): boolean {
+  const expected = `sess:${source.platform}:`;
+  const canonicalGroup = groupKey.startsWith(expected) ? groupKey : `${expected}${groupKey}`;
+  const nativeGroup = canonicalGroup.startsWith(expected) ? canonicalGroup.slice(expected.length) : groupKey;
+  if (
+    ref === groupKey ||
+    ref === canonicalGroup ||
+    ref === nativeGroup ||
+    ref.endsWith(`:${groupKey}`) ||
+    ref.endsWith(`:${nativeGroup}`) ||
+    groupKey.endsWith(`:${ref}`)
+  ) {
+    return true;
+  }
+  if (ref.startsWith("sess:")) {
+    if (!ref.startsWith(expected) || ref.length <= expected.length) return false;
+    const nativeRef = ref.slice(expected.length);
+    return canonicalGroup.startsWith(ref) || nativeGroup.startsWith(nativeRef);
+  }
+  return ref.length > 0 && (nativeGroup.startsWith(ref) || groupKey.startsWith(ref));
 }

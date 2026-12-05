@@ -114,6 +114,7 @@ export {
   dayKeyToUtcDayNumber,
   formatExecutionRoleLabel,
   isValidDayKey,
+  mergeReadStatuses,
   mergeUsageSourcesToRows,
   parseUsageDigestInput,
   shiftCalendarWindow,

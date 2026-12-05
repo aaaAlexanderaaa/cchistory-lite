@@ -298,3 +298,96 @@ test("time-window archive pruning skips old JSONL archives, keeps forks and back
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("time-window archive pruning retains older Pi delegated child transcripts alongside recent parent", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cchistory-tw-pi-"));
+  try {
+    const sessionsDir = path.join(root, ".pi/agent/sessions/bucket");
+    const childDir = path.join(sessionsDir, "2026-12-01T09-00-00_pi-usage-parent/run/run-0");
+    await mkdir(childDir, { recursive: true });
+
+    const oldDate = new Date("2026-09-01T09:00:00.000Z");
+    const recentDate = new Date("2026-12-01T09:00:00.000Z");
+    const afterMs = Date.parse("2026-11-15T00:00:00.000Z");
+
+    const parentFile = path.join(sessionsDir, "2026-12-01T09-00-00_pi-usage-parent.jsonl");
+    await writeFile(
+      parentFile,
+      [
+        JSON.stringify({ timestamp: "2026-12-01T09:00:00Z", type: "session", version: 1, id: "pi-usage-parent", cwd: "/workspace/pi" }),
+        JSON.stringify({ timestamp: "2026-12-01T09:00:01Z", type: "message", id: "q", message: { role: "user", content: "Check attached fixture." } }),
+        JSON.stringify({ timestamp: "2026-12-01T09:00:02Z", type: "message", id: "a", message: { role: "assistant", model: "gpt-5", content: "Checking.", usage: { input: 15, output: 5 } } }),
+        JSON.stringify({
+          timestamp: "2026-12-01T09:00:03Z",
+          type: "message",
+          id: "result",
+          message: {
+            role: "toolResult",
+            toolName: "subagent",
+            content: "Finished.",
+            usage: { input: 18, output: 2, cost: { total: 1 } },
+            details: { results: [{ sessionFile: "/original/sessions/bucket/2026-12-01T09-00-00_pi-usage-parent/run/run-0/session.jsonl" }] },
+          },
+        }),
+      ].join("\n") + "\n",
+    );
+    await utimes(parentFile, recentDate, recentDate);
+
+    // Older delegated child transcript must stay grouped with its recent parent for tool-result deduction.
+    const childFile = path.join(childDir, "session.jsonl");
+    await writeFile(
+      childFile,
+      [
+        JSON.stringify({
+          timestamp: "2026-09-01T09:00:00Z",
+          type: "session",
+          version: 1,
+          id: "pi-usage-child",
+          cwd: "/workspace/pi",
+          parentSession: "/original/sessions/bucket/2026-12-01T09-00-00_pi-usage-parent.jsonl",
+        }),
+        JSON.stringify({ timestamp: "2026-09-01T09:00:01Z", type: "message", id: "x", message: { role: "assistant", model: "gpt-5-mini", content: "Ready.", usage: { input: 8, output: 2, cost: { total: 0.25 } } } }),
+      ].join("\n") + "\n",
+    );
+    await utimes(childFile, oldDate, oldDate);
+
+    // Unrelated old Pi transcript should still be pruned.
+    const unrelatedOld = path.join(sessionsDir, "2026-09-01T08-00-00_pi-unrelated-old.jsonl");
+    await writeFile(
+      unrelatedOld,
+      [
+        JSON.stringify({ timestamp: "2026-09-01T08:00:00Z", type: "session", version: 1, id: "pi-unrelated-old", cwd: "/workspace/pi" }),
+        JSON.stringify({ timestamp: "2026-09-01T08:00:01Z", type: "message", id: "u", message: { role: "assistant", model: "gpt-5", content: "Old.", usage: { input: 50, output: 10 } } }),
+      ].join("\n") + "\n",
+    );
+    await utimes(unrelatedOld, oldDate, oldDate);
+
+    const piRoot = path.join(root, ".pi/agent/sessions");
+    const [full, pruned] = await Promise.all([
+      scanLiteHistory({
+        homeDir: root,
+        sourceRefs: ["pi"],
+        sourceRoots: [{ sourceRef: "pi", baseDir: piRoot }],
+        safeMode: true,
+        contextMode: "none",
+        scanGuard: { profile: "light", bypass: true },
+      }),
+      scanLiteHistory({
+        homeDir: root,
+        sourceRefs: ["pi"],
+        sourceRoots: [{ sourceRef: "pi", baseDir: piRoot }],
+        safeMode: true,
+        contextMode: "none",
+        activityAfterMs: afterMs,
+        scanGuard: { profile: "light", bypass: true },
+      }),
+    ]);
+
+    assert.equal(pruned.timeWindowPrunedFiles, 1, "only unrelated old Pi transcript should be pruned");
+    const filters = { after_ts: afterMs, now_ms: Date.parse("2026-12-05T00:00:00.000Z") };
+    assert.equal(full.getUsageBreakdown({ filters }).overview.total_tokens, 30);
+    assert.equal(pruned.getUsageBreakdown({ filters }).overview.total_tokens, 30);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

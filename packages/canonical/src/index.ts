@@ -250,7 +250,7 @@ export { summarizeDirectoryScope } from "./directory-scope.js";
 export { selectSampleSessions } from "./query.js";
 export { buildConversationEvidence, readConversationEvidence, prepareConversationEvidence, searchConversationEvidence, validateEvidenceBudget,
   EvidenceCursorError, DEFAULT_EVIDENCE_CHARS, MAX_EVIDENCE_CHARS } from "./conversation-evidence.js";
-export { summarizeReadStatus } from "./read-status.js";
+export { mergeReadStatuses, summarizeReadStatus } from "./read-status.js";
 export {
   FORMAT_DRIFT_MIN_RECORDS_FOR_RATIO,
   FORMAT_DRIFT_MIN_SESSIONS_FOR_ZERO_TOKENS,

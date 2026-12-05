@@ -515,3 +515,197 @@ test("buildUsageAuditReport handles empty windows cleanly without throwing", () 
   assert.equal(reportEn.lang, "en");
   assert.match(reportEn.narrative.headline, /No recorded model calls/u);
 });
+
+test("sanitizeDigestMerge strips paths in default mode and anonymizes host/origin in merge warnings", () => {
+  const breakdown = sampleBreakdown();
+  breakdown.digest_merge = {
+    included_local: false,
+    digest_file_count: 1,
+    host_ids: ["secret-host.internal"],
+    total_input_sessions: 1,
+    retained_sessions: 1,
+    deduped_overlapping_sessions: 0,
+    external_flat_entry_count: 0,
+    sources: [
+      {
+        label: "secret-host.internal (/Users/alice/private-backups/q4)",
+        file_path: "/Users/alice/private-backups/q4/digest.json.gz",
+        host_id: "secret-host.internal",
+        origin_label: "/Users/alice/private-backups/q4",
+        session_count: 1,
+        event_count: 2,
+        deduped_session_count: 0,
+        warnings: ["Source scan reported read_status=partial (2 warnings/errors)."],
+      },
+    ],
+    warnings: [
+      "secret-host.internal (/Users/alice/private-backups/q4): Source scan reported read_status=partial (2 warnings/errors).",
+      "Extra note for secret-host.internal from /Users/alice/private-backups/q4/digest.json.gz",
+    ],
+  };
+
+  const baseStatus = {
+    status: "partial" as const,
+    reasons: ["source_error"],
+    source_error_count: 2,
+    loss_warning_count: 0,
+    unknown_directory_sessions: 0,
+    projection_issue_count: 0,
+  };
+
+  const normal = buildUsageAuditReport({ breakdown, calendars: {}, read_status: baseStatus });
+  const normalJson = JSON.stringify(normal);
+  assert.equal(normalJson.includes("/Users/alice"), false, "default report must remain path-free");
+  assert.equal(normal.scope.digest_merge?.sources[0]?.label, "secret-host.internal (q4)");
+  assert.equal(
+    normal.scope.digest_merge?.warnings[0],
+    "secret-host.internal (q4): Source scan reported read_status=partial (2 warnings/errors).",
+  );
+  assert.match(normal.scope.digest_merge?.warnings[1] ?? "", /digest\.json\.gz/u);
+
+  const anon = buildUsageAuditReport({ breakdown, calendars: {}, read_status: baseStatus, anonymize: true });
+  const anonJson = JSON.stringify(anon);
+  assert.equal(anonJson.includes("secret-host.internal"), false, "hostname must not leak when anonymized");
+  assert.equal(anonJson.includes("/Users/alice"), false, "origin path must not leak when anonymized");
+  assert.equal(anonJson.includes("private-backups"), false);
+  assert.match(anon.scope.digest_merge?.warnings[0] ?? "", /read_status=partial \(2 warnings\/errors\)/u);
+  assert.equal(anon.scope.digest_merge?.warnings.length, 2);
+});
+
+test("buildUsageAuditReport separates full reporting period from clamped 366-day calendar window", () => {
+  const breakdown = sampleBreakdown();
+  breakdown.effective_after_date = undefined;
+  breakdown.effective_before_date = undefined;
+  breakdown.overview.total_tokens = 374;
+  breakdown.overview.usage_event_count = 2;
+  breakdown.overview.total_turns = 2;
+  breakdown.overview.cost = {
+    ...breakdown.overview.cost!,
+    adjusted_cost_usd: 1.0,
+    list_cost_usd: 1.2,
+  };
+  breakdown.by_time = {
+    generated_at: "2026-12-01T12:00:00.000Z",
+    dimension: "day",
+    rows: [
+      {
+        dimension: "day",
+        key: "2024-06-01",
+        label: "2024-06-01",
+        turn_count: 1,
+        turns_with_token_usage: 1,
+        turn_coverage_ratio: 1,
+        turns_with_primary_model: 1,
+        usage_event_count: 1,
+        total_input_tokens: 100,
+        total_cache_read_input_tokens: 50,
+        total_cache_creation_input_tokens: 0,
+        total_cached_input_tokens: 50,
+        total_output_tokens: 37,
+        total_reasoning_output_tokens: 0,
+        total_tokens: 187,
+        cost: { ...breakdown.overview.cost!, adjusted_cost_usd: 0.4, list_cost_usd: 0.5 },
+      },
+      {
+        dimension: "day",
+        key: "2026-12-01",
+        label: "2026-12-01",
+        turn_count: 1,
+        turns_with_token_usage: 1,
+        turn_coverage_ratio: 1,
+        turns_with_primary_model: 1,
+        usage_event_count: 1,
+        total_input_tokens: 100,
+        total_cache_read_input_tokens: 50,
+        total_cache_creation_input_tokens: 0,
+        total_cached_input_tokens: 50,
+        total_output_tokens: 37,
+        total_reasoning_output_tokens: 0,
+        total_tokens: 187,
+        cost: { ...breakdown.overview.cost!, adjusted_cost_usd: 0.6, list_cost_usd: 0.7 },
+      },
+    ],
+  };
+
+  const clampedCalendar = buildUsageCalendar({
+    rows: [
+      sampleRow({
+        day: "2024-06-01",
+        month: "2024-06",
+        timestamp_ms: Date.parse("2024-06-01T10:00:00.000Z"),
+        created_at: "2024-06-01T10:00:00.000Z",
+        input_tokens: 100,
+        cache_read_input_tokens: 50,
+        cache_creation_input_tokens: 0,
+        cached_input_tokens: 50,
+        output_tokens: 37,
+        non_reasoning_output_tokens: 37,
+        billable_output_tokens: 37,
+        total_tokens: 187,
+      }),
+      sampleRow({
+        day: "2026-12-01",
+        month: "2026-12",
+        timestamp_ms: Date.parse("2026-12-01T10:00:00.000Z"),
+        created_at: "2026-12-01T10:00:00.000Z",
+        input_tokens: 100,
+        cache_read_input_tokens: 50,
+        cache_creation_input_tokens: 0,
+        cached_input_tokens: 50,
+        output_tokens: 37,
+        non_reasoning_output_tokens: 37,
+        billable_output_tokens: 37,
+        total_tokens: 187,
+      }),
+    ],
+    filters: { timezone: "UTC" },
+    metric: "adjusted_cost",
+    colorBy: "source",
+    nowMs: Date.parse("2026-12-05T12:00:00.000Z"),
+  });
+
+  const report = buildUsageAuditReport({
+    breakdown,
+    calendars: { source: clampedCalendar },
+    read_status: {
+      status: "no_known_gaps",
+      reasons: [],
+      source_error_count: 0,
+      loss_warning_count: 0,
+      unknown_directory_sessions: 0,
+      projection_issue_count: 0,
+    },
+  });
+
+  assert.equal(report.period.start_date, "2024-06-01");
+  assert.equal(report.period.end_date, "2026-12-01");
+  assert.equal(report.period.total_days, 914);
+  assert.equal(report.period.clamped_to_max_year, true);
+  assert.equal(report.period.calendar_start_date, "2025-12-01");
+  assert.equal(report.period.calendar_end_date, "2026-12-01");
+  assert.equal(report.overview.highlights.active_days, 2);
+  assert.equal(report.overview.highlights.total_days, 914);
+  assert.equal(report.monthly_trend.length, 2);
+  assert.equal(report.monthly_trend.reduce((sum, p) => sum + p.total_tokens, 0), 374);
+  assert.match(report.monthly_trend[0]!.label, /24\//u);
+  assert.match(report.narrative.lead, /2024-06-01 至 2026-12-01/u);
+  assert.match(report.narrative.lead, /374 tokens/u);
+  assert.match(report.narrative.rhythm_note, /2025-12-01 至 2026-12-01/u);
+
+  const reportEn = buildUsageAuditReport({
+    breakdown,
+    calendars: { source: clampedCalendar },
+    lang: "en",
+    read_status: {
+      status: "no_known_gaps",
+      reasons: [],
+      source_error_count: 0,
+      loss_warning_count: 0,
+      unknown_directory_sessions: 0,
+      projection_issue_count: 0,
+    },
+  });
+  assert.match(reportEn.narrative.lead, /2024-06-01 to 2026-12-01/u);
+  assert.match(reportEn.narrative.rhythm_note, /2025-12-01 to 2026-12-01/u);
+  assert.match(reportEn.monthly_trend[0]!.label, /'24/u);
+});

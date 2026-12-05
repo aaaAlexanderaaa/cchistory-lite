@@ -217,21 +217,90 @@ export function sanitizeDigestMerge(
   merge: UsageDigestMergeSummary,
   anon: DeterministicAnonymizer,
 ): UsageDigestMergeSummary {
+  const replacements: Array<[string, string]> = [];
+  const sourceWarningOriginals = new Set<string>();
+  const registerReplacement = (raw: string | undefined, safe: string | undefined) => {
+    const trimmed = raw?.trim();
+    if (!trimmed || !safe || trimmed === safe) return;
+    replacements.push([trimmed, safe]);
+  };
+
+  const preparedSources = merge.sources.map((src) => {
+    const { file_path: rawFilePath, ...rest } = src;
+    const safeHost = anon.host(src.host_id) ?? sanitizeLabel(src.host_id);
+    const safeOrigin = src.origin_label ? (anon.host(src.origin_label) ?? sanitizeLabel(src.origin_label)) : undefined;
+    const isLocalLabel = src.label === `local (${src.host_id})`;
+    const isHostOriginLabel = Boolean(src.origin_label && src.label === `${src.host_id} (${src.origin_label})`);
+    let safeLabel: string;
+    if (anon.enabled) {
+      if (isLocalLabel) safeLabel = `local (${safeHost})`;
+      else if (safeOrigin && safeOrigin !== safeHost) safeLabel = `${safeHost} (${safeOrigin})`;
+      else safeLabel = safeHost;
+    } else if (isLocalLabel) {
+      safeLabel = `local (${safeHost})`;
+    } else if (isHostOriginLabel && safeOrigin) {
+      safeLabel = `${safeHost} (${safeOrigin})`;
+    } else {
+      safeLabel = sanitizeLabel(src.label);
+    }
+
+    registerReplacement(src.label, safeLabel);
+    if (rawFilePath) registerReplacement(rawFilePath, basenameLabel(rawFilePath));
+    if (src.origin_label && safeOrigin) registerReplacement(src.origin_label, safeOrigin);
+    registerReplacement(src.host_id, safeHost);
+
+    for (const warning of src.warnings) {
+      sourceWarningOriginals.add(`${src.label}: ${warning}`);
+    }
+    return { rest, rawWarnings: src.warnings, safeLabel, safeHost, safeOrigin };
+  });
+
+  replacements.sort((a, b) => b[0].length - a[0].length);
+  const sanitizeWarningText = (raw: string): string => {
+    let text = raw.replace(/[\r\n\t]+/gu, " ").trim();
+    for (const [from, to] of replacements) {
+      if (text.includes(from)) text = text.split(from).join(to);
+    }
+    return stripInlineAbsolutePaths(text);
+  };
+
+  const sanitizedSources = preparedSources.map(({ rest, rawWarnings, safeLabel, safeHost, safeOrigin }) => ({
+    ...rest,
+    label: stripInlineAbsolutePaths(safeLabel),
+    host_id: safeHost,
+    ...(safeOrigin ? { origin_label: safeOrigin } : {}),
+    warnings: rawWarnings.map((warning) => sanitizeWarningText(warning)),
+  }));
+
+  const rebuiltWarnings: string[] = [];
+  for (const src of sanitizedSources) {
+    for (const warning of src.warnings) {
+      rebuiltWarnings.push(`${src.label}: ${warning}`);
+    }
+  }
+  for (const rawWarning of merge.warnings) {
+    if (sourceWarningOriginals.has(rawWarning)) continue;
+    const cleaned = sanitizeWarningText(rawWarning);
+    if (cleaned) rebuiltWarnings.push(cleaned);
+  }
+
   return {
     ...merge,
-    host_ids: merge.host_ids.map((host) => anon.host(host) ?? host),
-    sources: merge.sources.map((src) => {
-      const { file_path: _omittedPath, ...rest } = src;
-      const safeHost = anon.host(src.host_id) ?? src.host_id;
-      const safeOrigin = src.origin_label ? anon.host(src.origin_label) ?? src.origin_label : undefined;
-      return {
-        ...rest,
-        label: anon.enabled ? safeHost : sanitizeLabel(src.label),
-        host_id: safeHost,
-        ...(safeOrigin ? { origin_label: safeOrigin } : {}),
-      };
-    }),
+    host_ids: merge.host_ids.map((host) => anon.host(host) ?? sanitizeLabel(host)),
+    sources: sanitizedSources,
+    warnings: rebuiltWarnings,
   };
+}
+
+function stripInlineAbsolutePaths(text: string): string {
+  return text
+    .replace(/(^|[\s(:,'"`])([A-Za-z]:[\\/][^\s):,'"`]+)/gu, (_, prefix: string, rawPath: string) => {
+      return `${prefix}${basenameLabel(rawPath)}`;
+    })
+    .replace(
+      /(^|[\s(:,'"`])(\/(?:Users|home|private|var|tmp|opt|etc|Volumes|mnt|root|srv|Library|Applications)\/[^\s):,'"`]+)/gu,
+      (_, prefix: string, rawPath: string) => `${prefix}${basenameLabel(rawPath)}`,
+    );
 }
 
 export function sanitizeLabel(raw: string): string {

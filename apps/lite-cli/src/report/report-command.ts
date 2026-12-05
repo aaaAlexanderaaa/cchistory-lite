@@ -58,7 +58,22 @@ export interface ReportCommandDeps {
     outputPath: string,
     snapshot: LiveHistorySnapshot | undefined,
     homeDir: string | undefined,
+    extraSourceRoots?: readonly string[],
   ) => Promise<void>;
+}
+
+export function resolveReportDefaultSince(input: {
+  allTime: boolean;
+  sinceRaw?: string;
+  startRaw?: string;
+  fromRaw?: string;
+  endRaw?: string;
+  toRaw?: string;
+}): string | undefined {
+  const hasExplicitRange = Boolean(
+    input.allTime || input.sinceRaw || input.startRaw || input.fromRaw || input.endRaw || input.toRaw,
+  );
+  return hasExplicitRange ? input.sinceRaw : "year";
 }
 
 export interface ParsedReportArgs extends ParsedStatsArgs {
@@ -185,8 +200,14 @@ export async function runReportCommand(options: {
   let afterDate: string | undefined;
   let beforeDate: string | undefined;
 
-  const hasExplicitRange = Boolean(allTime || sinceRaw || startRaw || fromRaw || endRaw || toRaw);
-  const effectiveSince = hasExplicitRange ? sinceRaw : "year";
+  const effectiveSince = resolveReportDefaultSince({
+    allTime,
+    sinceRaw,
+    startRaw,
+    fromRaw,
+    endRaw,
+    toRaw,
+  });
 
   if (effectiveSince) {
     try {
@@ -280,16 +301,9 @@ export async function runReportCommand(options: {
       })
     : undefined;
 
-  const readStatus: ReadStatus = snapshot
-    ? snapshot.getReadStatus(directoryScope)
-    : {
-        status: "no_known_gaps",
-        reasons: [],
-        source_error_count: 0,
-        loss_warning_count: 0,
-        unknown_directory_sessions: 0,
-        projection_issue_count: 0,
-      };
+  const readStatus: ReadStatus = dataset
+    ? dataset.getReadStatus(noLocal ? undefined : directoryScope)
+    : snapshot!.getReadStatus(directoryScope);
 
   const report = buildUsageAuditReport({
     breakdown,

@@ -30,7 +30,7 @@ import {
   prepareQueryRequest,
   prepareQuerySnapshot,
 } from "./query.js";
-import { runReportCommand } from "./report/report-command.js";
+import { resolveReportDefaultSince, runReportCommand } from "./report/report-command.js";
 import { runStatsCommand } from "./stats-command.js";
 import { runTraceCommand } from "./trace-command.js";
 import { VERSION } from "./version.js";
@@ -229,13 +229,21 @@ export async function runShowWithContext(parsed: ParsedArgs, io: LiteCliIo, json
 
 export function resolveStatsScanActivityAfterMs(parsed: ParsedArgs, io: LiteCliIo): number | undefined {
   if (parsed.command !== "stats" && parsed.command !== "report") return undefined;
-  if (parsed.command === "report" && parsed.booleans.has("all-time")) return undefined;
+  const allTime = parsed.booleans.has("all-time");
+  if (parsed.command === "report" && allTime) return undefined;
   if (values(parsed, "project").length > 0 || values(parsed, "session").length > 0) return undefined;
   const sinceRaw = parsed.values.get("since")?.at(-1);
   const startRaw = parsed.values.get("start")?.at(-1);
   const fromRaw = parsed.values.get("from")?.at(-1);
+  const endRaw = parsed.values.get("end")?.at(-1);
+  const toRaw = parsed.values.get("to")?.at(-1);
   if (startRaw && fromRaw && startRaw.trim() !== fromRaw.trim()) return undefined;
-  const effectiveRaw = startRaw ?? fromRaw ?? sinceRaw ?? (parsed.command === "report" ? "year" : undefined);
+  if (endRaw && toRaw && endRaw.trim() !== toRaw.trim()) return undefined;
+  const effectiveSince =
+    parsed.command === "report"
+      ? resolveReportDefaultSince({ allTime, sinceRaw, startRaw, fromRaw, endRaw, toRaw })
+      : sinceRaw;
+  const effectiveRaw = startRaw ?? fromRaw ?? effectiveSince;
   if (!effectiveRaw) return undefined;
   const explicitWeekMode = parsed.values.get("week-mode")?.at(-1);
   if (
@@ -268,6 +276,18 @@ export function resolveStatsScanActivityAfterMs(parsed: ParsedArgs, io: LiteCliI
   }
 }
 
+function createExportDestinationGuard(parsed: ParsedArgs, io: LiteCliIo) {
+  return async (
+    outputPath: string,
+    snapshot: LiveHistorySnapshot | undefined,
+    homeDir: string | undefined,
+    extraSourceRoots: readonly string[] = [],
+  ): Promise<void> => {
+    const cliSourceRoots = values(parsed, "source-root").map((entry) => parseSourceRoot(entry, io.cwd).baseDir);
+    await assertSafeExportDestination(outputPath, snapshot, homeDir, [...cliSourceRoots, ...extraSourceRoots]);
+  };
+}
+
 export async function runReport(
   parsed: ParsedArgs,
   snapshot: LiveHistorySnapshot | undefined,
@@ -284,7 +304,7 @@ export async function runReport(
       UsageError,
       requireSource,
       requireProject,
-      assertSafeExportDestination,
+      assertSafeExportDestination: createExportDestinationGuard(parsed, io),
     },
   });
 }
@@ -301,7 +321,7 @@ export async function runStats(parsed: ParsedArgs, snapshot: LiveHistorySnapshot
       requireSource,
       requireProject,
       requireSession,
-      assertSafeExportDestination,
+      assertSafeExportDestination: createExportDestinationGuard(parsed, io),
       renderMeta: styleMeta,
       renderDashRow: styleDashRow,
       emitOutput: output,

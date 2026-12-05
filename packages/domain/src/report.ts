@@ -174,6 +174,8 @@ export interface UsageAuditReportPayload {
     end_date: string;
     total_days: number;
     clamped_to_max_year: boolean;
+    calendar_start_date?: string;
+    calendar_end_date?: string;
   };
   scope: ReportScopeSummary;
   narrative: ReportNarrativeSummary;

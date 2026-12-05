@@ -55,6 +55,17 @@ export function buildDataChapters(report: UsageAuditReportPayload, t: ReportUiSt
   const shownCount = Math.min(5, initialRows.length);
   const ssrFooterText = `${t.client.showingOf[0]}${shownCount}${t.client.showingOf[1]}${initialRows.length}${t.client.showingOf[2]}`;
 
+  const primaryCalendar =
+    report.calendars.source ??
+    report.calendars.model ??
+    report.calendars.project ??
+    Object.values(report.calendars)[0];
+  const calRangeNote =
+    report.period.clamped_to_max_year && report.period.calendar_start_date && report.period.calendar_end_date
+      ? `<p class="figure-caption">${escapeHtml(`${t.sideClamped} (${report.period.calendar_start_date} → ${report.period.calendar_end_date})`)}</p>`
+      : "";
+  const calActiveDays = primaryCalendar?.highlights.active_days ?? overview.highlights.active_days;
+
   return `
   <section class="chapter" id="rhythm">
     <div class="story-row">
@@ -73,8 +84,9 @@ export function buildDataChapters(report: UsageAuditReportPayload, t: ReportUiSt
             <h3 class="figure-title">${escapeHtml(t.calTitle)}</h3>
             <div id="cal-by-pills" class="pill-group" role="tablist" aria-label="${escapeHtml(t.calTitle)}">${calPillsHtml}</div>
           </div>
+          ${calRangeNote}
           <div class="cal-scroll">
-            <div id="cal-canvas"><p class="figure-caption">${escapeHtml(t.calNoJs(overview.highlights.active_days))}</p></div>
+            <div id="cal-canvas"><p class="figure-caption">${escapeHtml(t.calNoJs(calActiveDays))}</p></div>
           </div>
           <div id="cal-legend" class="cal-legend"></div>
         </article>

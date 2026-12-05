@@ -187,7 +187,11 @@ function buildMastheadSidenote(report: UsageAuditReportPayload, t: ReportUiStrin
   notes.push(`<span class="sidenote-title">${escapeHtml(t.sideMethodTitle)}</span>`);
   notes.push(`<p>${escapeHtml(report.anonymized ? t.sideMethodAnon : t.sideMethodDefault)}</p>`);
   if (period.clamped_to_max_year) {
-    notes.push(`<p>${escapeHtml(t.sideClamped)}</p>`);
+    const calWindow =
+      period.calendar_start_date && period.calendar_end_date
+        ? ` (${period.calendar_start_date} → ${period.calendar_end_date})`
+        : "";
+    notes.push(`<p>${escapeHtml(`${t.sideClamped}${calWindow}`)}</p>`);
   }
   if (scope.applied_rule_names.length > 0) {
     notes.push(`<p>${escapeHtml(t.sideRulesPrefix)}${escapeHtml(scope.applied_rule_names.slice(0, 3).join(", "))}</p>`);

@@ -7,7 +7,7 @@
 import { lstat, open, realpath, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { LiveHistorySnapshot } from "@cchistory/live-runtime";
+import { resolveLiteSources, type LiveHistorySnapshot } from "@cchistory/live-runtime";
 import { value } from "./cli-args.js";
 import { reportProjectionIssues } from "./cli-terminal.js";
 import {
@@ -54,6 +54,7 @@ export async function assertSafeExportDestination(
   outputPath: string,
   snapshot: LiveHistorySnapshot | undefined,
   homeDir: string | undefined,
+  extraSourceRoots: readonly string[] = [],
 ): Promise<void> {
   assertNotFullStorePath(outputPath);
 
@@ -76,8 +77,16 @@ export async function assertSafeExportDestination(
     throw new UsageError("Lite export cannot write into a Full store path.");
   }
 
-  for (const source of snapshot?.listSources() ?? []) {
-    const sourceRoot = await resolvePathForContainment(path.resolve(source.base_dir));
+  const candidateSourceDirs = new Set<string>();
+  const resolvedSources = snapshot ? snapshot.listSources() : await resolveLiteSources({ homeDir });
+  for (const source of resolvedSources) {
+    candidateSourceDirs.add(path.resolve(source.base_dir));
+  }
+  for (const rootDir of extraSourceRoots) {
+    candidateSourceDirs.add(path.resolve(rootDir));
+  }
+  for (const dir of candidateSourceDirs) {
+    const sourceRoot = await resolvePathForContainment(dir);
     if (isPathWithin(sourceRoot, resolvedOutputPath)) {
       throw new UsageError("Lite export must be written outside native source roots.");
     }

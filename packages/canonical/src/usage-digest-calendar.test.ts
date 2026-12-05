@@ -457,3 +457,82 @@ test("one-hour cache writes, recorded costs and turn granularity survive digest 
   for (const r of secondLoad.rows) addModelUsageToCostBreakdown(roundTripCost, r.model, r, { use_builtin_rules: false });
   assert.ok(Math.abs(roundTripCost.list_cost_usd - 9.99) < 1e-10);
 });
+
+test("re-exporting external authoritative entries preserves identity, agent, 1h cache writes, and source without double counting", () => {
+  const original: UsageDigestV1 = {
+    schema: USAGE_DIGEST_SCHEMA,
+    host_id: "billing-host",
+    collected_at: "2026-12-01T00:00:00Z",
+    entries: [
+      {
+        timestamp: "2026-11-18T10:00:00.000Z",
+        source: "openrouter",
+        source_label: "OpenRouter API",
+        model: "claude-sonnet-4-6",
+        role: "subagent",
+        agent_name: "reviewer",
+        granularity: "turn",
+        session_id: "inv-sess-42",
+        turn_id: "turn-7",
+        input_tokens: 1_000,
+        cache_read_input_tokens: 2_000,
+        cache_creation_input_tokens: 3_000,
+        cache_creation_1h_input_tokens: 1_500,
+        output_tokens: 500,
+        total_tokens: 6_500,
+        reported_cost_usd: 1.0,
+      },
+      {
+        timestamp: "2026-11-18T11:00:00.000Z",
+        source: "openrouter",
+        source_label: "OpenRouter API",
+        model: "claude-sonnet-4-6",
+        input_tokens: 400,
+        output_tokens: 100,
+        total_tokens: 500,
+        reported_cost_usd: 0.25,
+      },
+    ],
+  };
+
+  const loaded = mergeUsageSourcesToRows({ digests: [{ digest: original, filePath: "orig.json" }] });
+  const reExported = buildUsageDigestV1({
+    hostId: "reexport-host",
+    collectedAt: "2026-12-02T00:00:00Z",
+    rows: loaded.rows,
+  });
+
+  assert.equal(reExported.entries?.length, 2);
+  const identified = reExported.entries!.find((entry) => entry.session_id === "inv-sess-42");
+  assert.ok(identified, "explicit session_id must survive re-export");
+  assert.equal(identified.source, "openrouter");
+  assert.equal(identified.source_label, "OpenRouter API");
+  assert.equal(identified.turn_id, "turn-7");
+  assert.equal(identified.agent_name, "reviewer");
+  assert.equal(identified.cache_creation_1h_input_tokens, 1_500);
+
+  const anonymous = reExported.entries!.find((entry) => entry.reported_cost_usd === 0.25);
+  assert.ok(anonymous);
+  assert.equal(anonymous.session_id, undefined, "synthetic ext: session id must not be written back");
+  assert.equal(anonymous.source, "openrouter");
+
+  // Re-reading re-exported digest alone preserves structured fields.
+  const standalone = mergeUsageSourcesToRows({
+    digests: [{ digest: parseUsageDigestInput(reExported), filePath: "reexport.json" }],
+  });
+  const restoredIdentified = standalone.rows.find((row) => row.native_session_id === "inv-sess-42");
+  assert.equal(restoredIdentified?.turn_id, "turn-7");
+  assert.equal(restoredIdentified?.agent_name, "reviewer");
+  assert.equal(restoredIdentified?.cache_creation_1h_input_tokens, 1_500);
+
+  // Merging original and re-exported digests together must deduplicate the $1.00 and $0.25 charges.
+  const combined = mergeUsageSourcesToRows({
+    digests: [
+      { digest: original, filePath: "orig.json" },
+      { digest: parseUsageDigestInput(reExported), filePath: "reexport.json" },
+    ],
+  });
+  const totalCost = combined.rows.reduce((sum, row) => sum + (row.reported_cost_usd ?? 0), 0);
+  assert.equal(combined.rows.length, 2);
+  assert.ok(Math.abs(totalCost - 1.25) < 1e-10, `expected $1.25 after dedup, got $${totalCost}`);
+});

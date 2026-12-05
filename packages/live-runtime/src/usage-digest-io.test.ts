@@ -162,3 +162,67 @@ test("writeUsageDigestFile + loadUsageDigests round-trips gzip and directory loa
     await rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("MergedUsageDataset propagates and merges read_status across local and external digests", async () => {
+  const partialDigest = {
+    schema: "cchistory-lite-usage-digest/v1" as const,
+    host_id: "host-a",
+    collected_at: "2026-12-01T00:00:00Z",
+    read_status: {
+      status: "partial" as const,
+      reasons: ["source_error"],
+      source_error_count: 2,
+      loss_warning_count: 1,
+      unknown_directory_sessions: 0,
+      projection_issue_count: 0,
+    },
+    entries: [
+      {
+        timestamp: "2026-11-18T10:00:00Z",
+        source: "codex",
+        model: "gpt-5",
+        input_tokens: 100,
+        output_tokens: 20,
+        total_tokens: 120,
+      },
+    ],
+  };
+  const unverifiedDigest = {
+    schema: "cchistory-lite-usage-digest/v1" as const,
+    host_id: "host-b",
+    collected_at: "2026-12-01T00:00:00Z",
+    read_status: {
+      status: "unverified" as const,
+      reasons: ["observed_diagnostics"],
+      source_error_count: 0,
+      loss_warning_count: 0,
+      unknown_directory_sessions: 0,
+      projection_issue_count: 0,
+    },
+    entries: [],
+  };
+
+  const digestsOnly = createMergedUsageDataset({
+    digests: [
+      { digest: partialDigest, filePath: "a.json" },
+      { digest: unverifiedDigest, filePath: "b.json" },
+    ],
+  });
+  assert.deepEqual(digestsOnly.getReadStatus(), {
+    status: "partial",
+    reasons: ["source_error", "observed_diagnostics"],
+    source_error_count: 2,
+    loss_warning_count: 1,
+    unknown_directory_sessions: 0,
+    projection_issue_count: 0,
+  });
+
+  const reExported = digestsOnly.buildDigest({
+    hostId: "merged-host",
+    collectedAt: "2026-12-02T00:00:00Z",
+  });
+  assert.equal(reExported.read_status?.status, "partial");
+  assert.equal(reExported.read_status?.source_error_count, 2);
+  assert.equal(reExported.read_status?.loss_warning_count, 1);
+  assert.deepEqual(reExported.read_status?.reasons, ["source_error", "observed_diagnostics"]);
+});

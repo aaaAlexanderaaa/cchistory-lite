@@ -1,8 +1,8 @@
 /**
  * Role: Pure, zero-I/O canonical builder for the prompt-free, share-safe annual
  * and audit report (`cchistory-lite-report/v1`).
- * Out of scope: Privacy/anonymization helpers (report-sanitize.ts), disk I/O,
- * CLI argument parsing, and HTML/CSS rendering.
+ * Out of scope: Period/trend clamping helpers (report-period.ts), privacy/anonymization
+ * helpers (report-sanitize.ts), disk I/O, CLI argument parsing, and HTML/CSS rendering.
  */
 import {
   REPORT_SCHEMA,
@@ -14,7 +14,6 @@ import {
   type ReportCostMix,
   type ReportHourlyPoint,
   type ReportLocale,
-  type ReportMonthlyPoint,
   type UsageAuditReportPayload,
   type UsageBreakdownSnapshot,
   type UsageCalendarColorBy,
@@ -23,6 +22,7 @@ import {
 } from "@cchistory/domain";
 import { UNASSIGNED_PROJECT_KEY } from "./usage.js";
 import { buildReportNarrative } from "./report-narrative.js";
+import { resolveReportPeriodAndTrend } from "./report-period.js";
 import {
   DeterministicAnonymizer,
   basenameLabel,
@@ -34,9 +34,6 @@ import {
   sanitizeInventory,
   sanitizeLabel,
 } from "./report-sanitize.js";
-
-const MONTH_LABELS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
-const MONTH_LABELS_ZH = ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"] as const;
 
 export interface BuildUsageAuditReportInput {
   breakdown: UsageBreakdownSnapshot;
@@ -88,23 +85,15 @@ export function buildUsageAuditReport(input: BuildUsageAuditReportInput): UsageA
   const sanitizedPrimary =
     calendars.source ?? calendars.model ?? calendars.project ?? Object.values(calendars)[0] ?? primaryCalendar;
 
-  const monthlyTrend = buildMonthlyTrend(sanitizedPrimary, breakdown.by_time, lang);
+  const { period, monthlyTrend, highlights } = resolveReportPeriodAndTrend({
+    breakdown,
+    primaryCalendar: sanitizedPrimary,
+    lang,
+  });
   const hourlyProfile = buildHourlyProfile(breakdown);
   const anomalies = sanitizeAnomalies(breakdown.diagnostics?.anomalies ?? [], anon);
   const inventory = input.inventory ? sanitizeInventory(input.inventory, input.startup_resolutions) : undefined;
-
   const costMix = buildCostMix(overview.cost);
-  const highlights = sanitizedPrimary?.highlights ?? {
-    total_days: 0,
-    active_days: 0,
-    active_ratio: 0,
-    longest_streak_days: 0,
-    current_streak_days: 0,
-    avg_per_active_day_tokens: 0,
-    avg_per_active_day_cost_usd: 0,
-    avg_per_calendar_day_tokens: 0,
-    avg_per_calendar_day_cost_usd: 0,
-  };
 
   const scopeHostLabels = byHost.map((row) => row.label);
   const scopeSourceLabels = bySource.map((row) => row.label);
@@ -160,13 +149,6 @@ export function buildUsageAuditReport(input: BuildUsageAuditReportInput): UsageA
     project: byProject,
     host: byHost,
     role: byRole,
-  };
-
-  const period = {
-    start_date: sanitizedPrimary?.start_date ?? breakdown.effective_after_date ?? "",
-    end_date: sanitizedPrimary?.end_date ?? breakdown.effective_before_date ?? "",
-    total_days: highlights.total_days,
-    clamped_to_max_year: sanitizedPrimary?.clamped_to_max_year ?? false,
   };
 
   const narrative = buildReportNarrative({
@@ -256,65 +238,6 @@ function projectRollupRows(
       b.total_tokens - a.total_tokens ||
       a.label.localeCompare(b.label),
   );
-}
-
-function buildMonthlyTrend(
-  calendar: UsageCalendarSnapshot | undefined,
-  byTime: UsageStatsRollup,
-  lang: ReportLocale,
-): ReportMonthlyPoint[] {
-  const monthNames = lang === "zh" ? MONTH_LABELS_ZH : MONTH_LABELS_EN;
-  const labelForMonth = (month: string, fallback: string): string => {
-    const idx = Number(month.slice(5, 7)) - 1;
-    return monthNames[idx] ?? fallback;
-  };
-  if (calendar && calendar.months.length > 0) {
-    const byMonthDays = new Map<string, { hitSum: number; hitCount: number }>();
-    for (const day of calendar.days) {
-      if (!day.in_range || day.call_count === 0 || day.cache_hit_ratio === null) continue;
-      const month = day.date.slice(0, 7);
-      const bucket = byMonthDays.get(month) ?? { hitSum: 0, hitCount: 0 };
-      bucket.hitSum += day.cache_hit_ratio;
-      bucket.hitCount += 1;
-      byMonthDays.set(month, bucket);
-    }
-    return calendar.months.map((m) => {
-      const hitBucket = byMonthDays.get(m.month);
-      return {
-        month: m.month,
-        label: labelForMonth(m.month, m.label),
-        adjusted_cost_usd: roundUsd(m.adjusted_cost_usd),
-        list_cost_usd: roundUsd(m.list_cost_usd),
-        total_tokens: m.total_tokens,
-        call_count: m.call_count,
-        active_days: m.active_days,
-        cache_hit_ratio: hitBucket && hitBucket.hitCount > 0 ? hitBucket.hitSum / hitBucket.hitCount : null,
-      };
-    });
-  }
-  const byMonth = new Map<string, ReportMonthlyPoint>();
-  for (const row of byTime.rows) {
-    const month = row.key.slice(0, 7);
-    if (!/^\d{4}-\d{2}$/u.test(month)) continue;
-    const existing = byMonth.get(month) ?? {
-      month,
-      label: labelForMonth(month, month),
-      adjusted_cost_usd: 0,
-      list_cost_usd: 0,
-      total_tokens: 0,
-      call_count: 0,
-      active_days: 0,
-      cache_hit_ratio: null,
-    };
-    const calls = row.usage_event_count ?? row.turn_count;
-    existing.adjusted_cost_usd = roundUsd(existing.adjusted_cost_usd + (row.cost?.adjusted_cost_usd ?? 0));
-    existing.list_cost_usd = roundUsd(existing.list_cost_usd + (row.cost?.list_cost_usd ?? 0));
-    existing.total_tokens += row.total_tokens;
-    existing.call_count += calls;
-    existing.active_days += calls > 0 ? 1 : 0;
-    byMonth.set(month, existing);
-  }
-  return [...byMonth.values()].sort((a, b) => a.month.localeCompare(b.month));
 }
 
 function buildHourlyProfile(breakdown: UsageBreakdownSnapshot): ReportHourlyPoint[] {

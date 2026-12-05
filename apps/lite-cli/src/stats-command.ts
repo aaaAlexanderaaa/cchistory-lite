@@ -87,6 +87,7 @@ export interface StatsCommandDeps {
     outputPath: string,
     snapshot: LiveHistorySnapshot | undefined,
     homeDir: string | undefined,
+    extraSourceRoots?: readonly string[],
   ) => Promise<void>;
   renderMeta: (line: string) => string;
   renderDashRow: (line: string) => string;
@@ -392,6 +393,8 @@ export async function runStatsCommand(options: {
     throw new UsageError("--no-local requires at least one --digest <file-or-dir>.");
   }
 
+  const homeRaw = parseSingleValue(parsed, "home", UsageError);
+  const effectiveHomeDir = homeRaw ? expandHomePath(homeRaw, io.cwd, io.homeDir) : io.homeDir;
   const exportDigestTarget = parseSingleValue(parsed, "export-digest", UsageError);
   const hostIdOpt = parseSingleValue(parsed, "host-id", UsageError);
   const originLabel = parseSingleValue(parsed, "origin", UsageError);
@@ -649,8 +652,8 @@ export async function runStatsCommand(options: {
       io.stdout(`${JSON.stringify(digest, null, 2)}\n`);
       return;
     }
-    const resolvedDest = expandHomePath(exportDigestTarget, io.cwd, io.homeDir);
-    await assertSafeExportDestination(resolvedDest, snapshot, io.homeDir);
+    const resolvedDest = expandHomePath(exportDigestTarget, io.cwd, effectiveHomeDir);
+    await assertSafeExportDestination(resolvedDest, snapshot, effectiveHomeDir);
     const written = await writeUsageDigestFile(resolvedDest, digest);
     digestExportNotice = `${resolvedDest} (${digest.sessions?.length ?? 0} sessions, ${written.bytes} bytes${written.gzipped ? ", gzip" : ""})`;
     if (jsonMode !== "none") {
@@ -715,8 +718,8 @@ export async function runStatsCommand(options: {
       io.stdout(jsonText);
       return;
     }
-    const resolvedDest = expandHomePath(exportTarget, io.cwd, io.homeDir);
-    await assertSafeExportDestination(resolvedDest, snapshot, io.homeDir);
+    const resolvedDest = expandHomePath(exportTarget, io.cwd, effectiveHomeDir);
+    await assertSafeExportDestination(resolvedDest, snapshot, effectiveHomeDir);
     await writeFile(resolvedDest, jsonText, "utf8");
     if (jsonMode !== "none") {
       io.stderr(`Wrote pricing template to ${resolvedDest}\n`);
@@ -767,7 +770,7 @@ export async function runStatsCommand(options: {
       io.isTTY &&
       process.env.NO_COLOR === undefined &&
       process.env.TERM !== "dumb");
-  const exportNotice = exportTarget && exportTarget !== "-" ? expandHomePath(exportTarget, io.cwd, io.homeDir) : undefined;
+  const exportNotice = exportTarget && exportTarget !== "-" ? expandHomePath(exportTarget, io.cwd, effectiveHomeDir) : undefined;
   const rendered = calendar
     ? renderCalendarStats({
         calendar,

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -324,6 +324,223 @@ test("CLI report enforces zero-store output containment, empty window rendering,
     );
     assert.equal(emptyEnRes.code, 0, emptyEnRes.stderr);
     assert.ok(emptyEnRes.stdout.includes("Nothing recorded in this time window"));
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("CLI --no-local preserves native source-root write protection for report and stats exports", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "cchistory-cli-nolocal-guard-"));
+  try {
+    const fakeHome = path.join(tmp, "home");
+    const defaultCodexDir = path.join(fakeHome, ".codex", "sessions");
+    const customCodexDir = path.join(tmp, "custom-codex");
+    await mkdir(defaultCodexDir, { recursive: true });
+    await mkdir(customCodexDir, { recursive: true });
+
+    const defaultFile = path.join(defaultCodexDir, "existing.jsonl");
+    const customFile = path.join(customCodexDir, "existing.jsonl");
+    await writeFile(defaultFile, '{"keep":"default"}\n', "utf8");
+    await writeFile(customFile, '{"keep":"custom"}\n', "utf8");
+
+    const digestFile = path.join(tmp, "digest.usage.json");
+    await writeFile(
+      digestFile,
+      JSON.stringify({
+        schema: USAGE_DIGEST_SCHEMA,
+        host_id: "remote-box",
+        collected_at: "2026-12-01T00:00:00Z",
+        entries: [
+          {
+            timestamp: "2026-11-20T10:00:00Z",
+            source: "codex",
+            model: "gpt-5",
+            input_tokens: 100,
+            output_tokens: 50,
+            total_tokens: 150,
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const reportJsonRefusal = await runCaptured(
+      ["report", "--no-local", "--digest", digestFile, "--source-root", `codex=${customCodexDir}`, "--json", "--out", customFile],
+      { cwd: tmp, homeDir: fakeHome },
+    );
+    assert.equal(reportJsonRefusal.code, 2);
+    assert.match(reportJsonRefusal.stderr, /outside native source roots/u);
+
+    const reportHtmlRefusal = await runCaptured(
+      ["report", customFile, "--no-local", "--digest", digestFile, "--source-root", `codex=${customCodexDir}`],
+      { cwd: tmp, homeDir: fakeHome },
+    );
+    assert.equal(reportHtmlRefusal.code, 2);
+    assert.match(reportHtmlRefusal.stderr, /outside native source roots/u);
+
+    const defaultRootRefusal = await runCaptured(
+      ["report", "--no-local", "--digest", digestFile, "--home", fakeHome, "--out", defaultFile],
+      { cwd: tmp, homeDir: tmp },
+    );
+    assert.equal(defaultRootRefusal.code, 2);
+    assert.match(defaultRootRefusal.stderr, /outside native source roots/u);
+
+    const statsDigestRefusal = await runCaptured(
+      ["stats", "--no-local", "--digest", digestFile, "--source-root", `codex=${customCodexDir}`, "--export-digest", customFile],
+      { cwd: tmp, homeDir: fakeHome },
+    );
+    assert.equal(statsDigestRefusal.code, 2);
+    assert.match(statsDigestRefusal.stderr, /outside native source roots/u);
+
+    const statsPricingRefusal = await runCaptured(
+      ["stats", "--no-local", "--digest", digestFile, "--home", fakeHome, "--export-pricing", defaultFile],
+      { cwd: tmp, homeDir: tmp },
+    );
+    assert.equal(statsPricingRefusal.code, 2);
+    assert.match(statsPricingRefusal.stderr, /outside native source roots/u);
+
+    assert.equal(await readFile(defaultFile, "utf8"), '{"keep":"default"}\n');
+    assert.equal(await readFile(customFile, "utf8"), '{"keep":"custom"}\n');
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("CLI report --end/--to keeps older archived sessions and --all-time separates full period from calendar window", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "cchistory-cli-report-range-"));
+  try {
+    const codexDir = path.join(tmp, "codex");
+    await mkdir(codexDir, { recursive: true });
+
+    const makeCodexJsonl = (id: string, ts: string) =>
+      [
+        JSON.stringify({ timestamp: ts, type: "session_meta", payload: { id, cwd: "/workspace/demo" } }),
+        JSON.stringify({ timestamp: ts, type: "event_msg", payload: { type: "user_message", message: "hello" } }),
+        JSON.stringify({
+          timestamp: ts,
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              last_token_usage: { input_tokens: 150, output_tokens: 37, total_tokens: 187 },
+              total_token_usage: { input_tokens: 150, output_tokens: 37, total_tokens: 187 },
+            },
+          },
+        }),
+        JSON.stringify({
+          timestamp: ts,
+          type: "response_item",
+          payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "ok" }] },
+        }),
+      ].join("\n") + "\n";
+
+    const oldFile = path.join(codexDir, "old-2024.jsonl");
+    const newFile = path.join(codexDir, "new-2026.jsonl");
+    const oldDate = new Date("2024-06-15T10:00:00.000Z");
+    const newDate = new Date("2026-12-01T10:00:00.000Z");
+    await writeFile(oldFile, makeCodexJsonl("sess-2024", oldDate.toISOString()), "utf8");
+    await writeFile(newFile, makeCodexJsonl("sess-2026", newDate.toISOString()), "utf8");
+    await utimes(oldFile, oldDate, oldDate);
+    await utimes(newFile, newDate, newDate);
+
+    const endOnly = await runCaptured(
+      ["report", "--end", "2025-12-31", "--tz", "UTC", "--json", "--source-root", `codex=${codexDir}`, "--source", "codex"],
+      { cwd: tmp, homeDir: tmp },
+    );
+    assert.equal(endOnly.code, 0, endOnly.stderr);
+    const endPayload = JSON.parse(endOnly.stdout) as UsageAuditReportPayload;
+    assert.equal(endPayload.overview.total_tokens, 187);
+
+    const toOnly = await runCaptured(
+      ["report", "--to", "2025-12-31", "--tz", "UTC", "--json", "--source-root", `codex=${codexDir}`, "--source", "codex"],
+      { cwd: tmp, homeDir: tmp },
+    );
+    assert.equal(toOnly.code, 0, toOnly.stderr);
+    assert.equal((JSON.parse(toOnly.stdout) as UsageAuditReportPayload).overview.total_tokens, 187);
+
+    const allTimeJson = await runCaptured(
+      ["report", "--all-time", "--tz", "UTC", "--json", "--source-root", `codex=${codexDir}`, "--source", "codex"],
+      { cwd: tmp, homeDir: tmp },
+    );
+    assert.equal(allTimeJson.code, 0, allTimeJson.stderr);
+    const allTime = JSON.parse(allTimeJson.stdout) as UsageAuditReportPayload;
+    assert.equal(allTime.overview.total_tokens, 374);
+    assert.equal(allTime.period.start_date, "2024-06-15");
+    assert.equal(allTime.period.end_date, "2026-12-01");
+    assert.equal(allTime.period.clamped_to_max_year, true);
+    assert.equal(allTime.period.calendar_start_date, "2025-12-01");
+    assert.equal(allTime.period.calendar_end_date, "2026-12-01");
+    assert.equal(allTime.overview.highlights.active_days, 2);
+    assert.equal(allTime.monthly_trend.reduce((sum, p) => sum + p.total_tokens, 0), 374);
+    assert.match(allTime.narrative.lead, /2024-06-15 至 2026-12-01/u);
+    assert.match(allTime.narrative.rhythm_note, /2025-12-01 至 2026-12-01/u);
+
+    const allTimeHtml = await runCaptured(
+      ["report", "-", "--all-time", "--tz", "UTC", "--source-root", `codex=${codexDir}`, "--source", "codex"],
+      { cwd: tmp, homeDir: tmp },
+    );
+    assert.equal(allTimeHtml.code, 0, allTimeHtml.stderr);
+    assert.ok(allTimeHtml.stdout.includes("2024-06-15 → 2026-12-01"));
+    assert.ok(allTimeHtml.stdout.includes("2025-12-01 → 2026-12-01"));
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("CLI report propagates digest read_status gaps and sanitizes merge warnings in default and anonymized modes", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "cchistory-cli-report-gaps-"));
+  try {
+    const digestFile = path.join(tmp, "partial.usage.json");
+    await writeFile(
+      digestFile,
+      JSON.stringify({
+        schema: USAGE_DIGEST_SCHEMA,
+        host_id: "prod-worker-09.internal",
+        origin_label: "/Users/secret-owner/backups/worker-09",
+        collected_at: "2026-12-01T00:00:00Z",
+        read_status: {
+          status: "partial",
+          reasons: ["source_error"],
+          source_error_count: 2,
+          loss_warning_count: 0,
+          unknown_directory_sessions: 0,
+          projection_issue_count: 0,
+        },
+        entries: [
+          {
+            timestamp: "2026-11-25T10:00:00Z",
+            source: "codex",
+            model: "gpt-5",
+            input_tokens: 200,
+            output_tokens: 50,
+            total_tokens: 250,
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const anonJson = await runCaptured(
+      ["report", "--no-local", "--digest", digestFile, "--anonymize", "--json"],
+      { cwd: tmp, homeDir: tmp },
+    );
+    assert.equal(anonJson.code, 0, anonJson.stderr);
+    assert.equal(anonJson.stdout.includes("prod-worker-09.internal"), false);
+    assert.equal(anonJson.stdout.includes("/Users/secret-owner"), false);
+    const anonPayload = JSON.parse(anonJson.stdout) as UsageAuditReportPayload;
+    assert.equal(anonPayload.read_status.status, "partial");
+    assert.equal(anonPayload.read_status.source_error_count, 2);
+    assert.deepEqual(anonPayload.read_status.reasons, ["source_error"]);
+    assert.match(anonPayload.scope.digest_merge?.warnings[0] ?? "", /read_status=partial \(2 warnings\/errors\)/u);
+
+    const htmlRes = await runCaptured(
+      ["report", "-", "--no-local", "--digest", digestFile],
+      { cwd: tmp, homeDir: tmp },
+    );
+    assert.equal(htmlRes.code, 0, htmlRes.stderr);
+    assert.ok(htmlRes.stdout.includes('class="notice-banner"'));
+    assert.ok(htmlRes.stdout.includes("2 个来源读取失败"));
+    assert.equal(htmlRes.stdout.includes("/Users/secret-owner"), false);
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

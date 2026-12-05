@@ -148,19 +148,33 @@ export function buildUsageDigestV1(options: BuildUsageDigestOptions): UsageDiges
     // Preserve external authoritative billing rows in `entries[]` so re-exporting a merged
     // digest never downgrades invoice USD into fallback-only session tuples.
     if (row.reported_cost_authoritative === true) {
+      const explicitSessionId = row.native_session_id?.trim();
+      const hasExplicitSessionId =
+        Boolean(explicitSessionId) && !(row.session_id.startsWith("ext:") && explicitSessionId === row.session_id);
+      const hourWrites = nonNeg(row.cache_creation_1h_input_tokens ?? 0);
+      const entrySource =
+        row.source_platform && row.source_platform !== "other"
+          ? row.source_platform
+          : (row.source_id?.trim() || row.source_label?.trim() || "other");
       flatEntries.push({
         ...(ts > 0 ? { timestamp: new Date(ts).toISOString() } : { date: row.day }),
-        source: row.source_platform && row.source_platform !== "other" ? row.source_platform : (row.source_label || "other"),
+        source: entrySource,
         ...(row.source_label ? { source_label: row.source_label } : {}),
         ...(row.host_id ? { host_id: row.host_id } : {}),
         model: row.model,
         ...(row.project_label && row.project_label !== "Unassigned" ? { project: row.project_label } : {}),
         ...(row.project_repo_remote ? { repo_remote: row.project_repo_remote } : {}),
         ...(row.execution_role && row.execution_role !== "main" ? { role: row.execution_role } : {}),
+        ...(row.agent_name?.trim() ? { agent_name: row.agent_name.trim() } : {}),
         ...(row.usage_scope ? { granularity: row.usage_scope } : {}),
+        ...(hasExplicitSessionId ? { session_id: explicitSessionId } : {}),
+        ...(row.turn_id !== null && row.turn_id !== undefined ? { turn_id: row.turn_id } : {}),
         input_tokens: row.input_tokens,
         cache_read_input_tokens: row.cache_read_input_tokens,
         cache_creation_input_tokens: row.cache_creation_input_tokens,
+        ...(hourWrites > 0
+          ? { cache_creation_1h_input_tokens: Math.min(row.cache_creation_input_tokens, hourWrites) }
+          : {}),
         output_tokens: row.output_tokens,
         reasoning_output_tokens: row.reasoning_output_tokens,
         total_tokens: row.total_tokens,

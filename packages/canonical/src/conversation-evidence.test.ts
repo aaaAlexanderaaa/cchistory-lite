@@ -4,7 +4,7 @@ import test from "node:test";
 import type { ConversationEvidence } from "@cchistory/domain";
 import { readConversationEvidence, prepareConversationEvidence, searchConversationEvidence, EvidenceCursorError, validateEvidenceBudget } from "./conversation-evidence.js";
 import { auditProjectionConsistency } from "./projection-audit.js";
-import { summarizeReadStatus } from "./read-status.js";
+import { mergeReadStatuses, summarizeReadStatus } from "./read-status.js";
 
 const records = (await readFile(new URL("../../../mock_data/fixtures/agent-evidence/parent.jsonl", import.meta.url), "utf8")).trim().split("\n").map(line => JSON.parse(line));
 const messages: ConversationEvidence[] = records.filter(r => r.payload.type === "message").map((record, index) => ({
@@ -106,4 +106,55 @@ test("limited scans and observed diagnostics cannot report no known gaps", () =>
   assert.equal(summarizeReadStatus({ ...input, observedDiagnostics: true }).status, "unverified");
   assert.equal(summarizeReadStatus({ ...input, unknownDirectorySessions: 1 }).status, "partial");
   assert.equal(summarizeReadStatus({ ...input, projectionIssueCount: 1 }).status, "partial");
+
+  assert.equal(mergeReadStatuses([undefined]).status, "no_known_gaps");
+  assert.deepEqual(
+    mergeReadStatuses([
+      {
+        status: "no_known_gaps",
+        reasons: [],
+        source_error_count: 0,
+        loss_warning_count: 0,
+        unknown_directory_sessions: 0,
+        projection_issue_count: 0,
+      },
+      {
+        status: "unverified",
+        reasons: ["observed_diagnostics"],
+        source_error_count: 0,
+        loss_warning_count: 0,
+        unknown_directory_sessions: 0,
+        projection_issue_count: 0,
+      },
+      {
+        status: "partial",
+        reasons: ["source_error", "observed_diagnostics"],
+        source_error_count: 2,
+        loss_warning_count: 1,
+        unknown_directory_sessions: 3,
+        projection_issue_count: 4,
+      },
+    ]),
+    {
+      status: "partial",
+      reasons: ["observed_diagnostics", "source_error"],
+      source_error_count: 2,
+      loss_warning_count: 1,
+      unknown_directory_sessions: 3,
+      projection_issue_count: 4,
+    },
+  );
+  assert.equal(
+    mergeReadStatuses([
+      {
+        status: "partial",
+        reasons: [],
+        source_error_count: 0,
+        loss_warning_count: 0,
+        unknown_directory_sessions: 0,
+        projection_issue_count: 0,
+      },
+    ]).status,
+    "partial",
+  );
 });

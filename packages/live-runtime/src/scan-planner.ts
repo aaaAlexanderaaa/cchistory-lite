@@ -25,6 +25,7 @@ import { assertLiteSourceRoot, isExplicitSourceRootOverride } from "./source-res
 import {
   pruneLogicalSessionGroupsByTimeWindow,
   pruneSourceFilesByTimeWindow,
+  sessionRefMatchesGroup,
 } from "./time-window-plan.js";
 import type { ScanLiteHistoryOptions } from "./types.js";
 
@@ -461,26 +462,4 @@ async function prepareLogicalSessionGroups(
   }
 
   return { files, groups: selectedGroupFiles, discoveredPrimaryFiles: listedFiles.length, skippedSupplementalRoots };
-}
-
-function sessionRefMatchesGroup(ref: string, groupKey: string, source: SourceDefinition): boolean {
-  const expected = `sess:${source.platform}:`;
-  const canonicalGroup = groupKey.startsWith(expected) ? groupKey : `${expected}${groupKey}`;
-  const nativeGroup = canonicalGroup.startsWith(expected) ? canonicalGroup.slice(expected.length) : groupKey;
-  if (
-    ref === groupKey ||
-    ref === canonicalGroup ||
-    ref === nativeGroup ||
-    ref.endsWith(`:${groupKey}`) ||
-    ref.endsWith(`:${nativeGroup}`) ||
-    groupKey.endsWith(`:${ref}`)
-  ) {
-    return true;
-  }
-  if (ref.startsWith("sess:")) {
-    if (!ref.startsWith(expected) || ref.length <= expected.length) return false;
-    const nativeRef = ref.slice(expected.length);
-    return canonicalGroup.startsWith(ref) || nativeGroup.startsWith(nativeRef);
-  }
-  return ref.length > 0 && (nativeGroup.startsWith(ref) || groupKey.startsWith(ref));
 }

@@ -69,10 +69,15 @@ function buildChineseNarrative(input: {
 
   const peakDay = overview.highlights.peak_day;
   const peakHour = [...hourlyProfile].sort((a, b) => b.adjusted_cost_usd - a.adjusted_cost_usd || b.total_tokens - a.total_tokens)[0];
+  const calendarRangeNote =
+    period.clamped_to_max_year && period.calendar_start_date && period.calendar_end_date
+      ? ` 日历热力墙仅展示最近 366 天（${period.calendar_start_date} 至 ${period.calendar_end_date}）。`
+      : "";
   const rhythmNote =
     `最长连续活跃 ${overview.highlights.longest_streak_days} 天` +
     (peakDay ? `；峰值日 ${peakDay.date}（$${peakDay.adjusted_cost_usd.toFixed(2)}，${formatCompactInt(peakDay.total_tokens)} tokens）` : "") +
-    (peakHour && peakHour.call_count > 0 ? `；本地最忙时段为 ${peakHour.label}。` : "。");
+    (peakHour && peakHour.call_count > 0 ? `；本地最忙时段为 ${peakHour.label}。` : "。") +
+    calendarRangeNote;
 
   const topModel = breakdowns.model[0];
   const topSource = breakdowns.source[0];
@@ -142,10 +147,15 @@ function buildEnglishNarrative(input: {
 
   const peakDay = overview.highlights.peak_day;
   const peakHour = [...hourlyProfile].sort((a, b) => b.adjusted_cost_usd - a.adjusted_cost_usd || b.total_tokens - a.total_tokens)[0];
+  const calendarRangeNote =
+    period.clamped_to_max_year && period.calendar_start_date && period.calendar_end_date
+      ? ` Calendar heatmap displays the latest 366 days (${period.calendar_start_date} to ${period.calendar_end_date}).`
+      : "";
   const rhythmNote =
     `Longest streak: ${overview.highlights.longest_streak_days} day${overview.highlights.longest_streak_days === 1 ? "" : "s"}` +
     (peakDay ? `; peak day ${peakDay.date} ($${peakDay.adjusted_cost_usd.toFixed(2)}, ${formatCompactInt(peakDay.total_tokens)} tok)` : "") +
-    (peakHour && peakHour.call_count > 0 ? `; busiest local hour ${peakHour.label}.` : ".");
+    (peakHour && peakHour.call_count > 0 ? `; busiest local hour ${peakHour.label}.` : ".") +
+    calendarRangeNote;
 
   const topModel = breakdowns.model[0];
   const topSource = breakdowns.source[0];

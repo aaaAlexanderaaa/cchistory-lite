@@ -10,6 +10,7 @@ import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
   USAGE_DIGEST_SCHEMA,
+  type ReadStatus,
   type SessionTraceReport,
   type UsageBreakdownSnapshot,
   type UsageCalendarColorBy,
@@ -31,6 +32,7 @@ import {
   buildUsageDigestV1,
   computeUsageBreakdownFromRows,
   filterUsageRows,
+  mergeReadStatuses,
   mergeUsageSourcesToRows,
   parseUsageDigestInput,
   resolveUsageTimezone,
@@ -279,6 +281,13 @@ export class MergedUsageDataset {
     return merged;
   }
 
+  getReadStatus(directoryScope?: string, diagnostics: "complete" | "observed" = "complete"): ReadStatus {
+    return mergeReadStatuses([
+      this.localSnapshot?.getReadStatus(directoryScope, diagnostics),
+      ...this.digests.map((item) => item.digest.read_status),
+    ]);
+  }
+
   getMergeSummary(filters: UsageFilters = {}): UsageDigestMergeSummary {
     return this.resolveMerged(filters).summary;
   }
@@ -406,12 +415,14 @@ export class MergedUsageDataset {
       ? new Map(this.localSnapshot.data.sessions.map((s) => [s.id, s]))
       : undefined;
     const filtered = filterUsageRows(rows, filters, sessionsById);
+    const hasAnyReadStatus =
+      Boolean(this.localSnapshot) || this.digests.some((item) => item.digest.read_status !== undefined);
     return buildUsageDigestV1({
       rows: filtered,
       hostId: options.hostId,
       originLabel: options.originLabel,
       collectedAt: options.collectedAt,
-      readStatus: this.localSnapshot?.getReadStatus(),
+      readStatus: hasAnyReadStatus ? this.getReadStatus() : undefined,
       projectGitRemotes: this.localProjectGitRemotes,
       timeRange:
         filters.after_date || filters.before_date || filters.after_ts !== undefined || filters.before_ts !== undefined

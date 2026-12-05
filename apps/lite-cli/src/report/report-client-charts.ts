@@ -187,7 +187,8 @@ export const REPORT_CLIENT_CHARTS_JS = `
     const valOf = (p) => (useTokens ? p.total_tokens : p.adjusted_cost_usd);
     const peakVal = Math.max(...pts.map(valOf));
     const slotW = plotW / pts.length;
-    const barW = Math.max(10, Math.min(36, slotW * 0.62));
+    const barW = Math.max(4, Math.min(36, slotW * 0.62));
+    const labelStep = Math.max(1, Math.ceil(36 / Math.max(1, slotW)));
 
     const grid = [0, 0.5, 1].map((frac) => {
       const y = padT + plotH * (1 - frac);
@@ -210,12 +211,16 @@ export const REPORT_CLIENT_CHARTS_JS = `
       const valText = isPeak ? '<text x="' + (x + barW / 2).toFixed(1) + '" y="' + (y - 6).toFixed(1) +
         '" text-anchor="middle" fill="#1c1917" font-size="11" font-weight="600">' +
         esc(useTokens ? fmtInt(v) : fmtUsd(v)) + "</text>" : "";
+      const showXLabel = idx % labelStep === 0 || idx === pts.length - 1;
+      const xLabel = showXLabel
+        ? '<text x="' + (x + barW / 2).toFixed(1) + '" y="' + (H - 8) +
+          '" text-anchor="middle" fill="#57534e" font-size="11.5">' + esc(p.label) + "</text>"
+        : "";
       return (
         '<g class="bar-hit" data-m-idx="' + idx + '">' +
         '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW.toFixed(1) +
         '" height="' + bh.toFixed(1) + '" rx="4" fill="' + fill + '"/>' + valText +
-        '<text x="' + (x + barW / 2).toFixed(1) + '" y="' + (H - 8) +
-        '" text-anchor="middle" fill="#57534e" font-size="11.5">' + esc(p.label) + "</text></g>"
+        xLabel + "</g>"
       );
     }).join("");
 
