@@ -1,0 +1,15 @@
+{
+  "id": "1764100002000",
+  "parentTaskId": "1764100001000",
+  "number": 2,
+  "ts": 1764100006000,
+  "task": "Audit retry.ts edge cases",
+  "tokensIn": 1800,
+  "tokensOut": 200,
+  "cacheWrites": 200,
+  "cacheReads": 1200,
+  "totalCost": 0.006,
+  "workspace": "/Users/mock_user/workspace/roo-lab",
+  "mode": "code",
+  "status": "completed"
+}

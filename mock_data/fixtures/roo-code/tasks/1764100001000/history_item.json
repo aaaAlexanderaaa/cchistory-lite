@@ -1,0 +1,18 @@
+{
+  "id": "1764100001000",
+  "number": 1,
+  "ts": 1764100010000,
+  "task": "Delegate retry audit and summarize findings.",
+  "tokensIn": 4500,
+  "tokensOut": 430,
+  "cacheWrites": 400,
+  "cacheReads": 3000,
+  "totalCost": 0.023,
+  "workspace": "/Users/mock_user/workspace/roo-lab",
+  "mode": "orchestrator",
+  "status": "active",
+  "delegatedToId": "1764100002000",
+  "childIds": ["1764100002000"],
+  "completedByChildId": "1764100002000",
+  "completionResultSummary": "Retry edge cases audited; 1 bug fixed."
+}

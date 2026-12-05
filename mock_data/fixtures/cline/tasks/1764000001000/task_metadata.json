@@ -1,0 +1,42 @@
+{
+  "files_in_context": [
+    {
+      "path": "src/retry.ts",
+      "record_state": "active",
+      "record_source": "read_tool",
+      "cline_read_date": 1764000004000,
+      "cline_edit_date": 1764000008500
+    }
+  ],
+  "model_usage": [
+    {
+      "ts": 1764000001500,
+      "model_id": "claude-sonnet-4-5",
+      "model_provider_id": "anthropic",
+      "mode": "act"
+    },
+    {
+      "ts": 1764000004500,
+      "model_id": "claude-opus-4-1",
+      "model_provider_id": "anthropic",
+      "mode": "act"
+    },
+    {
+      "ts": 1764000007500,
+      "model_id": "gpt-5",
+      "model_provider_id": "openai",
+      "mode": "act"
+    }
+  ],
+  "environment_history": [
+    {
+      "ts": 1764000001000,
+      "os_name": "macOS",
+      "os_version": "15.0",
+      "os_arch": "arm64",
+      "host_name": "Visual Studio Code",
+      "host_version": "1.99.0",
+      "cline_version": "3.58.0"
+    }
+  ]
+}

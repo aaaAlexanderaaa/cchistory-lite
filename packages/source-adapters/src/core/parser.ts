@@ -38,6 +38,7 @@ import { parseGrokRecord as parseGrokRuntimeRecord } from "../platforms/grok/run
 import { parseHermesRecord as parseHermesRuntimeRecord } from "../platforms/hermes/runtime.js";
 import { parseKimiRecord as parseKimiRuntimeRecord } from "../platforms/kimi/runtime.js";
 import { parseOpenClawCronRunRecord as parseOpenClawCronRunRuntimeRecord } from "../platforms/openclaw/runtime.js";
+import { parseClineFamilyRecord as parseClineFamilyRuntimeRecord } from "../platforms/cline-family/runtime.js";
 import { parsePiFamilyRecord as parsePiFamilyRuntimeRecord } from "../platforms/pi-family/runtime.js";
 import { atomizeFragments, deriveSourceNativeProjectRef, hydrateDraftFromAtoms } from "./atomizer.js";
 import { isOrdinaryResumeEligibleSourceFile } from "./blob-capture.js";
@@ -164,6 +165,9 @@ export function parseRecord(
   }
   if (context.source.platform === "pi" || context.source.platform === "oh_my_pi") {
     return parsePiFamilyRuntimeRecord(context, record, parsed, draft, buildCommonParseRuntimeHelpers());
+  }
+  if (context.source.platform === "cline" || context.source.platform === "roo_code") {
+    return parseClineFamilyRuntimeRecord(context, record, parsed, draft, buildCommonParseRuntimeHelpers());
   }
   if (context.source.platform === "grok") {
     applyGrokWorkspaceFromPath(context.filePath, draft, normalizeWorkspacePath);

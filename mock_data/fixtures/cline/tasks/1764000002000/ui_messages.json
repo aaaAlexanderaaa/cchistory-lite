@@ -1,0 +1,44 @@
+[
+  {
+    "ts": 1764000020000,
+    "type": "say",
+    "say": "text",
+    "text": "Inspect workspace root resolution."
+  },
+  {
+    "ts": 1764000021000,
+    "type": "say",
+    "say": "api_req_started",
+    "text": "{\"request\":\"Inspect workspace root resolution.\"}"
+  },
+  {
+    "ts": 1764000021500,
+    "type": "say",
+    "say": "api_req_finished",
+    "text": "{\"tokensIn\":600,\"tokensOut\":150,\"cacheWrites\":0,\"cacheReads\":200,\"cost\":0.003}"
+  },
+  {
+    "ts": 1764000022000,
+    "type": "say",
+    "say": "text",
+    "text": "Resolved primary workspace root cleanly."
+  },
+  {
+    "ts": 1764000023000,
+    "type": "say",
+    "say": "user_feedback",
+    "text": "Verify multi-root fallback too."
+  },
+  {
+    "ts": 1764000024000,
+    "type": "say",
+    "say": "api_req_started",
+    "text": "{\"tokensIn\":300,\"tokensOut\":90,\"cacheWrites\":0,\"cacheReads\":400,\"cost\":0.002}"
+  },
+  {
+    "ts": 1764000025000,
+    "type": "say",
+    "say": "text",
+    "text": "Multi-root fallback matched workspace-alpha."
+  }
+]

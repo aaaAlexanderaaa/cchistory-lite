@@ -15,6 +15,7 @@ test("platform adapter registry provides exactly one adapter per supported platf
     "amp",
     "antigravity",
     "claude_code",
+    "cline",
     "codebuddy",
     "codex",
     "cursor",
@@ -31,6 +32,7 @@ test("platform adapter registry provides exactly one adapter per supported platf
     "openclaw",
     "opencode",
     "pi",
+    "roo_code",
     "zcode",
   ]);
   assert.equal(new Set(platforms).size, adapters.length);
@@ -74,6 +76,7 @@ test("platform adapter registry distinguishes stable and experimental support ti
   ]);
   assert.deepEqual(experimentalPlatforms, [
     "accio",
+    "cline",
     "cursor_agent",
     "deepseek_harness",
     "grok",
@@ -83,6 +86,7 @@ test("platform adapter registry distinguishes stable and experimental support ti
     "lobechat",
     "oh_my_pi",
     "pi",
+    "roo_code",
     "zcode",
   ]);
 });

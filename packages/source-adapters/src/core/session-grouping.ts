@@ -7,6 +7,7 @@ import { availableParallelism } from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
 import type { SourcePlatform } from "@cchistory/domain";
+import { readRooTaskParentMetadataQuick } from "../platforms/cline-family/metadata.js";
 import { inspectPiFamilyHeaderPrefix } from "../platforms/pi-family/reader.js";
 import { deriveSessionId } from "./source-identity.js";
 import { coerceIso } from "./type-guards.js";
@@ -45,6 +46,7 @@ const PATH_ONLY_LOGICAL_SESSION_PLATFORMS = new Set<SourcePlatform>([
   "grok",
   "accio",
   "openclaw",
+  "cline",
 ]);
 
 interface WorkspaceScanState {
@@ -65,7 +67,7 @@ export async function deriveSourceFileLogicalSessionKey(
   platform: SourcePlatform,
   filePath: string,
 ): Promise<string> {
-  if (PATH_ONLY_LOGICAL_SESSION_PLATFORMS.has(platform)) {
+  if (PATH_ONLY_LOGICAL_SESSION_PLATFORMS.has(platform) || platform === "roo_code") {
     return deriveSessionId(platform, filePath, Buffer.alloc(0));
   }
   if (platform === "antigravity") {
@@ -225,6 +227,20 @@ export async function inspectSourceFileLogicalSessionMetadata(
   }
   if (platform === "pi" || platform === "oh_my_pi") {
     return inspectPiFamilyFileLogicalSessionMetadata(platform, filePath);
+  }
+  if (platform === "roo_code") {
+    const sessionKey = deriveSessionId(platform, filePath, Buffer.alloc(0));
+    const quick = await readRooTaskParentMetadataQuick(filePath);
+    const relatedSessionRefs = quick?.parentTaskId
+      ? [quick.parentTaskId, `sess:roo_code:${quick.parentTaskId}`]
+      : undefined;
+    return {
+      sessionKey,
+      sessionKeyState: "known",
+      workingDirectoryState: quick?.workspace ? "known" : "absent",
+      ...(quick?.workspace ? { workingDirectory: quick.workspace } : {}),
+      ...(relatedSessionRefs ? { relatedSessionRefs } : {}),
+    };
   }
   if (platform === "amp" || (platform === "gemini" && !filePath.endsWith(".jsonl"))) {
     const inspected = await inspectPrefixJsonSessionKey(platform, filePath);

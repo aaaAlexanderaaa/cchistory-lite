@@ -9,6 +9,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Experimental read-only `cline` and `roo_code` adapters (M3, lifting supported sources to 23)
+  via a shared `packages/source-adapters/src/platforms/cline-family/` reader:
+  - Discovers VS Code / fork `globalStorage` roots (`Code`, `Code - Insiders`, `Cursor`,
+    `Windsurf`, `VSCodium`, Linux `.vscode-server`), Cline CLI (`$CLINE_DATA_DIR`, `$CLINE_DIR/data`,
+    `~/.cline/data`), and Roo Code CLI (`~/.vscode-mock/global-storage` when `tasks/` exists)
+    while walking only `tasks/` (never `checkpoints/`) and deduplicating overlapping multi-root
+    task copies.
+  - Pairs `ui_messages.json` (with read-only `claude_messages.json` and `api_conversation_history.json`
+    fallbacks) against `task_metadata.json`, `state/taskHistory.json`, `history_item.json`, and
+    `<environment_details>` multi-root workspace and per-call model context.
+  - Reconciles Cline exclusive `tokensIn` (with `providerId === "openai"` cached-input double-count
+    protection, legacy `api_req_finished` pairing, `deleted_api_reqs`, and `subagent_usage`) and
+    Roo Code post-`v3.29.5` cache-inclusive `tokensIn`, `condense_context` spend, and Boomerang
+    `parentTaskId` delegated child sessions.
 - Zero-store scan speedups (M2):
   - Added `contextBuildMode` (`"full" | "evidence_only" | "summary_only"`) in
     `packages/canonical/src/turn-context-builder.ts` so `contextMode: "none"` skips full

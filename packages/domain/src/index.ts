@@ -25,6 +25,8 @@ export type SourcePlatform =
   | "hermes"
   | "pi"
   | "oh_my_pi"
+  | "cline"
+  | "roo_code"
   | "other";
 
 export type SessionExecutionRole = "main" | "subagent" | "custom_agent";

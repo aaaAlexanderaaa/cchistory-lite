@@ -42,6 +42,8 @@ const fixtureRoots = {
   hermes: "fixtures/hermes",
   pi: ".pi/agent/sessions",
   oh_my_pi: ".omp/agent/sessions",
+  cline: "fixtures/cline",
+  roo_code: "fixtures/roo-code",
 } as const;
 
 test("Codex accounting keeps text-less calls, compactions and call timestamps in every stats dimension", async () => {
@@ -2741,6 +2743,71 @@ test("Pi family projection keeps call-granularity usage and task-child lineage",
     ompTargeted.listSessionRelatedWork(main.id).some((entry) =>
       entry.relation_kind === "delegated_session" && entry.child_session_ref?.includes("omp-fixture-task")),
     "targeted OMP parent read keeps delegated task child resolvable",
+  );
+});
+
+test("Cline and Roo Code fixtures project cleanly with zero drift warnings, normalized cache tokens, and Boomerang delegation", async () => {
+  const clineSnapshot = await scanLiteHistory({
+    homeDir: path.join(mockDataRoot, "empty-home"),
+    sourceRefs: ["cline"],
+    sourceRoots: [{ sourceRef: "cline", baseDir: path.join(mockDataRoot, "fixtures/cline") }],
+    contextMode: "full",
+  });
+  assert.deepEqual(clineSnapshot.projectionIssues, []);
+  assert.deepEqual(clineSnapshot.formatDriftWarnings, []);
+  assert.equal(clineSnapshot.listTopLevelSessions().length, 2);
+  const clineOverview = clineSnapshot.getUsageOverview({ timezone: "UTC" });
+  // Modern task (2040 + 2220 + 2180 + 380 = 6820) + classic task (950 + 790 = 1740) = 8560.
+  assert.equal(clineOverview.total_tokens, 8_560);
+  assert.equal(clineOverview.usage_event_count, 6);
+
+  const rooSnapshot = await scanLiteHistory({
+    homeDir: path.join(mockDataRoot, "empty-home"),
+    sourceRefs: ["roo_code"],
+    sourceRoots: [{ sourceRef: "roo_code", baseDir: path.join(mockDataRoot, "fixtures/roo-code") }],
+    contextMode: "full",
+  });
+  assert.deepEqual(rooSnapshot.projectionIssues, []);
+  assert.deepEqual(rooSnapshot.formatDriftWarnings, []);
+  // Child 1764100002000 is delegated under parent 1764100001000; only parent + legacy task stay top-level.
+  assert.deepEqual(
+    rooSnapshot.listTopLevelSessions().map((session) => session.source_session_id).sort(),
+    ["1750000001000", "1764100001000"],
+  );
+  const rooParent = rooSnapshot.listTopLevelSessions().find((session) => session.source_session_id === "1764100001000")!;
+  assert.ok(
+    rooSnapshot.listSessionRelatedWork(rooParent.id).some(
+      (entry) => entry.relation_kind === "delegated_session" && entry.child_session_ref === "sess:roo_code:1764100002000",
+    ),
+  );
+  const rooOverview = rooSnapshot.getUsageOverview({ timezone: "UTC" });
+  // Parent (3250 + 1680) + child (2000) + legacy (1600) = 8530 tokens; condense_context adds 1 cost-only event.
+  assert.equal(rooOverview.total_tokens, 8_530);
+  assert.equal(rooOverview.usage_event_count, 5);
+  const rooByModel = rooSnapshot.getUsageBreakdown({ filters: { timezone: "UTC" } }).by_model.rows;
+  assert.deepEqual(
+    rooByModel.map((row) => [row.key, row.total_tokens]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+    [
+      ["claude-3-7-sonnet", 1600],
+      ["claude-opus-4-1", 1680],
+      ["claude-sonnet-4-5", 5250],
+    ],
+  );
+
+  // Targeted parent read must retain the Roo Code delegated child task.
+  const rooTargeted = await scanLiteHistory({
+    homeDir: path.join(mockDataRoot, "empty-home"),
+    sourceRefs: ["roo_code"],
+    sourceRoots: [{ sourceRef: "roo_code", baseDir: path.join(mockDataRoot, "fixtures/roo-code") }],
+    sessionRefs: [rooParent.id],
+    contextMode: "none",
+  });
+  assert.deepEqual(rooTargeted.projectionIssues, []);
+  assert.ok(
+    rooTargeted.listSessionRelatedWork(rooParent.id).some(
+      (entry) => entry.relation_kind === "delegated_session" && entry.child_session_ref === "sess:roo_code:1764100002000",
+    ),
+    "targeted Roo Code parent read keeps delegated subtask child resolvable",
   );
 });
 

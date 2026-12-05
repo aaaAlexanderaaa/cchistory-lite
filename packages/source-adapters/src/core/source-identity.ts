@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { SourcePlatform, StageKind } from "@cchistory/domain";
 import { stableId } from "@cchistory/domain";
+import { extractClineFamilyTaskId } from "../platforms/cline-family/roots.js";
 import { kimiAgentSessionId } from "../platforms/kimi.js";
 import { getPlatformAdapter } from "../platforms/registry.js";
 import { firstNonEmptyTrimmedLineFromBuffer } from "./jsonl-records.js";
@@ -44,6 +45,10 @@ export function extractSourceSessionId(platform: SourcePlatform, filePath: strin
 
   if (platform === "kimi") {
     return kimiAgentSessionId(filePath);
+  }
+
+  if (platform === "cline" || platform === "roo_code") {
+    return extractClineFamilyTaskId(filePath);
   }
 
   if (platform === "grok") {

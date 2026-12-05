@@ -1,0 +1,21 @@
+[
+  {
+    "ts": 1750000001000,
+    "type": "say",
+    "say": "task",
+    "text": "Check legacy Roo cache accounting."
+  },
+  {
+    "ts": 1750000002000,
+    "type": "say",
+    "say": "api_req_started",
+    "text": "{\"apiProtocol\":\"anthropic\",\"tokensIn\":500,\"tokensOut\":100,\"cacheWrites\":200,\"cacheReads\":800,\"cost\":0.004}",
+    "conversationHistoryIndex": 0
+  },
+  {
+    "ts": 1750000003000,
+    "type": "say",
+    "say": "text",
+    "text": "Legacy Roo Anthropic accounting verified."
+  }
+]

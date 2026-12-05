@@ -202,6 +202,7 @@ async function tryProcessPathOpenedContainer(
       source.platform !== "oh_my_pi" &&
       source.platform !== "pi" &&
       source.platform !== "gemini" &&
+      source.platform !== "roo_code" &&
       targetSessionRefs?.length &&
       !sourceFileHandlesSessionTargets(source.platform, filePath) &&
       !targetSessionRefs.some((ref) => targetRefMatchesSession(ref, seed.sessionId))

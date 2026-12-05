@@ -30,7 +30,7 @@ export const CODE_TO_SCOPE: readonly UsageDigestGranularity[] = ["call", "sessio
 export const KNOWN_SOURCE_PLATFORMS = new Set<string>([
   "codex", "claude_code", "factory_droid", "amp", "cursor", "antigravity", "openclaw", "opencode",
   "chatgpt", "claude_web", "gemini", "lobechat", "codebuddy", "accio", "zcode", "kimi",
-  "cursor_agent", "grok", "grok_bot", "deepseek_harness", "hermes", "pi", "oh_my_pi", "other",
+  "cursor_agent", "grok", "grok_bot", "deepseek_harness", "hermes", "pi", "oh_my_pi", "cline", "roo_code", "other",
 ]);
 
 export interface BuildUsageDigestOptions {

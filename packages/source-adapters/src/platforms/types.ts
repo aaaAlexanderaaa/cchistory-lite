@@ -30,7 +30,9 @@ export type SupportedSourcePlatform =
   | "deepseek_harness"
   | "hermes"
   | "pi"
-  | "oh_my_pi";
+  | "oh_my_pi"
+  | "cline"
+  | "roo_code";
 
 export interface DefaultSourceResolutionOptions {
   homeDir?: string;
@@ -98,6 +100,8 @@ export function isSupportedSourcePlatform(platform: SourcePlatform): platform is
     platform === "deepseek_harness" ||
     platform === "hermes" ||
     platform === "pi" ||
-    platform === "oh_my_pi"
+    platform === "oh_my_pi" ||
+    platform === "cline" ||
+    platform === "roo_code"
   );
 }

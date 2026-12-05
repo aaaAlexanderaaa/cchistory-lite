@@ -63,7 +63,8 @@ export async function selectTargetSourceFiles(
       source.platform === "codex" ||
       source.platform === "claude_code" ||
       source.platform === "pi" ||
-      source.platform === "oh_my_pi"
+      source.platform === "oh_my_pi" ||
+      source.platform === "roo_code"
         ? await inspectSourceFileLogicalSessionMetadata(source.platform, filePath, { includeWorkspaceMetadata: false })
         : undefined;
     if (metadata?.sessionKeyState === "uncertain") {
@@ -186,7 +187,8 @@ export function resultReferencesTargetSession(
     source.platform !== "oh_my_pi" &&
     source.platform !== "pi" &&
     source.platform !== "gemini" &&
-    source.platform !== "deepseek_harness"
+    source.platform !== "deepseek_harness" &&
+    source.platform !== "roo_code"
   ) {
     return false;
   }

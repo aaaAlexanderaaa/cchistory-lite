@@ -208,6 +208,22 @@ const SOURCE_FORMAT_PROFILES: Record<SupportedSourcePlatform, SourceFormatProfil
     description: "Oh My Pi session JSONL (Pi fork) under ~/.omp/agent/sessions or profiles/*/agent/sessions, including the fixed-width title slot, title_change entries, model_usage records, reset boundaries, and task children linked through parentSession/taskPromptCacheKey.",
     capabilities: ["session_meta", "title_signal", "workspace_signal", "model_signal", ...COMMON_PARSER_CAPABILITIES],
   },
+  cline: {
+    id: "cline:task-json:v1",
+    family: "local_coding_agent",
+    platform: "cline",
+    parser_version: "cline-family-parser@2026-12-05.1",
+    description: "Cline VS Code/fork globalStorage (saoudrizwan.claude-dev/tasks) and CLI ($CLINE_DATA_DIR or ~/.cline/data/tasks) task directories: pairs ui_messages.json with api_conversation_history.json, task_metadata.json model timelines, and state/taskHistory.json workspace hints.",
+    capabilities: ["session_meta", "title_signal", "workspace_signal", "model_signal", ...COMMON_PARSER_CAPABILITIES],
+  },
+  roo_code: {
+    id: "roo_code:task-json:v1",
+    family: "local_coding_agent",
+    platform: "roo_code",
+    parser_version: "cline-family-parser@2026-12-05.1",
+    description: "Roo Code VS Code/fork globalStorage (rooveterinaryinc.roo-cline/tasks) and CLI (~/.vscode-mock/global-storage/tasks) task directories: pairs ui_messages.json with history_item.json delegation/workspace metadata and api_conversation_history.json model context, normalizing post-v3.29.5 cache-inclusive tokensIn.",
+    capabilities: ["session_meta", "title_signal", "workspace_signal", "model_signal", ...COMMON_PARSER_CAPABILITIES],
+  },
   hermes: {
     id: "hermes:state-sqlite:v1",
     family: "local_coding_agent",
@@ -362,6 +378,18 @@ const DEFAULT_SOURCE_SPECS: ReadonlyArray<
     family: "local_coding_agent",
     platform: "oh_my_pi",
     display_name: "Oh My Pi",
+  },
+  {
+    slot_id: "cline",
+    family: "local_coding_agent",
+    platform: "cline",
+    display_name: "Cline",
+  },
+  {
+    slot_id: "roo_code",
+    family: "local_coding_agent",
+    platform: "roo_code",
+    display_name: "Roo Code",
   },
 ];
 

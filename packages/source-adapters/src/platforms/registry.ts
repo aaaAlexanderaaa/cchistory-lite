@@ -15,6 +15,8 @@ import { deepSeekHarnessAdapter } from "./deepseek-harness.js";
 import { hermesAdapter } from "./hermes.js";
 import { piAdapter } from "./pi.js";
 import { ohMyPiAdapter } from "./oh-my-pi.js";
+import { clineAdapter } from "./cline.js";
+import { rooCodeAdapter } from "./roo-code.js";
 import { lobechatAdapter } from "./lobechat.js";
 import { kimiAdapter } from "./kimi.js";
 import { openclawAdapter } from "./openclaw.js";
@@ -45,6 +47,8 @@ const adapters = [
   hermesAdapter,
   piAdapter,
   ohMyPiAdapter,
+  clineAdapter,
+  rooCodeAdapter,
 ] as const satisfies readonly PlatformAdapter[];
 
 const adapterRegistry = Object.fromEntries(

@@ -91,6 +91,8 @@ const KNOWN_SOURCE_PLATFORMS = new Set<string>([
   "hermes",
   "pi",
   "oh_my_pi",
+  "cline",
+  "roo_code",
   "other",
 ]);
 
@@ -109,6 +111,10 @@ const SOURCE_ALIASES: Readonly<Record<string, SourcePlatform>> = {
   "deepseek-harness": "deepseek_harness",
   omp: "oh_my_pi",
   "oh-my-pi": "oh_my_pi",
+  roo: "roo_code",
+  roocode: "roo_code",
+  "roo-code": "roo_code",
+  "roo-cline": "roo_code",
   "claude-web": "claude_web",
 };
 

@@ -1,0 +1,15 @@
+[
+  {
+    "role": "user",
+    "content": [
+      {
+        "type": "text",
+        "text": "<task>\nInspect workspace root resolution.\n</task>"
+      },
+      {
+        "type": "text",
+        "text": "<environment_details>\n# Workspace Roots\n- workspace-alpha: /Users/mock_user/workspace/cline-multi\n- workspace-beta: /Users/mock_user/workspace/cline-secondary\n\nPrimary workspace: workspace-alpha\n\n# Current Working Directory (Primary: workspace-alpha) Files\nREADME.md\n</environment_details>"
+      }
+    ]
+  }
+]

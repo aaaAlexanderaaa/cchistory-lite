@@ -20,6 +20,7 @@ import { extractDeepSeekHarnessSeeds } from "../platforms/deepseek-harness/reade
 import { extractGrokBotStoreSeeds } from "../platforms/grok-bot/runtime.js";
 import { extractHermesSqliteSeeds } from "../platforms/hermes/sqlite.js";
 import { extractOpenCodeSqliteSeeds } from "../platforms/opencode/sqlite.js";
+import { extractClineFamilyTaskSeed } from "../platforms/cline-family/reader.js";
 import { extractPiFamilySessionSeed } from "../platforms/pi-family/reader.js";
 import { getPlatformAdapter } from "../platforms/registry.js";
 import type { SupplementalSourceRootsOptions } from "../platforms/types.js";
@@ -210,6 +211,25 @@ export async function extractMultiSessionSeeds(
   }
   if (source.platform === "hermes" && path.basename(filePath) === "state.db") {
     return extractHermesSqliteSeeds(filePath, { targetSessionRefs, budget });
+  }
+  if (source.platform === "cline" || source.platform === "roo_code") {
+    const { seed, diagnostics } = await extractClineFamilyTaskSeed(source.platform, filePath, fileBuffer, {
+      budget,
+      maxBytes: budget?.maximumUnitBytes?.(),
+    });
+    if (!seed) {
+      if (diagnostics.length > 0) {
+        return [
+          {
+            sessionId: deriveSessionId(source.platform, filePath, fileBuffer),
+            diagnostics,
+            records: [],
+          },
+        ];
+      }
+      return [];
+    }
+    return [seed];
   }
   if (source.platform === "pi" || source.platform === "oh_my_pi") {
     const { seed, diagnostics } = extractPiFamilySessionSeed(source.platform, filePath, fileBuffer, {

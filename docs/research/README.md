@@ -9,6 +9,7 @@ recommendations describe the stage when they were written, not an ever-growing i
 
 | Report | Evidence and code stage |
 | --- | --- |
+| [Cline and Roo Code native storage](2026-12-05-cline-roocode-storage.md) | Primary-source storage layout, `ui_messages.json` / `api_conversation_history.json` / `history_item.json` pairing, cache-inclusive vs. exclusive token rules, Boomerang delegation, and fixture qualification for `cline` and `roo_code` |
 | [M2 zero-store scan speed](2026-12-05-m2-scan-speed.md) | V8 CPU hotspot profiling, D1 context skipping, hot-path regex/mask optimization, and conservative time-window archive pruning benchmarks vs. `adc85df` |
 | [Magpie usage comparison](2026-12-04-magpie-usage.md) | Native token and price comparisons for all 21 adapters, including request, session and gateway coverage |
 | [Gemini and Antigravity CLI storage](2026-12-01-google-cli-storage.md) | Official agy 1.5.20 binary descriptors, Gemini producer replay rules, missing roots, fixtures and authentication limits |

@@ -17,7 +17,7 @@ Published as [`@cchistory/lite`](https://www.npmjs.com/package/@cchistory/lite).
 | Agent `--json` | ✓ | — | ✓ |
 | Own database | **0** | 0 | SQLite index |
 | Semantic search | — | — | ✓ |
-| Sources | **21** | 29 | ~24 |
+| Sources | **23** | 29 | ~24 |
 | Search pays | every scan | GUI cache | disk index |
 
 ## Quick start
@@ -95,6 +95,8 @@ Each adapter is referenced by its slot id.
 | `hermes` | Hermes Agent | `$HERMES_HOME/state.db`, `~/.hermes`, `%LOCALAPPDATA%/hermes` (profiles under `profiles/*`) | experimental |
 | `pi` | Pi | `~/.pi/agent/sessions`, `$PI_CODING_AGENT_DIR/sessions`, and configured session directories | experimental |
 | `oh_my_pi` | Oh My Pi | `~/.omp/agent/sessions`, `profiles/*/agent/sessions` and `$XDG_DATA_HOME/omp/sessions` | experimental |
+| `cline` | Cline | VS Code / fork `globalStorage/saoudrizwan.claude-dev` (`Code`, `Code - Insiders`, `Cursor`, `Windsurf`, `VSCodium`), `$CLINE_DATA_DIR`, `$CLINE_DIR/data`, `~/.cline/data` | experimental |
+| `roo_code` | Roo Code | VS Code / fork `globalStorage/rooveterinaryinc.roo-cline` (`Code`, `Code - Insiders`, `Cursor`, `Windsurf`, `VSCodium`), plus `~/.vscode-mock/global-storage` when `tasks/` exists | experimental |
 
 `cursor` still merges Agent CLI transcripts with composer/chat-store evidence
 when they share a native agent id.
@@ -177,6 +179,19 @@ duplicated. Files above the read budget keep only their header plus a warning.
 
 `cursor_agent` is opt-in (`--source cursor_agent`) so a default scan does not
 emit those transcripts twice.
+
+`cline` and `roo_code` share the read-only Cline-family task reader over
+`tasks/<taskId>/` (never walking shadow `checkpoints/`). Each task selects one
+primary transcript (`ui_messages.json`, legacy read-only `claude_messages.json`,
+or fallback `api_conversation_history.json`) paired with sibling metadata
+(`task_metadata.json`, Cline `state/taskHistory.json`, or Roo Code
+`history_item.json`) and `<environment_details>` workspace/model context.
+Cline keeps exclusive `tokensIn` (with a guard for OpenAI-compatible cached-input
+double counting) and preserves `deleted_api_reqs` / `subagent_usage`; Roo Code
+normalizes post-`v3.29.5` cache-inclusive `tokensIn`, records `condense_context`
+cost, and links Boomerang `parentTaskId` subtasks as delegated children. See the
+[Cline and Roo Code storage qualification](docs/research/2026-12-05-cline-roocode-storage.md)
+for format details and documented boundaries.
 
 Point an adapter somewhere else with `--source-root <slot>=<path>`, e.g.
 `--source-root claude_code=/mnt/history/.claude/projects`.

@@ -32,9 +32,11 @@ const matrixSourceRoots = [
   ["hermes", "fixtures/hermes"],
   ["pi", ".pi/agent/sessions"],
   ["oh_my_pi", ".omp/agent/sessions"],
+  ["cline", "fixtures/cline"],
+  ["roo_code", "fixtures/roo-code"],
 ] as const;
 
-test("D1 parity: contextMode none (summary_only and evidence_only) matches full across all 21 adapters", async () => {
+test("D1 parity: contextMode none (summary_only and evidence_only) matches full across all 23 adapters", async () => {
   const sourceRoots = matrixSourceRoots.map(([sourceRef, rel]) => ({
     sourceRef,
     baseDir: path.join(mockDataRoot, rel),

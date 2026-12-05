@@ -1,0 +1,24 @@
+[
+  {
+    "role": "user",
+    "content": [
+      {
+        "type": "text",
+        "text": "<task>\nAudit the backoff loop in retry.ts.\n</task>"
+      },
+      {
+        "type": "text",
+        "text": "<environment_details>\n# Current Working Directory (/Users/mock_user/workspace/cline-lab) Files\nsrc/retry.ts\n</environment_details>"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": [
+      {
+        "type": "text",
+        "text": "Reading retry.ts to inspect the backoff loop."
+      }
+    ]
+  }
+]

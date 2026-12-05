@@ -39,6 +39,8 @@ export const NATIVE_TOKEN_USAGE_PLATFORMS: ReadonlySet<SourcePlatform> = new Set
   "hermes",
   "pi",
   "oh_my_pi",
+  "cline",
+  "roo_code",
 ]);
 
 export interface SourceFormatDriftInput {

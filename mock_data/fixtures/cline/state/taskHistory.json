@@ -1,0 +1,26 @@
+[
+  {
+    "id": "1764000001000",
+    "ts": 1764000011000,
+    "task": "Audit the backoff loop in retry.ts.",
+    "tokensIn": 3600,
+    "tokensOut": 740,
+    "cacheWrites": 500,
+    "cacheReads": 3100,
+    "totalCost": 0.021,
+    "cwdOnTaskInitialization": "/Users/mock_user/workspace/cline-lab",
+    "modelId": "claude-sonnet-4-5",
+    "apiProvider": "anthropic"
+  },
+  {
+    "id": "1764000002000",
+    "ts": 1764000025000,
+    "task": "Inspect workspace root resolution.",
+    "tokensIn": 900,
+    "tokensOut": 240,
+    "cacheWrites": 0,
+    "cacheReads": 600,
+    "totalCost": 0.005,
+    "modelId": "claude-sonnet-4-5"
+  }
+]

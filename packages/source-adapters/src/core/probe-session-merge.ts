@@ -49,7 +49,10 @@ export function mergeSessionBuildInput(
     // ~/.kimi-code + Kimi Work) hold identical copies of the same transcript file,
     // skip the duplicate blob instead of doubling turns and usage events.
     if (
-      (current.draft.source_platform === "codex" || current.draft.source_platform === "kimi") &&
+      (current.draft.source_platform === "codex" ||
+        current.draft.source_platform === "kimi" ||
+        current.draft.source_platform === "cline" ||
+        current.draft.source_platform === "roo_code") &&
       sessionInput.blobs.length > 0 &&
       sessionInput.blobs.every(
         (incomingBlob) =>
@@ -57,6 +60,57 @@ export function mergeSessionBuildInput(
           current.blobs.some((existingBlob) => existingBlob.checksum === incomingBlob.checksum),
       )
     ) {
+      return;
+    }
+    if (
+      (current.draft.source_platform === "cline" || current.draft.source_platform === "roo_code") &&
+      current.blobs.length > 0 &&
+      sessionInput.blobs.length > 0
+    ) {
+      if (preferIncomingClineTaskCopy(sessionInput, current)) {
+        const droppedPath = current.blobs[0]?.origin_path;
+        const keptPath = sessionInput.blobs[0]?.origin_path;
+        const droppedBlobId = current.blobs[0]?.id ?? current.draft.id;
+        current.draft = { ...sessionInput.draft };
+        current.blobs = [...sessionInput.blobs];
+        current.records = [...sessionInput.records];
+        current.fragments = [...sessionInput.fragments];
+        current.atoms = [...sessionInput.atoms];
+        current.edges = [...sessionInput.edges];
+        current.loss_audits = [
+          ...sessionInput.loss_audits,
+          createLossAudit(
+            current.draft.source_id,
+            droppedBlobId,
+            "dropped_for_projection",
+            `Duplicate ${current.draft.source_platform} task copy ${droppedPath ?? "<unknown>"} was superseded by ${keptPath ?? "<unknown>"}; the native task is projected once.`,
+            {
+              stageKind: "extract_records",
+              diagnosticCode: "cline_family_duplicate_task_copy",
+              severity: "info",
+              sessionRef: current.draft.id,
+            },
+          ),
+        ];
+      } else {
+        const droppedPath = sessionInput.blobs[0]?.origin_path;
+        const keptPath = current.blobs[0]?.origin_path;
+        const droppedBlobId = sessionInput.blobs[0]?.id ?? sessionInput.draft.id;
+        current.loss_audits.push(
+          createLossAudit(
+            current.draft.source_id,
+            droppedBlobId,
+            "dropped_for_projection",
+            `Duplicate ${current.draft.source_platform} task copy ${droppedPath ?? "<unknown>"} was superseded by ${keptPath ?? "<unknown>"}; the native task is projected once.`,
+            {
+              stageKind: "extract_records",
+              diagnosticCode: "cline_family_duplicate_task_copy",
+              severity: "info",
+              sessionRef: current.draft.id,
+            },
+          ),
+        );
+      }
       return;
     }
     let replacedAntigravityDb = false;
@@ -135,6 +189,18 @@ export function mergeSessionBuildInput(
     edges: [...sessionInput.edges],
     loss_audits: [...sessionInput.loss_audits],
   });
+}
+
+function preferIncomingClineTaskCopy(incoming: SessionBuildInput, current: SessionBuildInput): boolean {
+  const latestTime = (input: SessionBuildInput): string =>
+    input.atoms.reduce((latest, atom) => (atom.time_key > latest ? atom.time_key : latest), input.draft.updated_at ?? "");
+  const nextTime = latestTime(incoming);
+  const existingTime = latestTime(current);
+  if (nextTime !== existingTime) return nextTime > existingTime;
+  if (incoming.atoms.length !== current.atoms.length) return incoming.atoms.length > current.atoms.length;
+  const nextPath = incoming.blobs[0]?.origin_path ?? "";
+  const existingPath = current.blobs[0]?.origin_path ?? "";
+  return nextPath.localeCompare(existingPath) < 0;
 }
 
 export function hasAntigravitySqliteConversation(session: SessionBuildInput): boolean {
