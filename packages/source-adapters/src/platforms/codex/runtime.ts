@@ -809,8 +809,12 @@ function stableEventCallId(prefix: string, record: RawRecord): string {
   return `${prefix}:${record.id}`;
 }
 
+const CODEX_EXIT_HINT_RE = /exit/i;
+const CODEX_EXIT_CODE_RE = /\b(?:Process exited with code|Exit code:?|exit_code"?\s*:\s*)\s*(-?\d+)\b/i;
+
 function extractExitCodeFromText(output: string): number | undefined {
-  const match = /\b(?:Process exited with code|Exit code:?|exit_code"?\s*:\s*)\s*(-?\d+)\b/iu.exec(output);
+  if (!CODEX_EXIT_HINT_RE.test(output)) return undefined;
+  const match = CODEX_EXIT_CODE_RE.exec(output);
   if (!match?.[1]) return undefined;
   const code = Number(match[1]);
   return Number.isSafeInteger(code) ? code : undefined;

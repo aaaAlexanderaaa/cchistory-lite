@@ -410,3 +410,71 @@ test("CLI stats supports built-in rules, --no-builtin-rules, scoped --multiplier
     await rm(tempDir, { recursive: true, force: true });
   }
 });
+
+test("CLI stats --since prunes archived JSONL files while preserving totals and --project resolution", async () => {
+  const { utimes } = await import("node:fs/promises");
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), "cchistory-cli-stats-prune-"));
+  try {
+    const codexDir = path.join(tempDir, ".codex/sessions");
+    await mkdir(codexDir, { recursive: true });
+    const oldDate = new Date("2026-08-01T10:00:00.000Z");
+    const recentDate = new Date("2026-12-04T10:00:00.000Z");
+
+    const oldFile = path.join(codexDir, "old.jsonl");
+    await writeFile(oldFile, [
+      JSON.stringify({ timestamp: "2026-08-01T10:00:00.000Z", type: "session_meta", payload: { id: "old-cli", cwd: "/workspace/archived-app" } }),
+      JSON.stringify({ timestamp: "2026-08-01T10:00:01.000Z", type: "event_msg", payload: { type: "user_message", message: "old question" } }),
+      JSON.stringify({ timestamp: "2026-08-01T10:00:02.000Z", type: "event_msg", payload: { type: "token_count", info: { last_token_usage: { input_tokens: 900, output_tokens: 100, total_tokens: 1000 }, total_token_usage: { input_tokens: 900, output_tokens: 100, total_tokens: 1000 } } } }),
+      JSON.stringify({ timestamp: "2026-08-01T10:00:02.000Z", type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "old answer" }] } }),
+    ].join("\n") + "\n");
+    await utimes(oldFile, oldDate, oldDate);
+
+    const recentFile = path.join(codexDir, "recent.jsonl");
+    await writeFile(recentFile, [
+      JSON.stringify({ timestamp: "2026-12-04T10:00:00.000Z", type: "session_meta", payload: { id: "new-cli", cwd: "/workspace/active-app" } }),
+      JSON.stringify({ timestamp: "2026-12-04T10:00:01.000Z", type: "event_msg", payload: { type: "user_message", message: "new question" } }),
+      JSON.stringify({ timestamp: "2026-12-04T10:00:02.000Z", type: "event_msg", payload: { type: "token_count", info: { last_token_usage: { input_tokens: 400, output_tokens: 50, total_tokens: 450 }, total_token_usage: { input_tokens: 400, output_tokens: 50, total_tokens: 450 } } } }),
+      JSON.stringify({ timestamp: "2026-12-04T10:00:02.000Z", type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "new answer" }] } }),
+    ].join("\n") + "\n");
+    await utimes(recentFile, recentDate, recentDate);
+
+    const fixedNow = () => Date.parse("2026-12-05T00:00:00.000Z");
+    const prunedRun = captureCliIo(tempDir, { homeDir: tempDir, now: fixedNow });
+    assert.equal(
+      await runLiteCli(
+        ["stats", "--source-root", `codex=${codexDir}`, "--since", "7d", "--diagnostics", "--json"],
+        prunedRun.io,
+      ),
+      0,
+    );
+    const prunedPayload = JSON.parse(prunedRun.stdout.join("")) as {
+      overview: { total_tokens: number; total_turns: number };
+      read_status: { status: string; reasons: string[] };
+    };
+    assert.equal(prunedPayload.overview.total_tokens, 450);
+    assert.equal(prunedPayload.overview.total_turns, 1);
+    assert.equal(prunedPayload.read_status.status, "unverified");
+    assert.ok(prunedPayload.read_status.reasons.includes("observed_diagnostics"));
+    const diagEvents = prunedRun.stderr.join("").trim().split("\n").map((line) => JSON.parse(line) as { kind: string; pruned_files?: number });
+    assert.ok(diagEvents.some((event) => event.kind === "time_window_prune" && event.pruned_files === 1));
+
+    // Passing --project disables pruning so a zero-usage archived project resolves cleanly instead of failing.
+    const projectRun = captureCliIo(tempDir, { homeDir: tempDir, now: fixedNow });
+    assert.equal(
+      await runLiteCli(
+        ["stats", "--source-root", `codex=${codexDir}`, "--since", "7d", "--project", "archived-app", "--json"],
+        projectRun.io,
+      ),
+      0,
+    );
+    const projectPayload = JSON.parse(projectRun.stdout.join("")) as {
+      overview: { total_tokens: number; total_turns: number };
+      read_status: { status: string };
+    };
+    assert.equal(projectPayload.overview.total_tokens, 0);
+    assert.equal(projectPayload.overview.total_turns, 0);
+    assert.equal(projectPayload.read_status.status, "no_known_gaps");
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});

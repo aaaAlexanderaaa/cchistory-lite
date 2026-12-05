@@ -49,6 +49,7 @@ import { buildSourcesPayload, renderSources } from "./cli-render-collections.js"
 import { runExport } from "./cli-export.js";
 import {
   launchTui,
+  resolveStatsScanActivityAfterMs,
   runAgentCommand,
   runQueryCommand,
   runShowWithContext,
@@ -176,6 +177,7 @@ export async function runLiteCli(argv: string[], io: LiteCliIo = defaultIo()): P
       parsed.command === "stats" && value(parsed, "home")
         ? path.resolve(io.cwd, value(parsed, "home")!)
         : undefined;
+    const statsActivityAfterMs = resolveStatsScanActivityAfterMs(parsed, io);
     const snapshot = await scan(
       parsed,
       io,
@@ -183,6 +185,7 @@ export async function runLiteCli(argv: string[], io: LiteCliIo = defaultIo()): P
       jsonMode !== "none",
       {
         ...(statsHomeOverride ? { homeDir: statsHomeOverride } : {}),
+        ...(statsActivityAfterMs !== undefined ? { activityAfterMs: statsActivityAfterMs } : {}),
         ...(requiresConversationEvidence(parsed) ? { retainConversationEvidence: true } : {}),
         ...(statsSessionBypass
           ? { sessionRefs: exactStatsSessions, limitFiles: undefined, scanGuard: { profile: "light", bypass: true } }

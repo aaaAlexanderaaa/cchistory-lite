@@ -242,7 +242,7 @@ export {
 } from "./projection-audit.js";
 export { installRuntimeWarningFilter } from "./runtime-warning-filter.js";
 
-export { interpretSessionEvidence } from "./session-interpreter.js";
+export { interpretSessionEvidence, type ContextBuildMode } from "./session-interpreter.js";
 export { QUERY_COLUMNS, collectionQueryTemplate, executeCanonicalQuery, executeQueryRows } from "./query.js";
 
 export { summarizeDirectoryScope } from "./directory-scope.js";

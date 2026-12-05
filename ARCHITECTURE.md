@@ -148,11 +148,23 @@ records and parse losses remain in the payload. There is no process-wide store-c
 cache, so the next read observes SQLite WAL changes through its read-only transaction.
 
 The collector still hydrates native draft metadata, performs source-specific cross-file
-reconciliation, and decodes question schemas. The interpretation boundary constructs semantic
-context nodes eagerly. For `contextMode: "none"`, canonical skips tool/system display masking,
-previews and tool-input serialization; runtime drops those context nodes after deriving turns.
-Assistant masking, linking, ordering, tool association and usage remain canonical work. This is
-optional display formatting, not bounded native decoding or fully optional context construction.
+reconciliation, and decodes question schemas. The interpretation boundary
+(`session-interpreter.ts` + `turn-context-builder.ts`) supports three context build modes:
+`"full"` constructs complete `TurnContextProjection` nodes; `"evidence_only"`
+(`contextMode: "none"` with `retainConversationEvidence: true`) retains masked assistant replies
+for conversation evidence without system messages or tool-call projections; and `"summary_only"`
+(`contextMode: "none"` without conversation evidence) skips `TurnContextProjection` allocation
+and assistant text masking altogether while sharing the exact token-usage attribution rules.
+Linking, ordering, tool usage summaries, and session-family accounting remain canonical work.
+
+For windowed CLI `stats` reads (`--since` / `--start` / `--from` without `--project` or
+`--session`), runtime passes `activityAfterMs` to `time-window-plan.ts` and
+`source-adapters/src/core/time-window-pruning.ts`. A plain-text JSONL session family (including
+fork parents, delegated children, and companion files) is pruned only when BOTH OS `mtime` and a
+64 KiB content tail timestamp precede `activityAfterMs - 36 h`; pruned files stay registered in
+`selectionEvidence` so mid-scan mutations fall back automatically to an unpruned read, and
+`read_status` reports `unverified` (`observed_diagnostics`) whenever files were pruned. See
+[2026-12-05 M2 scan speed benchmarks](docs/research/2026-12-05-m2-scan-speed.md).
 
 Sources are scanned one at a time so each raw payload is released before the next begins.
 Adapters declaring `logicalSessionGrouping: "source_session_id"` (Codex, Claude Code) are

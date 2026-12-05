@@ -14,6 +14,8 @@ import {
   QueryValidationError,
   SQL_REQUEST_SCHEMA,
   formatScanGuardWarning,
+  parseDateOrRelativeStart,
+  resolveUsageTimezone,
   scanLiteHistory,
   scanLiteQuery,
   type LiveHistorySnapshot,
@@ -222,6 +224,41 @@ export async function runShowWithContext(parsed: ParsedArgs, io: LiteCliIo, json
     snapshot = await scan(parsed, io, "matching", jsonMode !== "none", { contextTarget: { kind, ref } });
   }
   runShow(parsed, snapshot, io, jsonMode);
+}
+
+export function resolveStatsScanActivityAfterMs(parsed: ParsedArgs, io: LiteCliIo): number | undefined {
+  if (parsed.command !== "stats") return undefined;
+  if (values(parsed, "project").length > 0 || values(parsed, "session").length > 0) return undefined;
+  const sinceRaw = parsed.values.get("since")?.at(-1);
+  const startRaw = parsed.values.get("start")?.at(-1);
+  const fromRaw = parsed.values.get("from")?.at(-1);
+  if (startRaw && fromRaw && startRaw.trim() !== fromRaw.trim()) return undefined;
+  const effectiveRaw = startRaw ?? fromRaw ?? sinceRaw;
+  if (!effectiveRaw) return undefined;
+  const explicitWeekMode = parsed.values.get("week-mode")?.at(-1);
+  if (
+    !explicitWeekMode &&
+    values(parsed, "pricing").length > 0 &&
+    /week/iu.test(effectiveRaw)
+  ) {
+    return undefined;
+  }
+  try {
+    const timeZone = resolveUsageTimezone(parsed.values.get("tz")?.at(-1));
+    const nowMs = (io.now ?? Date.now)();
+    const weekMode =
+      explicitWeekMode === "iso_week" || explicitWeekMode === "custom_reset" || explicitWeekMode === "rolling_7d"
+        ? explicitWeekMode
+        : "rolling_7d";
+    const bounds = parseDateOrRelativeStart(effectiveRaw, {
+      timezone: timeZone,
+      week_mode: weekMode,
+      now_ms: nowMs,
+    });
+    return bounds.after_ts;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function runStats(parsed: ParsedArgs, snapshot: LiveHistorySnapshot | undefined, io: LiteCliIo, jsonMode: JsonOutputMode): Promise<void> {

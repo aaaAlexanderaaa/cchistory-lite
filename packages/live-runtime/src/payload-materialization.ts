@@ -31,6 +31,7 @@ import type { LiteContextMode, LiteContextTarget, LiveSourcePayload, ScanLiteHis
 export function buildLiveSnapshot(
   probe: { host: Host; sources: readonly LiveSourcePayload[] },
   limitedScan = false,
+  timeWindowPrunedFiles = 0,
 ): LiveHistorySnapshot {
   const dedupedPayloads = deduplicateOverlappingMultiRootPayloads(probe.sources);
   const sources = dedupedPayloads.map((payload) => payload.source);
@@ -85,6 +86,7 @@ export function buildLiveSnapshot(
     }),
     candidates,
     limitedScan,
+    timeWindowPrunedFiles,
   );
 }
 

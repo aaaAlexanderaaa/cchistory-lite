@@ -109,7 +109,8 @@ export function detectToolResultStatus(
     return { status: "error", errorMessage: firstLine(explicitErr, 120) };
   }
 
-  if (/^(?:error|traceback|failed|fatal|exception|command failed|permission denied)\b/iu.test(output.trimStart())) {
+  const trimmedStart = leadingNonWhitespaceSlice(output, 32);
+  if (ERROR_PREFIX_RE.test(trimmedStart)) {
     return { status: "error", errorMessage: firstLine(output, 120) };
   }
 
@@ -583,8 +584,23 @@ export function buildSessionUsageEvents(params: {
   });
 }
 
+const EXIT_HINT_RE = /exit/i;
+const EXIT_CODE_RE = /\b(?:Process exited with code|Exit code:?|exit_code"?\s*:\s*)\s*(-?\d+)\b/i;
+const ERROR_PREFIX_RE = /^(?:error|traceback|failed|fatal|exception|command failed|permission denied)\b/i;
+
+function leadingNonWhitespaceSlice(value: string, maxChars: number): string {
+  let start = 0;
+  while (start < value.length) {
+    const code = value.charCodeAt(start);
+    if (code > 32 && code !== 0xfeff && code !== 0x00a0) break;
+    start += 1;
+  }
+  return value.slice(start, start + maxChars);
+}
+
 function extractExitCode(output: string): number | undefined {
-  const match = /\b(?:Process exited with code|Exit code:?|exit_code"?\s*:\s*)\s*(-?\d+)\b/iu.exec(output);
+  if (!EXIT_HINT_RE.test(output)) return undefined;
+  const match = EXIT_CODE_RE.exec(output);
   if (!match?.[1]) return undefined;
   const code = Number(match[1]);
   return Number.isSafeInteger(code) ? code : undefined;
@@ -597,18 +613,23 @@ function extractErrorMessage(
 ): string | undefined {
   const explicit = asString(payload.error_message) ?? asString(payload.error);
   if (explicit) return firstLine(explicit, 120);
-  const trimmed = output.trim();
-  if (trimmed) return firstLine(trimmed, 120);
+  const line = firstLine(output, 120);
+  if (line) return line;
   if (exitCode !== undefined && exitCode !== 0) return `exit code ${exitCode}`;
   return undefined;
 }
 
 function firstLine(value: string, maxChars: number): string {
-  const line = value
-    .split(/\r?\n/u)
-    .map((entry) => entry.trim())
-    .find((entry) => entry.length > 0);
-  return clipText(line ?? value.trim(), maxChars);
+  let start = 0;
+  while (start < value.length) {
+    const newline = value.indexOf("\n", start);
+    const end = newline === -1 ? value.length : newline;
+    const candidate = value.slice(start, end).trim();
+    if (candidate.length > 0) return clipText(candidate, maxChars);
+    if (newline === -1) break;
+    start = newline + 1;
+  }
+  return clipText(value.trim(), maxChars);
 }
 
 function clipText(value: string, maxChars: number): string {

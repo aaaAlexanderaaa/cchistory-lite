@@ -119,7 +119,12 @@ export class LiveHistorySnapshot {
   private readonly usageBaseRowsCache = new BoundedCache<string, readonly UsageAggregationRow[]>(8, 50_000,
     (rows, key) => rows.length + Math.ceil(key.length / 128));
 
-  constructor(data: LiveSnapshotInputData, searchCandidates: readonly DerivedCandidate[] = [], readonly limitedScan = false) {
+  constructor(
+    data: LiveSnapshotInputData,
+    searchCandidates: readonly DerivedCandidate[] = [],
+    readonly limitedScan = false,
+    readonly timeWindowPrunedFiles = 0,
+  ) {
     this.data = {
       ...data,
       related_work: data.related_work ?? [],
@@ -156,7 +161,7 @@ export class LiveHistorySnapshot {
       projectionIssueCount: this.projectionIssues.length,
       unknownDirectorySessions: this.getDirectoryScopeDiagnostics(directoryScope)?.unknown_directory_sessions,
       limitedScan: this.limitedScan,
-      observedDiagnostics: diagnostics === "observed",
+      observedDiagnostics: diagnostics === "observed" || this.timeWindowPrunedFiles > 0,
     });
   }
 

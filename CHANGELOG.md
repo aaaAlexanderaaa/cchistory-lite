@@ -9,6 +9,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Zero-store scan speedups (M2):
+  - Added `contextBuildMode` (`"full" | "evidence_only" | "summary_only"`) in
+    `packages/canonical/src/turn-context-builder.ts` so `contextMode: "none"` skips full
+    `TurnContextProjection` allocation, assistant masking, and tool-call projections while
+    preserving exact 21-adapter canonical parity.
+  - Added double-verified conservative time-window archive pruning (`activityAfterMs`) for
+    plain-text JSONL session families in `time-window-pruning.ts` and `time-window-plan.ts`,
+    wired into windowed CLI `stats --since/--start/--from` with fork/subagent family retention,
+    version-guarded live-mutation fallback, `time_window_prune` diagnostics, and honest
+    `read_status` (`unverified` / `observed_diagnostics`) reporting.
 - Canonical upstream source format-drift warnings (`source_blobs_without_sessions`,
   `high_unrecognized_record_ratio`, and `usage_capable_source_zero_tokens`) in
   `packages/canonical/src/source-format-drift.ts`, exposed on
@@ -17,6 +27,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Accelerated hot-path text/regex scanning across `codex/runtime.ts`, `canonical/src/tool-call-summary.ts`,
+  and `domain/src/masks.ts` (ASCII pre-check on exit-code extraction, O(1) error-prefix/first-line
+  scans, and precompiled per-context mask templates), delivering 5.4×–6.7× faster heavy scans and
+  11.7× faster windowed archive `stats` scans on fixed corpora.
 - Tightened public schema and contract parity: added `$id` headers to
   `cchistory-lite-query-v3.schema.json` and `cchistory-lite-query-result-v3.schema.json`,
   and enforced 1:1 parity across `schemas/`, `agent-contract.ts`, and `verify-lite-artifact.mjs`.

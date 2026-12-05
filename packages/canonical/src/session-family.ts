@@ -660,6 +660,7 @@ function collectToolIo(
   const inputs: ToolIoIndex["inputs"] = [];
   const outputs: ToolIoIndex["outputs"] = [];
   const spawnCallIds = new Set<string>();
+  const spawnInputNamesByCallId = new Map<string, string[]>();
   const sessionByTurnId = new Map(turns.map((turn) => [turn.id, turn.session_id]));
   for (const atom of atoms) {
     if (atom.content_kind === "tool_call") {
@@ -667,24 +668,28 @@ function collectToolIo(
       if (!SPAWN_TOOL_NAMES.has(toolName)) continue;
       const input = isRecord(atom.payload.input) ? atom.payload.input : {};
       const callId = asOptionalString(atom.payload.call_id);
-      if (SPAWN_TOOL_NAMES.has(toolName)) {
-        if (callId) spawnCallIds.add(callId);
-        inputs.push({
-          parentSessionRef: atom.session_ref,
-          names: collectTargetNames(input),
-          text: asOptionalString(input.prompt) ?? asOptionalString(input.description) ?? asOptionalString(input.task),
-          callId,
-        });
+      const names = collectTargetNames(input);
+      if (callId) {
+        spawnCallIds.add(callId);
+        spawnInputNamesByCallId.set(callId, names);
       }
+      inputs.push({
+        parentSessionRef: atom.session_ref,
+        names,
+        text: asOptionalString(input.prompt) ?? asOptionalString(input.description) ?? asOptionalString(input.task),
+        callId,
+      });
     }
   }
   for (const atom of atoms) {
     if (atom.content_kind !== "tool_result") continue;
     const callId = asOptionalString(atom.payload.call_id);
     if (!callId || !spawnCallIds.has(callId)) continue;
+    const resultNames = collectTargetNames(isRecord(atom.payload) ? atom.payload : {});
+    const callInputNames = spawnInputNamesByCallId.get(callId) ?? [];
     outputs.push({
       parentSessionRef: atom.session_ref,
-      names: collectTargetNames(isRecord(atom.payload) ? atom.payload : {}),
+      names: uniqueStrings([...resultNames, ...callInputNames]),
       text: asOptionalString(atom.payload.output),
       callId,
     });

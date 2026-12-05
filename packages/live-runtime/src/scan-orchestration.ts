@@ -174,7 +174,7 @@ async function withPreparedScan<T extends LiveHistorySnapshot | LiveQueryRead>(
     const metadata = new PreparationMetadata();
     const plans = new Map<string, Promise<PreparedSourceScan>>();
     const getPlan: GetSourceScanPlan = (source, scanOptions) => {
-      const key = JSON.stringify([source.id, scanOptions.sessionRefs ?? []]);
+      const key = JSON.stringify([source.id, scanOptions.sessionRefs ?? [], scanOptions.activityAfterMs ?? null]);
       let pending = plans.get(key);
       if (!pending) {
         pending = prepareSourceScan(source, scanOptions, sourceAdapters, metadata).catch(async (error) => {
@@ -246,11 +246,13 @@ async function scanResolvedSources(
   const scanSources = async (scanOptions: ScanLiteHistoryOptions) => {
     const nextPayloads: LiveSourcePayload[] = [];
     let nextHost: Host | undefined;
+    let totalPrunedFiles = 0;
     // Reuse this attempt's inventory, then scan one source at a time so raw
     // adapter payloads can be released promptly.
     for (const source of sources) {
       const plan = await getPlan(source, scanOptions);
       let result: Awaited<ReturnType<typeof scanSourceWithCollector>>;
+      let sourcePrunedFiles = plan.prunedFiles?.length ?? 0;
       try {
         for (const evidence of plan.selectionEvidence) await sourceAdapters.assertSourceFileReadPlanCurrent(evidence);
         if (selection) await sourceAdapters.assertSourceFileReadPlanCurrent(plan.readPlan);
@@ -277,8 +279,19 @@ async function scanResolvedSources(
             );
         for (const evidence of plan.selectionEvidence) await sourceAdapters.assertSourceFileReadPlanCurrent(evidence);
         if (selection) await sourceAdapters.assertSourceFileReadPlanCurrent(plan.readPlan);
+        if (sourcePrunedFiles > 0) {
+          totalPrunedFiles += sourcePrunedFiles;
+          scanOptions.onDiagnostic?.({
+            kind: "time_window_prune",
+            source_id: source.id,
+            slot_id: source.slot_id,
+            pruned_files: sourcePrunedFiles,
+            retained_files: plan.readPlan.files.length,
+          });
+        }
       } catch (error) {
         if (!(error instanceof sourceAdapters.SourceFileReadPlanChangedError)) throw error;
+        sourcePrunedFiles = 0;
         if (selection) selection.stopped = false;
         if (work) {
           work.fallbackReason = "source_changed";
@@ -331,22 +344,22 @@ async function scanResolvedSources(
       const emptyProbe = await sourceAdapters.runSourceProbe(interpretSessionEvidence, {}, []);
       nextHost = emptyProbe.host;
     }
-    return { host: nextHost, payloads: nextPayloads };
+    return { host: nextHost, payloads: nextPayloads, totalPrunedFiles };
   };
 
-  let { host, payloads } = await scanSources(options);
+  let { host, payloads, totalPrunedFiles } = await scanSources(options);
   const requestedSessionRefs = options.sessionRefs?.filter((ref) => ref.trim().length > 0) ?? [];
   const limitedScan = options.sample !== undefined || options.limitFiles !== undefined;
-  if (requestedSessionRefs.length === 0) return buildLiveSnapshot({ host, sources: payloads }, limitedScan);
+  if (requestedSessionRefs.length === 0) return buildLiveSnapshot({ host, sources: payloads }, limitedScan, totalPrunedFiles);
 
   const missingChildRefs = missingDelegatedChildSessionRefs(payloads, requestedSessionRefs);
   if (missingChildRefs.length > 0) {
     const expandedOptions = { ...options, sessionRefs: [...requestedSessionRefs, ...missingChildRefs] };
     await scanGuard.assess(expandedOptions);
-    ({ host, payloads } = await scanSources(expandedOptions));
+    ({ host, payloads, totalPrunedFiles } = await scanSources(expandedOptions));
   }
 
-  const combined = buildLiveSnapshot({ host, sources: payloads }, limitedScan);
+  const combined = buildLiveSnapshot({ host, sources: payloads }, limitedScan, totalPrunedFiles);
   const resolvedSessionRefs = requestedSessionRefs.map((ref) => {
     const session = combined.getSession(ref);
     if (!session) throw new SessionReferenceNotFoundError(`Lite scan did not find requested session ${ref}.`);
@@ -358,5 +371,6 @@ async function scanResolvedSources(
       sources: payloads.map((payload) => filterLiveSourcePayloadBySessions(payload, resolvedSessionRefs)),
     },
     limitedScan,
+    totalPrunedFiles,
   );
 }

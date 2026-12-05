@@ -22,6 +22,10 @@ import {
 } from "./scan-guard.js";
 import type { QueryReadWork, SelectiveGroupPlan } from "./selective-query.js";
 import { assertLiteSourceRoot, isExplicitSourceRootOverride } from "./source-resolution.js";
+import {
+  pruneLogicalSessionGroupsByTimeWindow,
+  pruneSourceFilesByTimeWindow,
+} from "./time-window-plan.js";
 import type { ScanLiteHistoryOptions } from "./types.js";
 
 export { selectSampleSourceFiles } from "./sample-selection.js";
@@ -38,6 +42,7 @@ export interface PreparedSourceScan {
   selectSessionFiles?: boolean;
   groups?: readonly LogicalSessionScanGroup[];
   fallbackFiles?: readonly string[];
+  prunedFiles?: readonly string[];
   skippedSupplementalRoots?: ReadonlyArray<{ path: string; reason: string }>;
 }
 
@@ -139,6 +144,12 @@ export async function prepareSourceScan(
   let groups: readonly LogicalSessionScanGroup[] | undefined;
   const selectionEvidence = new Set<SourceFileReadPlan>();
   let skippedSupplementalRoots: ReadonlyArray<{ path: string; reason: string }> | undefined;
+  let prunedFiles: readonly string[] | undefined;
+  const allowTimeWindowPrune =
+    options.activityAfterMs !== undefined &&
+    Number.isFinite(options.activityAfterMs) &&
+    !options.sample &&
+    !options.sessionRefs?.length;
   if (adapter?.projectionBoundary === "logical_session") {
     ({ files, groups, discoveredPrimaryFiles, skippedSupplementalRoots } = await prepareLogicalSessionGroups(
       source,
@@ -153,6 +164,23 @@ export async function prepareSourceScan(
         return inspected.metadata;
       },
     ));
+    if (allowTimeWindowPrune && groups && groups.length > 0) {
+      const pruned = await pruneLogicalSessionGroupsByTimeWindow({
+        source,
+        groups,
+        activityAfterMs: options.activityAfterMs!,
+        safeMode: options.safeMode ?? false,
+        sourceAdapters: adapters,
+      });
+      if (pruned.prunedFiles.length > 0) {
+        selectionEvidence.add(
+          await adapters.createSourceFileReadPlan(source, pruned.prunedFiles, options.safeMode ?? false),
+        );
+        prunedFiles = pruned.prunedFiles;
+        groups = pruned.retainedGroups.length > 0 ? pruned.retainedGroups : undefined;
+        files = pruned.retainedGroups.flatMap((group) => group.files);
+      }
+    }
   } else {
     const inventory = await adapters.inspectSourceFileInventory(
       source.platform,
@@ -167,6 +195,22 @@ export async function prepareSourceScan(
       files = files.filter((file) => sourceFileMayBeInDirectoryScope(adapters, source, file, options.directoryScope!));
     }
     if (options.sample) files = await selectSampleSourceFiles(source, files, options.sample.perSource, adapters);
+    if (allowTimeWindowPrune && files.length > 0) {
+      const pruned = await pruneSourceFilesByTimeWindow({
+        source,
+        files,
+        activityAfterMs: options.activityAfterMs!,
+        safeMode: options.safeMode ?? false,
+        sourceAdapters: adapters,
+      });
+      if (pruned.prunedFiles.length > 0) {
+        selectionEvidence.add(
+          await adapters.createSourceFileReadPlan(source, pruned.prunedFiles, options.safeMode ?? false),
+        );
+        prunedFiles = pruned.prunedFiles;
+        files = pruned.retainedFiles;
+      }
+    }
   }
   const selectedFiles = groups ? groups.flatMap((group) => group.files) : files;
   const readPlan = await adapters.createSourceFileReadPlan(source, selectedFiles, options.safeMode ?? false);
@@ -184,6 +228,7 @@ export async function prepareSourceScan(
     selectSessionFiles,
     groups,
     fallbackFiles: groups ? files : undefined,
+    ...(prunedFiles ? { prunedFiles } : {}),
     skippedSupplementalRoots,
   };
 }
@@ -381,15 +426,22 @@ async function prepareLogicalSessionGroups(
     return root;
   };
   for (const meta of inspectedFiles) {
-    if (
-      meta.sessionKeyState === "known" &&
-      meta.forkParentKey &&
-      selectedKeys.has(meta.sessionKey) &&
-      selectedKeys.has(meta.forkParentKey)
-    ) {
+    if (meta.sessionKeyState !== "known" || !selectedKeys.has(meta.sessionKey)) continue;
+    if (meta.forkParentKey && selectedKeys.has(meta.forkParentKey)) {
       const child = rootOf(meta.sessionKey);
       const parent = rootOf(meta.forkParentKey);
       if (child !== parent) roots.set(child, parent);
+    }
+    if (options.activityAfterMs !== undefined && meta.relatedSessionRefs?.length) {
+      for (const relRef of meta.relatedSessionRefs) {
+        for (const candidateKey of selectedKeys) {
+          if (candidateKey !== meta.sessionKey && sessionRefMatchesGroup(relRef, candidateKey, source)) {
+            const a = rootOf(meta.sessionKey);
+            const b = rootOf(candidateKey);
+            if (a !== b) roots.set(a, b);
+          }
+        }
+      }
     }
   }
   const filesByFamily = new Map<string, string[]>();

@@ -247,6 +247,36 @@ const BUILTIN_MASK_TEMPLATES: readonly BuiltinMaskTemplate[] = [
   },
 ];
 
+interface CompiledMaskTemplate {
+  readonly template: BuiltinMaskTemplate;
+  readonly regex?: RegExp;
+}
+
+const COMPILED_TEMPLATES_BY_CONTEXT: Record<MaskApplicationContext, readonly CompiledMaskTemplate[]> = (() => {
+  const contexts: MaskApplicationContext[] = [
+    "user_message",
+    "system_message",
+    "assistant_reply",
+    "tool_input",
+    "tool_output",
+  ];
+  const table = {} as Record<MaskApplicationContext, readonly CompiledMaskTemplate[]>;
+  for (const context of contexts) {
+    table[context] = BUILTIN_MASK_TEMPLATES
+      .filter((template) => template.is_active && template.applies_to.includes(context))
+      .sort((left, right) => left.priority - right.priority)
+      .map((template): CompiledMaskTemplate => {
+        if (template.match_type !== "regex") return { template };
+        try {
+          return { template, regex: new RegExp(template.match_pattern, "g") };
+        } catch {
+          return { template };
+        }
+      });
+  }
+  return table;
+})();
+
 export function getBuiltinMaskTemplates(): BuiltinMaskTemplate[] {
   return BUILTIN_MASK_TEMPLATES.map((template) => ({ ...template, applies_to: [...template.applies_to] }));
 }
@@ -260,19 +290,15 @@ export function applyMaskTemplates(
     return { display_segments: [{ type: options.injected ? "injected" : "text", content: "" }], canonical_text: "" };
   }
 
-  const excludedTemplateIds = new Set(options.exclude_template_ids ?? []);
-  const templates = getBuiltinMaskTemplates()
-    .filter(
-      (template) =>
-        template.is_active &&
-        template.applies_to.includes(context) &&
-        !excludedTemplateIds.has(template.id),
-    )
-    .sort((left, right) => left.priority - right.priority);
+  const excludedTemplateIds = options.exclude_template_ids?.length
+    ? new Set(options.exclude_template_ids)
+    : undefined;
+  const templates = COMPILED_TEMPLATES_BY_CONTEXT[context];
   const regions: MatchRegion[] = [];
 
-  for (const template of templates) {
-    for (const region of findMatches(rawText, template)) {
+  for (const compiled of templates) {
+    if (excludedTemplateIds?.has(compiled.template.id)) continue;
+    for (const region of findMatches(rawText, compiled)) {
       if (regions.some((existing) => overlaps(region, existing))) {
         continue;
       }
@@ -331,16 +357,18 @@ export function extractCanonicalText(segments: readonly DisplaySegment[]): strin
     .trim();
 }
 
-function findMatches(rawText: string, template: BuiltinMaskTemplate): MatchRegion[] {
+function findMatches(rawText: string, compiled: CompiledMaskTemplate): MatchRegion[] {
+  const { template, regex } = compiled;
   if (template.match_type === "prefix") {
     if (!rawText.startsWith(template.match_pattern)) {
       return [];
     }
+    const prefixEnd = findPrefixEnd(rawText);
     return [
       {
         start: 0,
-        end: findPrefixEnd(rawText),
-        content: rawText.slice(0, findPrefixEnd(rawText)),
+        end: prefixEnd,
+        content: rawText.slice(0, prefixEnd),
         template,
       },
     ];
@@ -365,24 +393,21 @@ function findMatches(rawText: string, template: BuiltinMaskTemplate): MatchRegio
     return regions;
   }
 
-  try {
-    const regex = new RegExp(template.match_pattern, "g");
-    const regions: MatchRegion[] = [];
-    for (let match = regex.exec(rawText); match; match = regex.exec(rawText)) {
-      regions.push({
-        start: match.index,
-        end: match.index + match[0].length,
-        content: match[0],
-        template,
-      });
-      if (match[0].length === 0) {
-        regex.lastIndex += 1;
-      }
+  if (!regex) return [];
+  regex.lastIndex = 0;
+  const regions: MatchRegion[] = [];
+  for (let match = regex.exec(rawText); match; match = regex.exec(rawText)) {
+    regions.push({
+      start: match.index,
+      end: match.index + match[0].length,
+      content: match[0],
+      template,
+    });
+    if (match[0].length === 0) {
+      regex.lastIndex += 1;
     }
-    return regions;
-  } catch {
-    return [];
   }
+  return regions;
 }
 
 function findPrefixEnd(rawText: string): number {

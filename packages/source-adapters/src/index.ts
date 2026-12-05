@@ -47,6 +47,15 @@ export type {
   SupportedSourcePlatform,
 } from "./platforms/types.js";
 
+export {
+  TIME_WINDOW_PRUNE_JSONL_PLATFORMS,
+  TIME_WINDOW_PRUNE_SKEW_MS,
+  TIME_WINDOW_TAIL_MAX_LINES,
+  TIME_WINDOW_TAIL_READ_BYTES,
+  inspectFileActivityPruning,
+  type FileActivityPruneReason,
+  type FileActivityPruningResult,
+} from "./core/time-window-pruning.js";
 export { inspectCodexActivityEvidence, type CodexActivityEvidence } from "./platforms/codex/activity-evidence.js";
 
 export { SourceReadBudgetExceededError } from "./core/read-budget.js";

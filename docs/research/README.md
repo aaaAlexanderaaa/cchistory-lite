@@ -9,6 +9,7 @@ recommendations describe the stage when they were written, not an ever-growing i
 
 | Report | Evidence and code stage |
 | --- | --- |
+| [M2 zero-store scan speed](2026-12-05-m2-scan-speed.md) | V8 CPU hotspot profiling, D1 context skipping, hot-path regex/mask optimization, and conservative time-window archive pruning benchmarks vs. `adc85df` |
 | [Magpie usage comparison](2026-12-04-magpie-usage.md) | Native token and price comparisons for all 21 adapters, including request, session and gateway coverage |
 | [Gemini and Antigravity CLI storage](2026-12-01-google-cli-storage.md) | Official agy 1.5.20 binary descriptors, Gemini producer replay rules, missing roots, fixtures and authentication limits |
 | [Source compatibility research](2026-11-23-source-compatibility.md) | Pinned Tokscale format/root observations, existing-source gaps, 12 new candidates, format sharing and native acquisition boundaries |

@@ -16,6 +16,7 @@ import "./core/directory-preview.test.js";
 import "./core/file-read-plan.test.js";
 import "./core/read-budget.test.js";
 import "./core/decoded-record.test.js";
+import "./core/time-window-pruning.test.js";
 import "./platforms/cursor.test.js";
 import "./platforms/deepseek-harness.test.js";
 import "./platforms/opencode-sqlite.test.js";

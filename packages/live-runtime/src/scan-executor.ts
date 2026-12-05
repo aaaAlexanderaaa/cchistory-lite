@@ -49,10 +49,12 @@ export async function scanSourceWithCollector(
   if (selectSessionFiles && !options.readBudget) {
     sourceFiles = await sourceAdapters.selectSourceSessionFiles(source, sourceFiles, options.sessionRefs!);
   }
+  const contextBuildMode =
+    contextMode !== "none" ? "full" : options.retainConversationEvidence ? "evidence_only" : "summary_only";
   const probe = await sourceAdapters.runSourceProbe(
     (evidence) => {
       if (work) work.canonicalInterpretations++;
-      return interpretSessionEvidence(evidence, { formatContextBodies: contextMode !== "none" });
+      return interpretSessionEvidence(evidence, { contextBuildMode });
     },
     {
       ...buildProbeOptions(source, options),
@@ -110,11 +112,13 @@ export async function scanLogicalSessionGroups(
   let forwardedSourceStart = false;
   let host: Host | undefined;
 
+  const contextBuildMode =
+    contextMode !== "none" ? "full" : options.retainConversationEvidence ? "evidence_only" : "summary_only";
   for (const [groupIndex, group] of selectedGroupFiles.entries()) {
     const probe = await sourceAdapters.runSourceProbe(
       (evidence) => {
         if (work) work.canonicalInterpretations++;
-        return interpretSessionEvidence(evidence, { formatContextBodies: contextMode !== "none" });
+        return interpretSessionEvidence(evidence, { contextBuildMode });
       },
       {
         ...buildProbeOptions(source, options, group.targetSessionRefs),

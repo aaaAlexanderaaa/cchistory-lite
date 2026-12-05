@@ -6,7 +6,7 @@
   "required": ["schema", "kind"],
   "properties": {
     "schema": { "const": "cchistory-lite-diagnostic/v1" },
-    "kind": { "enum": ["read_start", "read_done", "read_error", "progress", "budget", "query_work", "cache", "notice"] },
+    "kind": { "enum": ["read_start", "read_done", "read_error", "progress", "budget", "query_work", "cache", "time_window_prune", "notice"] },
     "attempt_id": { "type": "string" },
     "read_id": { "type": "string" },
     "stage": { "type": "string" },

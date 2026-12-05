@@ -57,6 +57,13 @@ export interface ScanLiteHistoryOptions extends ResolveLiteSourcesOptions {
   retainConversationEvidence?: boolean;
   /** Attempt-local native allocation admission, installed by the runtime guard. */
   readBudget?: SourceReadBudget;
+  /**
+   * Optional lower activity timestamp bound (epoch ms) for windowed read paths
+   * such as `stats --since/--start`. When set, archived JSONL session families
+   * whose OS mtime and verified content tail both precede the cutoff minus the
+   * safety slack may be skipped, with version-guarded fallback on live changes.
+   */
+  activityAfterMs?: number;
   limitFiles?: number;
   safeMode?: boolean;
   contextMode?: LiteContextMode;
