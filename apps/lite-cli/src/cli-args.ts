@@ -51,6 +51,7 @@ const VALUE_FLAGS = new Set([
   "calendar-palette",
   "format",
   "out",
+  "lang",
   "dir",
   "home",
   "agent",
@@ -62,7 +63,7 @@ const BOOLEAN_FLAGS = new Set([
   "safe", "json", "help", "version", "all", "no-dir", "complete", "diagnostics",
   "explain-pricing", "no-builtin-rules", "anomalies", "only-anomalies", "include-subagents",
   "prompts-only", "full", "compact", "stats", "calendar", "no-local", "color", "no-color",
-  "no-activity", "envelope", "with-git",
+  "no-activity", "envelope", "with-git", "with-inventory", "anonymize", "all-time",
 ]);
 
 export const FORBIDDEN_COMMANDS = new Set([
@@ -77,7 +78,7 @@ export const FORBIDDEN_COMMANDS = new Set([
 ]);
 
 export const KNOWN_COMMANDS = new Set([
-  "sources", "ls", "latest", "sample", "tree", "search", "show", "stats", "trace",
+  "sources", "ls", "latest", "sample", "tree", "search", "show", "stats", "report", "trace",
   "inventory", "merge-projects", "export", "query", "shell", "tui", "agent",
 ]);
 
@@ -94,6 +95,17 @@ export function parseArgs(argv: string[]): ParsedArgs {
       }
       if (argument === "-h") {
         booleans.add("help");
+        continue;
+      }
+      if (argument === "-o") {
+        const nextValue = argv[index + 1];
+        if (nextValue === undefined || nextValue === "" || nextValue.startsWith("--")) {
+          throw new UsageError("-o requires a value.");
+        }
+        index += 1;
+        const entries = valuesMap.get("out") ?? [];
+        entries.push(nextValue);
+        valuesMap.set("out", entries);
         continue;
       }
       if (!argument.startsWith("--")) {
@@ -254,13 +266,13 @@ export function resolveSearchGroupBy(parsed: ParsedArgs, contentMode: "conversat
 
 export function commandAcceptsDirectoryScope(command: string): boolean {
   return command === "ls" || command === "latest" || command === "sample" || command === "tree" || command === "search"
-    || command === "stats" || command === "inventory" || command === "query" || command === "shell" || command === "tui";
+    || command === "stats" || command === "report" || command === "inventory" || command === "query" || command === "shell" || command === "tui";
 }
 
 export function defaultsDirectoryScopeToCwd(parsed: ParsedArgs): boolean {
   if (!commandAcceptsDirectoryScope(parsed.command)) return false;
   if (parsed.command === "inventory") return parsed.values.has("agent");
-  if (parsed.command === "stats" || parsed.command === "tui") return false;
+  if (parsed.command === "stats" || parsed.command === "report" || parsed.command === "tui") return false;
   if (parsed.command === "ls" && (parsed.positionals[0] ?? "projects") === "sources") return false;
   if (parsed.command === "tree" && (parsed.positionals[0] ?? "projects") !== "projects") return false;
   return true;

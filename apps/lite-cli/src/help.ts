@@ -21,8 +21,8 @@ Common commands:
       Inspect one session, full prompt + assistant replies, or source diagnostics.
   cchistory-lite stats [--since today|7d|30d] [--by project,model,source,hour|day|session|family|tool|turn] [--session <ref>] [--anomalies]
       Machine-wide token, cost, cache-hit distribution, anomaly, and quota diagnostics (pass --dir . for one directory).
+  cchistory-lite report [out.html] [--lang zh|en] [--since year|--all-time] [--with-inventory] [--anonymize] [--json]
   cchistory-lite trace <session_ref|turn_ref> [--only-anomalies] [--include-subagents] [--limit <n>]
-      Step-by-step call waterfall, subagent family breakdown, tool loops, and cache-miss attribution.
   cchistory-lite inventory [--dir <path>] [--agent <tool>] [--since 30d] [--no-activity] [--envelope] [--json]
   cchistory-lite ls [projects|sessions|families|sources] [--with-git] [--limit <n>|--all]
   cchistory-lite merge-projects <file1.json> <file2.json> [...] [--json] [--envelope --host-id <name>]
@@ -30,7 +30,7 @@ Common commands:
   cchistory-lite export --format jsonl|json|markdown [--out <file>|-]
 
 Scope & agents:
-  latest / search / ls / tree default to current directory (--no-dir for machine); stats, inventory, and tui default to whole machine.
+  latest / search / ls / tree default to current directory (--no-dir for machine); stats, report, inventory, and tui default to whole machine.
   For AI agents & automation: cchistory-lite agent | agent skill | query | shell --json
   All flags for one command:  cchistory-lite help <command>  (or <command> --help)
 

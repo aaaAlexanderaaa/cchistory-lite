@@ -177,8 +177,10 @@ export {
   TOOL_OUTPUT_NOTABLE_BYTES,
   detectSourceFormatDrift,
   resolveProviderIdleTtlGapMs,
+  buildUsageAuditReport,
 } from "@cchistory/canonical";
 export type {
+  BuildUsageAuditReportInput,
   BuildUsageCalendarOptions,
   BuildUsageDigestOptions,
   DenseTimePoint,

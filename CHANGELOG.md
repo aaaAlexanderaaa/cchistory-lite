@@ -9,6 +9,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Self-contained offline single-file HTML annual & audit report command `cchistory-lite report [output.html]` (M4, [`docs/design/DESIGN.md`](docs/design/DESIGN.md)):
+  - Defaults to a 365-day (`year`) Chinese (`--lang zh`) annual briefing with an English edition via `--lang en` (override window with `--since`, `--start`/`--end`, or `--all-time`) and reuses `stats` filtering, pricing rules/multipliers, quota tracking, and multi-host `--digest` / `--no-local` merging with zero persistent store and zero external CDNs.
+  - Renders a Direction B (`1A Sand`) warm editorial layout with chapter-aligned right-margin sidenotes (collapsing inline beneath paragraphs on half-screen and mobile viewports), interactive 53-week SVG calendar micro-treemap (`source | model | project | host | role`), monthly & 24-hour rhythm charts, 5-part cost mix & cache distribution, cost-ranked breakdown tables with Focus+Context cross-highlighting and URL hash sync, ranked diagnostics, and optional `--with-inventory` agent/MCP/startup-context audit.
+  - Enforces a prompt-free, title-free, path-free, secret-free canonical boundary (`packages/canonical/src/report.ts`, `report-sanitize.ts`), adds `--anonymize` (`Project A/B/…`, `Host 1/2/…`), ships `schemas/cchistory-lite-report-v1.schema.json` for `--json`, and rejects unsafe export destinations (`~/.cchistory`, `cchistory.sqlite`, symlinks, native source roots).
 - Experimental read-only `cline` and `roo_code` adapters (M3, lifting supported sources to 23)
   via a shared `packages/source-adapters/src/platforms/cline-family/` reader:
   - Discovers VS Code / fork `globalStorage` roots (`Code`, `Code - Insiders`, `Cursor`,

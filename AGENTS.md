@@ -56,8 +56,7 @@ When looking up native history while working here, follow
   ambiguity with the user before editing surface code.
 - Diagnosis, read-only inspection, and low-fidelity proposals are allowed before approval; changes
   to CLI/TUI layout, hierarchy, styling, labels, or interaction behavior are not.
-- Lite currently has only CLI and ANSI TUI surfaces (zero HTML/CSS); if a web or HTML surface is
-  added later, apply explicit design-token and layout modularization rules before building it.
+- For CLI, ANSI TUI, and the standalone offline HTML report (`apps/lite-cli/src/report/`, governed by [`docs/design/DESIGN.md`](docs/design/DESIGN.md)), keep design tokens, structural layout, and interactive client behavior in separate modules and verify any HTML layout change across desktop, half-screen, and mobile viewports before completing it.
 
 ## Before you commit
 

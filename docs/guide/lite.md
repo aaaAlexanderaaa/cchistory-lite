@@ -114,6 +114,9 @@ stats [--by source|project|model|host|role|session|family|tool|turn|hour|hour_of
       [--calendar] [--calendar-by source|model|project|host|role|mix|intensity]
       [--calendar-metric adjusted_cost|tokens|list_cost|calls] [--calendar-fill stipple|scaled|full]
       [--calendar-mode auto|3x1|2x1|1x1] [--calendar-theme dark|light] [--calendar-palette sage|rose|teal]
+report [output.html] [--out <file>|-] [--lang zh|en] [--since <window>|--all-time] [--start <time>] [--end <time>]
+       [--with-inventory] [--anonymize] [--digest <file|dir>] [--no-local] [--with-git]
+       [--project <ref>] [--model <pattern>] [--host <id>] [--role <role>] [--pricing <file>] [--quota <usd>] [--json]
 trace <session_ref|turn_ref> [--include-subagents] [--only-anomalies] [--limit <n>] [--offset <n>]
       [--pricing <file>] [--no-builtin-rules] [--tz <zone>]
 inventory [--home <path>] [--dir <path>] [--no-dir] [--since <window>] [--no-activity]
@@ -589,6 +592,29 @@ narrow column paging, and a pinned 2-line selected-call tool inspector). `y` cop
 assistant reply, and `R` exits the TUI and prints the resume command directly to
 stdout. A failed refresh keeps the previous complete snapshot available. When
 stdout is not interactive, the TUI renders one fixed snapshot frame and exits 0.
+
+## Standalone Offline HTML Report
+
+Generate a self-contained single-file HTML annual & audit briefing (zero network requests, zero CDNs, zero persistent store):
+
+```bash
+# Default 365-day annual report in Chinese (writes cchistory-report-YYYY-MM-DD.html)
+cchistory-lite report
+
+# English edition
+cchistory-lite report annual-2026-en.html --lang en
+
+# Full history + local agent/MCP/startup-context audit + anonymized labels for sharing
+cchistory-lite report annual-2026.html --all-time --with-inventory --anonymize
+
+# Multi-host annual report from exported digests without scanning local disk
+cchistory-lite report team-annual.html --digest ./digests --no-local --anonymize
+
+# Machine-readable JSON payload (cchistory-lite-report/v1)
+cchistory-lite report --json
+```
+
+`report` is strictly prompt-free, title-free, path-free, and secret-free at the canonical boundary (`packages/canonical/src/report.ts`). By default it preserves sanitized project basenames and host labels; `--anonymize` deterministically replaces them with `Project A/B/…` and `Host 1/2/…` across the 53-week calendar wall, breakdown tables, and diagnostics. Output destinations reject `~/.cchistory`, `cchistory.sqlite`, symlinks, and native source roots.
 
 ## One-Way Export
 

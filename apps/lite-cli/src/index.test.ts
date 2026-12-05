@@ -1815,7 +1815,7 @@ test("Lite CLI agent prints the machine-readable contract without scanning", asy
   assert.equal(contract.cli.name, "cchistory-lite");
   assert.match(contract.cli.version, /^\d+\.\d+\.\d+/u);
 
-  const commandNames = ["sources", "ls", "latest", "sample", "tree", "search", "show", "stats", "trace", "inventory", "merge-projects", "query", "shell", "export", "tui", "help", "agent"];
+  const commandNames = ["sources", "ls", "latest", "sample", "tree", "search", "show", "stats", "report", "trace", "inventory", "merge-projects", "query", "shell", "export", "tui", "help", "agent"];
   assert.deepEqual(Object.keys(contract.commands).sort(), [...commandNames].sort());
   for (const name of commandNames) {
     const command = contract.commands[name]!;
@@ -1855,6 +1855,7 @@ test("Lite CLI agent prints the machine-readable contract without scanning", asy
     "cchistory-lite-query-result/v2",
     "cchistory-lite-error/v1",
     "cchistory-lite-export/v1",
+    "cchistory-lite-report/v1",
     "cchistory-lite-agent/v1",
   ]) {
     assert.ok(schemaIds.includes(id), `contract output_schemas omits ${id}`);
@@ -1960,7 +1961,8 @@ test("Lite CLI agent contract flags match the parser in both directions", async 
     "--pricing", "--alias", "--multiplier", "--cache-read-multiplier", "--cache-write-multiplier",
     "--no-builtin-rules", "--quota", "--export-pricing", "--export-digest", "--digest", "--origin",
     "--calendar-by", "--calendar-metric", "--calendar-fill", "--calendar-mode", "--calendar-theme", "--calendar-palette", "--explain-pricing",
-    "--format", "--out", "--dir", "--home", "--agent", "--host-id", "--no-activity", "--envelope", "--with-git",
+    "--format", "--out", "--lang", "--dir", "--home", "--agent", "--host-id", "--no-activity", "--envelope", "--with-git",
+    "--with-inventory", "--anonymize", "--all-time",
     "--request", "--safe", "--json", "--all", "--no-dir",
     "--help", "--version", "--sql", "--sql-file", "--params", "--complete", "--idle-timeout", "--diagnostics",
   ];
@@ -1987,6 +1989,7 @@ test("Lite CLI agent contract flags match the parser in both directions", async 
     search: ["mock"],
     show: ["session", session.id],
     stats: [],
+    report: ["--out", "-"],
     trace: [session.id],
     inventory: ["--home", emptyHomeDir],
     "merge-projects": [tempMergeFile],
@@ -2040,6 +2043,7 @@ test("Lite CLI agent contract flags match the parser in both directions", async 
       case "--calendar-palette": return [name, "sage"];
       case "--format": return [name, "jsonl"];
       case "--out": return [name, "-"];
+      case "--lang": return [name, "zh"];
       case "--dir": return [name, repoRoot];
       case "--home": return [name, emptyHomeDir];
       case "--agent": return [name, "codex"];
@@ -2087,6 +2091,15 @@ test("Lite CLI agent contract flags match the parser in both directions", async 
       }
       if (name === "stats" && flag === "--no-local") {
         argv = ["stats", "--digest", tempDigestFile, "--no-local"];
+      }
+      if (name === "report" && flag === "--no-local") {
+        argv = ["report", "--out", "-", "--digest", tempDigestFile, "--no-local"];
+      }
+      if (name === "report" && flag === "--with-inventory") {
+        argv = ["report", "--out", "-", "--home", emptyHomeDir, "--with-inventory"];
+      }
+      if (name === "report" && flag === "--all-time") {
+        argv = ["report", "--out", "-", "--all-time"];
       }
       const code = await run(argv);
       if (accepted.has(flag)) {

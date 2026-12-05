@@ -278,3 +278,7 @@ export {
   type BuildProjectsEnvelopeOptions,
   type MergeHostProjectsOptions,
 } from "./project-merge.js";
+export {
+  buildUsageAuditReport,
+  type BuildUsageAuditReportInput,
+} from "./report.js";

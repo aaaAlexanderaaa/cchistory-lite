@@ -48,6 +48,11 @@ export function validateCommandShape(parsed: ParsedArgs): void {
     case "query":
       assertNoPositionals(parsed, parsed.command);
       break;
+    case "report":
+      if (parsed.positionals.length > 1) {
+        throw new UsageError("report accepts at most one output file path.");
+      }
+      break;
     case "merge-projects":
       if (parsed.positionals.length === 0) {
         throw new UsageError("merge-projects requires at least one project snapshot JSON file.");
@@ -117,6 +122,32 @@ export function validateCommandOptions(parsed: ParsedArgs): void {
       "calendar-theme",
       "calendar-palette",
     ]) allowedValues.add(name);
+  } else if (parsed.command === "report") {
+    for (const name of [
+      "out",
+      "lang",
+      "project",
+      "dir",
+      "model",
+      "host",
+      "role",
+      "start",
+      "end",
+      "from",
+      "to",
+      "since",
+      "tz",
+      "week-mode",
+      "pricing",
+      "alias",
+      "multiplier",
+      "cache-read-multiplier",
+      "cache-write-multiplier",
+      "quota",
+      "digest",
+      "home",
+      "host-id",
+    ]) allowedValues.add(name);
   } else if (parsed.command === "trace") {
     for (const name of [
       "limit",
@@ -171,10 +202,11 @@ export function validateCommandOptions(parsed: ParsedArgs): void {
   if (
     parsed.booleans.has("no-builtin-rules") &&
     parsed.command !== "stats" &&
+    parsed.command !== "report" &&
     parsed.command !== "trace" &&
     parsed.command !== "tui"
   ) {
-    throw new UsageError(`--no-builtin-rules is only valid for stats, trace, and tui.`);
+    throw new UsageError(`--no-builtin-rules is only valid for stats, report, trace, and tui.`);
   }
   if (parsed.booleans.has("anomalies") && parsed.command !== "stats") {
     throw new UsageError(`--anomalies is only valid for stats.`);
@@ -200,8 +232,17 @@ export function validateCommandOptions(parsed: ParsedArgs): void {
   if (parsed.booleans.has("calendar") && parsed.command !== "stats" && parsed.command !== "tui") {
     throw new UsageError(`--calendar is only valid for stats and tui.`);
   }
-  if (parsed.booleans.has("no-local") && parsed.command !== "stats" && parsed.command !== "tui") {
-    throw new UsageError(`--no-local is only valid for stats and tui.`);
+  if (parsed.booleans.has("no-local") && parsed.command !== "stats" && parsed.command !== "report" && parsed.command !== "tui") {
+    throw new UsageError(`--no-local is only valid for stats, report, and tui.`);
+  }
+  if (parsed.booleans.has("with-inventory") && parsed.command !== "report") {
+    throw new UsageError(`--with-inventory is only valid for report.`);
+  }
+  if (parsed.booleans.has("anonymize") && parsed.command !== "report") {
+    throw new UsageError(`--anonymize is only valid for report.`);
+  }
+  if (parsed.booleans.has("all-time") && parsed.command !== "report") {
+    throw new UsageError(`--all-time is only valid for report.`);
   }
   if ((parsed.booleans.has("color") || parsed.booleans.has("no-color")) && parsed.command !== "tui") {
     throw new UsageError(`--color and --no-color are only valid for tui (use NO_COLOR=1 for plain CLI output).`);
@@ -221,9 +262,10 @@ export function validateCommandOptions(parsed: ParsedArgs): void {
     parsed.booleans.has("with-git") &&
     !(parsed.command === "ls" && lsTarget === "projects") &&
     parsed.command !== "stats" &&
+    parsed.command !== "report" &&
     parsed.command !== "tui"
   ) {
-    throw new UsageError(`--with-git is only valid for ls projects, stats, and tui.`);
+    throw new UsageError(`--with-git is only valid for ls projects, stats, report, and tui.`);
   }
   if (
     parsed.booleans.has("envelope") &&
@@ -254,6 +296,7 @@ export function validateCommandOptions(parsed: ParsedArgs): void {
   }
   if (
     (parsed.command === "export" ||
+      parsed.command === "report" ||
       parsed.command === "query" ||
       parsed.command === "agent" ||
       parsed.command === "inventory" ||

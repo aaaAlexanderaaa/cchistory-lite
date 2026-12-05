@@ -30,6 +30,7 @@ import {
   prepareQueryRequest,
   prepareQuerySnapshot,
 } from "./query.js";
+import { runReportCommand } from "./report/report-command.js";
 import { runStatsCommand } from "./stats-command.js";
 import { runTraceCommand } from "./trace-command.js";
 import { VERSION } from "./version.js";
@@ -227,13 +228,14 @@ export async function runShowWithContext(parsed: ParsedArgs, io: LiteCliIo, json
 }
 
 export function resolveStatsScanActivityAfterMs(parsed: ParsedArgs, io: LiteCliIo): number | undefined {
-  if (parsed.command !== "stats") return undefined;
+  if (parsed.command !== "stats" && parsed.command !== "report") return undefined;
+  if (parsed.command === "report" && parsed.booleans.has("all-time")) return undefined;
   if (values(parsed, "project").length > 0 || values(parsed, "session").length > 0) return undefined;
   const sinceRaw = parsed.values.get("since")?.at(-1);
   const startRaw = parsed.values.get("start")?.at(-1);
   const fromRaw = parsed.values.get("from")?.at(-1);
   if (startRaw && fromRaw && startRaw.trim() !== fromRaw.trim()) return undefined;
-  const effectiveRaw = startRaw ?? fromRaw ?? sinceRaw;
+  const effectiveRaw = startRaw ?? fromRaw ?? sinceRaw ?? (parsed.command === "report" ? "year" : undefined);
   if (!effectiveRaw) return undefined;
   const explicitWeekMode = parsed.values.get("week-mode")?.at(-1);
   if (
@@ -255,10 +257,36 @@ export function resolveStatsScanActivityAfterMs(parsed: ParsedArgs, io: LiteCliI
       week_mode: weekMode,
       now_ms: nowMs,
     });
+    if (bounds.after_ts === undefined) return undefined;
+    // Keep at least 31 days when --with-inventory correlates 30d MCP tool activity.
+    if (parsed.command === "report" && parsed.booleans.has("with-inventory")) {
+      return Math.min(bounds.after_ts, nowMs - 31 * 86_400_000);
+    }
     return bounds.after_ts;
   } catch {
     return undefined;
   }
+}
+
+export async function runReport(
+  parsed: ParsedArgs,
+  snapshot: LiveHistorySnapshot | undefined,
+  io: LiteCliIo,
+  jsonMode: JsonOutputMode,
+): Promise<void> {
+  await runReportCommand({
+    parsed,
+    snapshot,
+    io,
+    jsonMode,
+    directoryScope: resolveDirectoryScope(parsed, io),
+    deps: {
+      UsageError,
+      requireSource,
+      requireProject,
+      assertSafeExportDestination,
+    },
+  });
 }
 
 export async function runStats(parsed: ParsedArgs, snapshot: LiveHistorySnapshot | undefined, io: LiteCliIo, jsonMode: JsonOutputMode): Promise<void> {

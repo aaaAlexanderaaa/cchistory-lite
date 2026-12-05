@@ -52,6 +52,7 @@ import {
   resolveStatsScanActivityAfterMs,
   runAgentCommand,
   runQueryCommand,
+  runReport,
   runShowWithContext,
   runStats,
   runTraceWithTargetScan,
@@ -165,6 +166,10 @@ export async function runLiteCli(argv: string[], io: LiteCliIo = defaultIo()): P
       await runStats(parsed, undefined, io, jsonMode);
       return 0;
     }
+    if (parsed.command === "report" && parsed.booleans.has("no-local")) {
+      await runReport(parsed, undefined, io, jsonMode);
+      return 0;
+    }
     const exactStatsSessions =
       parsed.command === "stats"
         ? values(parsed, "session").filter((ref) => /^sess:[^:]+:.+$/u.test(ref))
@@ -174,7 +179,7 @@ export async function runLiteCli(argv: string[], io: LiteCliIo = defaultIo()): P
       exactStatsSessions.length > 0 &&
       exactStatsSessions.length === values(parsed, "session").length;
     const statsHomeOverride =
-      parsed.command === "stats" && value(parsed, "home")
+      (parsed.command === "stats" || parsed.command === "report") && value(parsed, "home")
         ? path.resolve(io.cwd, value(parsed, "home")!)
         : undefined;
     const statsActivityAfterMs = resolveStatsScanActivityAfterMs(parsed, io);
@@ -217,6 +222,9 @@ export async function runLiteCli(argv: string[], io: LiteCliIo = defaultIo()): P
         return 0;
       case "stats":
         await runStats(parsed, snapshot, io, jsonMode);
+        return 0;
+      case "report":
+        await runReport(parsed, snapshot, io, jsonMode);
         return 0;
       case "export":
         await runExport(parsed, snapshot, io);

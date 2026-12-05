@@ -99,6 +99,7 @@ async function main() {
       'cchistory-lite-merged-projects-v1.schema.json',
       'cchistory-lite-envelope-v1.schema.json',
       'cchistory-lite-usage-digest-v1.schema.json',
+      'cchistory-lite-report-v1.schema.json',
     ];
     const shippedSchemas = (await readdir(path.join(installedRoot, 'schemas')))
       .filter((name) => name.endsWith('.schema.json'))
@@ -139,6 +140,23 @@ async function main() {
       || queryPayload.operations[0].result?.total < 1
     ) {
       throw new Error(`Installed Lite CLI fixture query failed: ${query.stdout}`);
+    }
+    const reportJson = await execFile(
+      cli,
+      ['report', '--all-time', '--json', '--source-root', `codex=${fixtureRoot}`, '--source', 'codex', '--safe'],
+      { cwd: extractRoot, maxBuffer: 8 * 1024 * 1024 },
+    );
+    const reportPayload = JSON.parse(reportJson.stdout);
+    if (reportPayload.schema !== 'cchistory-lite-report/v1' || reportPayload.overview?.total_calls < 1) {
+      throw new Error(`Installed Lite CLI fixture report --json failed: ${reportJson.stdout}`);
+    }
+    const reportHtml = await execFile(
+      cli,
+      ['report', '-', '--all-time', '--anonymize', '--source-root', `codex=${fixtureRoot}`, '--source', 'codex', '--safe'],
+      { cwd: extractRoot, maxBuffer: 8 * 1024 * 1024 },
+    );
+    if (!reportHtml.stdout.includes('<!doctype html>') || !reportHtml.stdout.includes('cchistory-lite-report/v1')) {
+      throw new Error('Installed Lite CLI fixture report HTML export failed.');
     }
     await assertPublishableNpmPackage(installedRoot, tempRoot, expectedVersion);
     console.log('[cchistory] standalone Lite artifact verification passed');

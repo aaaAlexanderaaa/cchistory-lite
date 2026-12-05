@@ -18,7 +18,7 @@
     },
     "commands": {
       "type": "object",
-      "required": ["sources", "ls", "latest", "sample", "tree", "search", "show", "stats", "trace", "inventory", "merge-projects", "query", "shell", "export", "tui", "help", "agent"],
+      "required": ["sources", "ls", "latest", "sample", "tree", "search", "show", "stats", "report", "trace", "inventory", "merge-projects", "query", "shell", "export", "tui", "help", "agent"],
       "properties": {
         "sources": { "$ref": "#/$defs/command" },
         "ls": { "$ref": "#/$defs/command" },
@@ -28,6 +28,7 @@
         "search": { "$ref": "#/$defs/command" },
         "show": { "$ref": "#/$defs/command" },
         "stats": { "$ref": "#/$defs/command" },
+        "report": { "$ref": "#/$defs/command" },
         "trace": { "$ref": "#/$defs/command" },
         "inventory": { "$ref": "#/$defs/command" },
         "merge-projects": { "$ref": "#/$defs/command" },

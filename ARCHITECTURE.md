@@ -115,9 +115,10 @@ Storage-neutral semantics shared by every reader:
 - search matching and ranking (`search.ts`)
 - related-work projection (`related-work.ts`)
 - usage aggregation, offline pricing, multi-host digest deduplication, calendar
-  micro-treemap bucketing, and diagnostics (`usage.ts`, `usage-pricing.ts`,
-  `usage-time.ts`, `usage-diagnostics.ts`, `usage-breakdown.ts`, `usage-digest.ts`,
-  `usage-digest-merge.ts`, `usage-calendar.ts`, `usage-calendar-treemap.ts`)
+  micro-treemap bucketing, prompt-free annual/audit report synthesis, and diagnostics
+  (`usage.ts`, `usage-pricing.ts`, `usage-time.ts`, `usage-diagnostics.ts`,
+  `usage-breakdown.ts`, `usage-digest.ts`, `usage-digest-merge.ts`,
+  `usage-calendar.ts`, `usage-calendar-treemap.ts`, `report.ts`, `report-sanitize.ts`)
 - AI agent/MCP/extension activity correlation (`agent-inventory.ts`) with native
   per-tool pre-launch startup context merging (`startup_contexts`) and pure
   zero-I/O cross-host project reconciliation (`project-merge.ts`) plus shared
@@ -130,8 +131,8 @@ This layer decides *what history means*. It must never learn where history is st
 
 ### `@cchistory/source-adapters`
 
-The 21 adapters (10 `stable`, backed by `mock_data/stable-adapter-validation.json`
-real-world validation manifests and `registry.test.ts`, and 11 `experimental`),
+The 23 adapters (10 `stable`, backed by `mock_data/stable-adapter-validation.json`
+real-world validation manifests and `registry.test.ts`, and 13 `experimental`),
 plus the probe pipeline that drives them (`core/blob-capture.ts`, `core/record-extraction.ts`,
 `core/parser*.ts`, and `core/probe*.ts`). Each adapter knows one tool's on-disk layout
 and normalizes it into parsed session metadata, atoms, edges, and provenance. Runtime explicitly
@@ -276,9 +277,10 @@ layering. CLI `search` defaults to conversation search (`--content conversation`
 top-level session or `--group-by message`; `--prompts-only` restricts matching to titles and user
 prompts). The TUI search pane defaults to prompt/title matching and switches to full conversation
 search on demand with `Ctrl+F`. Terminal visualization (`stats-visuals.ts` in both surfaces),
-single-source CLI help (`help.ts` derived from `agent-contract.ts`), and TUI clipboard copy
-(`clipboard.ts`, OSC 52 + platform fallback) render or forward canonical snapshot data without
-computing usage or search semantics.
+single-source CLI help (`help.ts` derived from `agent-contract.ts`), the standalone offline HTML
+report (`apps/lite-cli/src/report/`, tokens/layout documented in [`docs/design/DESIGN.md`](docs/design/DESIGN.md)),
+and TUI clipboard copy (`clipboard.ts`, OSC 52 + platform fallback) render or forward canonical
+snapshot data without computing usage or search semantics.
 
 Canonical `conversation-evidence.ts` owns evidence ordering, content-bound cursors, bounded
 Unicode text pages and conversation search with delegated hits grouped under their parent.
@@ -300,7 +302,7 @@ Reading full assistant/tool context for every turn is the expensive path, so it 
 
 | Caller | Context mode |
 | --- | --- |
-| `sources`, `ls`, `latest`, `tree`, `search --prompts-only`, SQL `query`, `show project`, `show source`, `stats`, `inventory`, `shell` startup, TUI startup | `none` — tool/system display formatting skipped, context dropped after deriving turns (lightweight `tool_usage_summary` retained per session for activity correlation) |
+| `sources`, `ls`, `latest`, `tree`, `search --prompts-only`, SQL `query`, `show project`, `show source`, `stats`, `report`, `inventory`, `shell` startup, TUI startup | `none` — tool/system display formatting skipped, context dropped after deriving turns (lightweight `tool_usage_summary` retained per session for activity correlation) |
 | CLI `search` (default conversation), markdown `export`, TUI `Ctrl+F` conversation search, `query`/`shell` `content: "conversation"` | `none` with `retainConversationEvidence: true` — masked user and assistant text retained without heavy tool/system contexts |
 | `show session <complete-canonical-id>` | targeted `full` scan of that one logical session |
 | `show session <fuzzy-ref>`, `show turn <ref>` | one `matching` scan; context retained only for possible resolver matches |
