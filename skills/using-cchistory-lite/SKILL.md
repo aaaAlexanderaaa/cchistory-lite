@@ -142,10 +142,17 @@ cchistory-lite stats --export-digest ./host-a.usage.json.gz --host-id host-a --w
 cchistory-lite stats --digest ./digests/ --no-local --calendar --since year --json
 ```
 
+For a prompt-free, path-free standalone offline HTML annual/audit report (`--lang zh` default, `--lang en` for English) or its structured JSON payload (`cchistory-lite-report/v1`):
+
+```sh
+cchistory-lite report annual-report.html --lang en --with-inventory --anonymize
+cchistory-lite report --digest ./digests/ --no-local --all-time --json
+```
+
 ## Optional details
 
 No discovery or documentation command is required before a task query.
-`sources --json` reads root metadata only; `--complete` requests counted history.
+`sources --json` reads root metadata only; `--complete` requests counted history and surfaces upstream `diagnostics.format_drift` warnings when native formats shift.
 `agent` prints the full machine contract; `help query` gives a smaller reference.
 
 - [Evidence guide](../../docs/guide/agent-evidence.md): paging, cache lifetime, costs.

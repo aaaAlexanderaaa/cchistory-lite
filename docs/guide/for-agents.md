@@ -16,7 +16,7 @@ derivation → one in-memory snapshot → projections → the surface you called
 ```
 
 - One-shot commands (`sources --complete`, history `ls`, `latest`, `sample`, `tree`, `search`,
-  `show`, `stats`, `export`, `query`) each perform one fresh scan and drop the
+  `show`, `stats`, `report`, `export`, `query`) each perform one fresh scan and drop the
   snapshot on exit. There is no cross-command cache; zero-store is the design,
   not a missing feature.
 - The TUI holds one snapshot. Shell holds one collection plus a bounded detail
@@ -30,7 +30,7 @@ derivation → one in-memory snapshot → projections → the surface you called
   JSON/JSONL `export`, `show session <exact id>`, and context-matching
   `show` / `query` replies — retain more and therefore cost more.
 - Collection commands (`ls`, `latest`, `sample`, `search`, `tree projects`,
-  `query`, `shell`) default to `--dir=$PWD`. `stats` defaults to all discovered
+  `query`, `shell`) default to `--dir=$PWD`. `stats` and `report` default to all discovered
   history on the machine unless `--dir` is provided.
 
 ## Cost model
@@ -71,8 +71,9 @@ Resource admission applies to sample and exact-id reads as well as full reads:
    Large Codex/Claude/Factory JSONL is admitted by block and growing record;
    ZCode reads message groups and individual part values rather than one whole
    body table. Other formats can still require whole-file or whole-result allocations.
-   Full canonical contexts are still constructed before context-light reads discard
-   them. Streaming does not establish a bound on arbitrary semantic state.
+   `summary_only` context-light reads (`contextMode: "none"`) skip full `TurnContextProjection`
+   allocation, and `evidence_only` search reads retain masked user/reply evidence without full
+   tool/system bodies. Streaming still does not bound arbitrary semantic state.
 4. The watchdog reserves 25% of estimated system availability at scan start, capped
    at 512 MiB so normal host load changes with gigabytes still free do not abort a scan. It checks at progress/checkpoints;
    it cannot interrupt a synchronous native allocation.
@@ -92,7 +93,9 @@ shell reuse on stderr while preserving stdout. See the
 
 For empty scoped results, inspect `diagnostics.directory_scope`: unknown directory
 counts describe observed sessions excluded from the scope, not absent project history.
-Sources and loss audits describe other observed gaps. These diagnostics do not
+Sources, loss audits, and `diagnostics.format_drift` warnings (`source_blobs_without_sessions`,
+`high_unrecognized_record_ratio`, `usage_capable_source_zero_tokens`) describe other observed gaps
+or potential upstream schema changes. These diagnostics do not
 silently change the directory predicate or claim all native records were readable.
 The top-level `read_status` summarizes these gaps. `partial` and `unverified` need
 qualification; `no_known_gaps` is not a guarantee of atomic native completeness.
@@ -153,6 +156,12 @@ error lines on stdout and leave the shell available for subsequent commands.
   `{"kind":"read","turn_ref":"<turn_id>"}`. If the hit has a null turn ID,
   read `matched_session_id` with `session_ref`. Legacy `show session --json`
   omits reply bodies; bounded reads return both questions and answers.
+- **Export a share-safe annual/audit report**: run `cchistory-lite report [output.html]`
+  (default 365-day Chinese report; pass `--lang en`, `--all-time`, `--start`/`--end`,
+  `--with-inventory`, `--anonymize`, or `--digest <dir> --no-local`) for a single-file offline HTML
+  briefing, or append `--json` for the prompt-free, path-free `cchistory-lite-report/v1` payload
+  (multi-year ranges clamp only the 53-week calendar wall and record `calendar_start_date` /
+  `calendar_end_date`).
 - **Diagnose token/cache spikes**: run `stats --anomalies --json` (or shell
   `{"kind":"diagnose","since":"24h"}`) to get cache-hit distribution, main vs
   subagent role split, ranked anomalies, and repeated tool-loop clusters, then

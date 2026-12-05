@@ -48,7 +48,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Rewrote `README.md` around three core user journeys (multi-agent browsing/resume, token/cache
   auditing & offline HTML annual reporting, and local config inventory / agent-native JSON+SQL),
   added sanitized TUI and bilingual HTML preview screenshots under `docs/assets/`, and refreshed
-  the comparison matrix (`Omnilogue`, `cass`, `ccusage`) ahead of `v1.0.0` (M5).
+  the comparison matrix (`Omnilogue`, `cass`, `ccusage`) (M5).
+- Calibrated light-scan memory estimates (active unit `×3`, path-backed SQLite container `×1.5`,
+  default steady-state retained bytes `×0.15`, conversation-evidence retained bytes `×0.5`), split
+  steady-state vs peak-unit warnings in `ScanRiskAssessment`, and promoted `factory_droid`, `amp`,
+  `gemini`, `cursor_agent`, and `grok` to `logical_session` projection boundaries with single-file
+  uncertainty isolation and one transient read-plan retry (`d683e64`).
 - Accelerated hot-path text/regex scanning across `codex/runtime.ts`, `canonical/src/tool-call-summary.ts`,
   and `domain/src/masks.ts` (ASCII pre-check on exit-code extraction, O(1) error-prefix/first-line
   scans, and precompiled per-context mask templates), delivering 5.4×–6.7× faster heavy scans and
@@ -91,6 +96,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Runtime multi-root scanning: fixed `beginScanGuard` collisions on repeatable `--source-root`
   arguments and cleaned up losing `candidates`, `related_work`, and `blobs` during overlapping
   session deduplication.
+- Reports, digest merging, export guards, and time-window pruning (`3fa520d`):
+  - Extracted full-range period, monthly trend (with dense-axis label thinning), and highlight
+    resolution into `packages/canonical/src/report-period.ts` and added optional
+    `calendar_start_date` / `calendar_end_date` fields to `cchistory-lite-report/v1` so 366-day
+    calendar clamping stays scoped to the heatmap without distorting multi-year totals or narratives.
+  - Shared `resolveReportDefaultSince` with scan time-window resolution so `--end`/`--to`-only
+    reports retain pre-year history.
+  - Resolved default native source roots and honored `--source-root` / `--home` overrides in
+    `assertSafeExportDestination`, including `--no-local` digest exports without a local snapshot.
+  - Stripped inline absolute paths and replaced raw host, origin, label, and file path strings
+    across `sanitizeDigestMerge` source and aggregate warnings.
+  - Added `mergeReadStatuses` and `MergedUsageDataset.getReadStatus` to propagate merged
+    `read_status` across reports and re-exported digests, and preserved explicit `session_id`,
+    `turn_id`, `agent_name`, `source`, and `cache_creation_1h_input_tokens` on authoritative flat
+    billing `entries[]`.
+  - Unioned `relatedSessionRefs` alongside `forkParentKey` during time-window file-family pruning
+    via shared `sessionRefMatchesGroup`.
 
 ### Removed
 
