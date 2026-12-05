@@ -45,6 +45,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Rewrote `README.md` around three core user journeys (multi-agent browsing/resume, token/cache
+  auditing & offline HTML annual reporting, and local config inventory / agent-native JSON+SQL),
+  added sanitized TUI and bilingual HTML preview screenshots under `docs/assets/`, and refreshed
+  the comparison matrix (`Omnilogue`, `cass`, `ccusage`) ahead of `v1.0.0` (M5).
 - Accelerated hot-path text/regex scanning across `codex/runtime.ts`, `canonical/src/tool-call-summary.ts`,
   and `domain/src/masks.ts` (ASCII pre-check on exit-code extraction, O(1) error-prefix/first-line
   scans, and precompiled per-context mask templates), delivering 5.4×–6.7× faster heavy scans and

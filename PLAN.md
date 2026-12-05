@@ -12,6 +12,10 @@ Owner direction & selections (verbatim, 2026-12-04 / 2026-12-05):
 > 直接并入下一次发版
 >
 > 节奏 1（先稳底座，按序推 v1.0）：M1 契约与拆分 → M2 提速 → M3 Cline → M4 静态 HTML 报告 → M5 README 与 v1.0.0。代码最干净，但 HTML 报告会排到中后期。
+>
+> 出一个中文出一个英文吧，默认中文
+>
+> 可以，并且最好带点图片
 
 Three-perspective pre-code judgment:
 - **Executor**: Preserve all six product invariants (zero-store, read-only sources, one-way layering, canonical semantics, parse-boundary adapters, no mutation surface). Fold the three post-`v0.9.5` commits (`64c6e66`, `21b972e`, `d683e64`) into the next release rather than cutting an interim `v0.9.6`.
@@ -23,8 +27,8 @@ Three-perspective pre-code judgment:
 | **M1 — Contract tightening & hub modularization** | Remove unreferenced legacy `query-v1` / `query-result-v1` schemas, enforce 1:1 parity between `schemas/`, `agent-contract.ts`, and `verify-lite-artifact.mjs`, split the four >2,000-line production hubs with zero behavioral regressions, clarify `v1.0` adapter tier expectations, and add canonical upstream format-drift warnings. | **committed on `main` (`adc85df`)** |
 | **M2 — Zero-store scan speed** | Implement D1 (skip full context node construction in `contextMode: "none"`), optimize hot-path regex/mask scanning, add conservative time-window archive pruning for windowed `stats` reads with safe fallback, and benchmark before/after cold-scan latency and peak RSS on fixed corpora ([2026-12-05 M2 scan speed](docs/research/2026-12-05-m2-scan-speed.md)). | **committed on `main` (`d57a8ad`)** |
 | **M3 — High-demand adapter coverage (Cline & Roo Code)** | Implement native read-only `cline` (VS Code/fork task files + Cline CLI) and `roo_code` (shared `cline-family/` reader with post-`v3.29.5` cache normalization and Boomerang delegation) adapters with sanitized fixtures, zero projection/drift issues, and usage reconciliation ([2026-12-05 Cline & Roo Code storage](docs/research/2026-12-05-cline-roocode-storage.md)). Keep remaining 7 long-tail candidates demand-driven. | **committed on `main` (`553054e`)** |
-| **M4 — Self-contained static HTML annual & audit report** | One-way offline single-file HTML export (`cchistory-lite report [output.html]`, Direction B warm narrative briefing in [`docs/design/DESIGN.md`](docs/design/DESIGN.md)) with bilingual `--lang zh|en` output (default `zh`), combining `stats` (53-week calendar micro-treemap, monthly/24h rhythm, 5-part cost mix, multi-dimension breakdowns with Focus+Context, ranked anomalies, multi-host `--digest`) and optional `--with-inventory` startup-context audit, strictly prompt-free/path-free by default with `--anonymize` and `--json` (`cchistory-lite-report/v1`). Verified live in desktop (`1440×900`), half-screen (`800×900`), and mobile (`390×844`) viewports. | **completed (verified on working tree)** |
-| **M5 — v1.0.0 narrative & release** | Rewrite `README.md` around 3 immediate user journeys, refresh competitor matrix (`CCHV` → `omnilogue`), add real TUI/HTML previews, finalize `CHANGELOG.md`, and pass all release/artifact gates for `v1.0.0`. | pending |
+| **M4 — Self-contained static HTML annual & audit report** | One-way offline single-file HTML export (`cchistory-lite report [output.html]`, Direction B warm narrative briefing in [`docs/design/DESIGN.md`](docs/design/DESIGN.md)) with bilingual `--lang zh|en` output (default `zh`), combining `stats` (53-week calendar micro-treemap, monthly/24h rhythm, 5-part cost mix, multi-dimension breakdowns with Focus+Context, ranked anomalies, multi-host `--digest`) and optional `--with-inventory` startup-context audit, strictly prompt-free/path-free by default with `--anonymize` and `--json` (`cchistory-lite-report/v1`). Verified live in desktop (`1440×900`), half-screen (`800×900`), and mobile (`390×844`) viewports. | **committed on `main` (`9a6f1a9`)** |
+| **M5 — v1.0.0 narrative & release** | Rewrote `README.md` around 3 immediate user journeys, refreshed the competitor matrix (`Omnilogue`, `cass`, `ccusage`), added 4 sanitized real TUI and bilingual HTML preview screenshots under `docs/assets/`, finalized `CHANGELOG.md` `## [Unreleased]` for CI `1.0.0` dispatch (`RELEASING.md`), and verified `release:prepare -- 1.0.0 --check-only` plus all build/test/governance/artifact gates. | **completed (verified on working tree)** |
 
 ## Previous work — 2026-12-04 Native usage reconciliation with Magpie
 

@@ -1,60 +1,127 @@
 # CC History Lite
 
-**CC History** — browse and search your coding-agent **Conversations**
-history across Claude Code, Cursor, Codex, Gemini CLI, and more.
+Browse, search, and audit your local coding-agent history across 23 tools — Claude Code, Codex,
+Cursor, Cline, Roo Code, Antigravity, Gemini CLI, OpenCode, and more — directly from their native
+files on disk.
 
-CLI and TUI. No store. Works on a laptop, on a server, and as a
-subprocess an agent can call.
+CLI, TUI, and one-way offline HTML reports. **Zero persistent store.** Read-only against native
+sources. Runs on a laptop, over SSH, or as a structured JSON/SQL subprocess for another agent.
 
-Published as [`@cchistory/lite`](https://www.npmjs.com/package/@cchistory/lite).
-
-| | **Lite** | [CCHV](https://github.com/jhlee0409/claude-code-history-viewer) | [cass](https://github.com/Dicklesworthstone/coding_agent_session_search) |
-| --- | :---: | :---: | :---: |
-| CLI | ✓ | — | ✓ |
-| TUI | ✓ | — | ✓ |
-| Desktop / Web GUI | — | ✓ | — |
-| SSH / no display | ✓ | Web server | ✓ |
-| Agent `--json` | ✓ | — | ✓ |
-| Own database | **0** | 0 | SQLite index |
-| Semantic search | — | — | ✓ |
-| Sources | **23** | 29 | ~24 |
-| Search pays | every scan | GUI cache | disk index |
+Published on npm as [`@cchistory/lite`](https://www.npmjs.com/package/@cchistory/lite) (requires
+Node.js >= 22).
 
 ## Quick start
 
-Requires Node.js >= 22.
-
-| Who | Command |
-| --- | --- |
-| On your laptop | `npx @cchistory/lite tui` |
-| Check token cost & quota | `npx @cchistory/lite stats` (or `tui --stats`) |
-| Over SSH | `npx @cchistory/lite latest sessions 10` |
-| From an agent | `npx @cchistory/lite search "retry backoff" --json` |
-
 ```bash
-npx @cchistory/lite sources
-npx @cchistory/lite search "retry backoff" --source codex --limit 3
-npx @cchistory/lite stats --since today --quota 100
-npx @cchistory/lite show session sess:codex:…
-npx @cchistory/lite tui
+npx @cchistory/lite tui                               # Browse & search interactively
+npx @cchistory/lite stats --calendar                  # Terminal cost, cache & 53-week calendar
+npx @cchistory/lite report annual-report.html         # Offline HTML annual briefing (zh default; --lang en)
+npx @cchistory/lite search "retry backoff" --json     # Structured recall for scripts or agents
 ```
 
-`npm install -g @cchistory/lite` puts `cchistory-lite` and `cchistory-lite-tui`
-on `PATH`.
+Install globally (`npm install -g @cchistory/lite`) to put `cchistory-lite` and
+`cchistory-lite-tui` on `PATH`.
 
-CLI `search` checks titles, user prompts, and assistant replies by default (`--prompts-only`
-limits matching to titles and prompts; `--group-by message` lists every matching message).
-`stats` defaults to machine-wide usage, cost mix, cache hit rate, cache-hit distribution,
-main vs subagent role split, ranked anomalies, a centered 1/8th-block proportional
-calendar heatmap (`--calendar` or TUI `C`), multi-host/rotated-backup usage digests
-(`--export-digest` / `--digest` / `--no-local`), and host, role, hourly, session, family,
-tool, or turn rollups (`--dir <path>` scopes to one directory; `trace <session_ref|turn_ref>`
-inspects one session or turn's per-call waterfall and causal tool summaries).
+---
 
-Agents: [`skills/using-cchistory-lite/SKILL.md`](skills/using-cchistory-lite/SKILL.md).
-Copy-paste recipes: [`docs/guide/lite.md`](docs/guide/lite.md).
+## 1. Browse, search, and resume across 23 coding agents
 
-For questions about past decisions, open `cchistory-lite shell --dir /path/to/project --json`:
+Read every installed agent's native history in one view without copying or indexing files into a
+separate database. Delegated subagent sessions stay linked under their parent session, and turn
+details include native resume commands where supported.
+
+```bash
+npx @cchistory/lite tui                                   # Interactive project -> session -> turn browser
+npx @cchistory/lite latest sessions 10                    # Recent work across sources (ideal over SSH)
+npx @cchistory/lite search "retry backoff" --source codex # Full conversation search (prompts + replies)
+npx @cchistory/lite show session sess:codex:...           # Inspect turns, tool summaries, and resume command
+```
+
+CLI `search` checks titles, user prompts, and assistant replies by default (`--prompts-only` limits
+matching to titles and prompts; `--group-by message` lists every matching turn/message inside long
+sessions).
+
+![CC History Lite TUI browsing projects, turns, resume commands, and delegated sessions](docs/assets/tui-browse.png)
+
+---
+
+## 2. Audit token spend, prompt caching, and export an offline HTML annual report
+
+Understand where tokens and money actually go across tools, models, projects, roles (`main` vs
+`subagent`), and machines — using a bundled offline pricing catalog (2,565+ models), rule-based
+quota multipliers, and call-level prompt-cache diagnostics.
+
+### Terminal stats, calendar micro-treemap, and call waterfall
+
+```bash
+npx @cchistory/lite stats --since 30d --quota 150         # Spend mix, cache hit rate, anomalies & quota pace
+npx @cchistory/lite stats --calendar                      # 53-week proportional brick-wall calendar (or TUI `C`)
+npx @cchistory/lite trace sess:codex:...                  # Per-call waterfall & causal tool/error breakdown
+```
+
+Combine usage across multiple workstations or rotated backup directories without shipping
+transcripts:
+
+```bash
+# On each workstation or backup archive (prompt-free JSON or .json.gz)
+npx @cchistory/lite stats --since year --host-id linux-build-01 --export-digest linux-build-01.usage.json.gz
+
+# On your main machine, merge digests in memory and explore in TUI or CLI
+npx @cchistory/lite tui --stats --calendar --digest ./digests --since year
+```
+
+![CC History Lite TUI 53-week calendar micro-treemap with source shares and cache savings](docs/assets/tui-calendar.png)
+
+### Self-contained offline HTML annual & audit report
+
+Export a single standalone HTML file for big-screen reading or sharing. The report bundles its own
+CSS, inline SVG charts, and interactive Focus+Context filtering with **no external CDNs, no network
+requests, and no server**. It is strictly **prompt-free and path-free** by default (add
+`--anonymize` to replace project and host names with `Project A/B/...` and `Host 1/2/...`).
+
+```bash
+npx @cchistory/lite report                                # Default: 365-day Chinese report (--lang zh)
+npx @cchistory/lite report annual-en.html --lang en       # English edition
+npx @cchistory/lite report audit.html --with-inventory --anonymize --digest ./digests
+```
+
+![Offline single-file HTML annual report in English showing KPI cards and 53-week activity wall](docs/assets/report-annual-en.png)
+
+<details>
+<summary>Preview default Chinese edition (<code>--lang zh</code>)</summary>
+
+![Offline single-file HTML annual report in Chinese showing KPI cards and 53-week activity wall](docs/assets/report-annual-zh.png)
+
+</details>
+
+---
+
+## 3. Audit local agent configs & give AI agents structured history recall
+
+### Read-only agent, MCP, and multi-host Git inventory
+
+Inspect which MCP servers, rules, skills, plugins, and startup instructions each coding agent loads
+— with credentials and query secrets redacted before output — and reconcile Git repositories across
+machines offline:
+
+```bash
+npx @cchistory/lite inventory --dir .                     # Redacted MCP/rules/skills + 30-day activity correlation
+npx @cchistory/lite ls projects --with-git --envelope --host-id laptop-a > laptop-a.projects.json
+npx @cchistory/lite merge-projects laptop-a.projects.json workstation-b.projects.json
+```
+
+### Agent-native JSON, persistent shell, and finite SQL
+
+Other coding agents can query past decisions with bounded evidence reads, stable citations, and
+explicit `read_status` coverage metadata (bundled agent instructions:
+[`skills/using-cchistory-lite/SKILL.md`](skills/using-cchistory-lite/SKILL.md)):
+
+```bash
+npx @cchistory/lite agent                                 # Self-describing CLI contract & JSON schemas
+npx @cchistory/lite query --sql "SELECT session_id, title, updated_at FROM sessions ORDER BY updated_at DESC LIMIT 10" --json
+```
+
+For multi-step recall in one in-memory snapshot, open `cchistory-lite shell --dir /path/to/project --json`:
 
 ```json
 {"kind":"search","query":"retry backoff","content":"conversation"}
@@ -62,15 +129,35 @@ For questions about past decisions, open `cchistory-lite shell --dir /path/to/pr
 {"kind":"exit"}
 ```
 
-Conversation search includes masked user text and assistant answers. Reads return bounded
-evidence with stable citations and continuation cursors. Inspect `read_status` for known gaps;
-a successful query can still have unreadable native records or unattributed directories. See the
-[agent evidence guide](docs/guide/agent-evidence.md) for paging and snapshot lifetime.
+See the [agent evidence guide](docs/guide/agent-evidence.md) for paging, citations, and snapshot
+lifetime, and [`docs/guide/query.md`](docs/guide/query.md) for finite SQL and bound templates.
+
+---
+
+## How Lite compares
+
+| | **Lite** | [Omnilogue](https://github.com/jhlee0409/omnilogue) | [cass](https://github.com/Dicklesworthstone/coding_agent_session_search) | [ccusage](https://github.com/ryoppippi/ccusage) |
+| --- | :---: | :---: | :---: | :---: |
+| CLI | ✓ | — | ✓ | ✓ (usage) |
+| TUI | ✓ | — | ✓ | — |
+| Desktop / Web server | — | ✓ | — | — |
+| Offline HTML report | ✓ | — | — | — |
+| SSH / no display | ✓ | Web server | ✓ | ✓ |
+| Agent `--json` / SQL | `--json` + SQL | — | `--json` | `--json` |
+| Own database | **0** | 0 | SQLite index | 0 |
+| Semantic search | — | — | ✓ | — |
+| Sources | **23** | 25+ | 30+ | 15+ |
+| Search pays | every scan | GUI cache | disk index | usage scan |
+
+*Omnilogue was formerly published as Claude Code History Viewer (CCHV).*
+
+---
 
 ## Supported sources
 
-Lite scans every registered adapter whose default root exists on the machine.
-Each adapter is referenced by its slot id.
+Lite scans every registered adapter whose default root exists on the machine. Reference any adapter
+by its slot id (`--source <slot>`), or point it at a custom path or backup directory with
+`--source-root <slot>=<path>` (repeatable).
 
 | Slot | Tool | Default root | Tier |
 | --- | --- | --- | --- |
@@ -98,127 +185,82 @@ Each adapter is referenced by its slot id.
 | `cline` | Cline | VS Code / fork `globalStorage/saoudrizwan.claude-dev` (`Code`, `Code - Insiders`, `Cursor`, `Windsurf`, `VSCodium`), `$CLINE_DATA_DIR`, `$CLINE_DIR/data`, `~/.cline/data` | experimental |
 | `roo_code` | Roo Code | VS Code / fork `globalStorage/rooveterinaryinc.roo-cline` (`Code`, `Code - Insiders`, `Cursor`, `Windsurf`, `VSCodium`), plus `~/.vscode-mock/global-storage` when `tasks/` exists | experimental |
 
-`cursor` still merges Agent CLI transcripts with composer/chat-store evidence
-when they share a native agent id.
-`antigravity` reads SQLite conversations and independent model-call usage
-directly (verified against 2.32.1). Totals include cache reads/writes and output (including reasoning).
-The agy CLI and newer IDE roots use the same reader. Core protobuf fields were also checked
-against the official agy 1.5.20 binary; an authenticated agy capture was unavailable.
-Assistant-only delegated work contributes usage while retaining zero user turns.
-`stats --by model` assigns those calls to their recorded models, including model
-switches within a user turn. Overview and source/project/day rollups count each
-user turn once.
-Legacy encrypted `.pb` histories use the local language server while the app runs.
-Gemini reads both legacy JSON and current JSONL, replaying updates before projecting messages
-and usage. Nested subagent sessions remain related work. See the
-[Google CLI storage investigation](docs/research/2026-12-01-google-cli-storage.md) for format
-evidence and validation limits.
-`grok_bot` reads sidebar-agent `store.db` first. After a successful parse finds
-conversation evidence, it skips that agent's duplicate `agent-transcripts` JSONL
-within the current scan. Empty, unreadable and non-conversation-only stores allow
-the JSONL fallback; malformed records and unsupported message roles retain evidence
-and parse diagnostics. Each scan reads the current SQLite state, including WAL
-commits. Titles prefer
-`profile.json`, then `SAND_AGENT_PROFILE_UPDATE`, then the first real user message;
-canonical titles apply the shared masking rules before display truncation.
-Grok Bot hidden-prompt markers and native title tags are interpreted only for this source.
-
-`deepseek_harness` reads the current `session.vN.jsonl` or `session.vN.jsonl.zstd`
-generation (v4) under each session directory. Checksummed Zstandard frames are
-decoded in-process; a truncated trailing frame from a crashed writer keeps its
-complete predecessor records and records a read diagnostic. Assistant messages
-carry per-call usage, so cache-hit and cost diagnostics keep call granularity.
-Injected harness context, including skill and time reminders, stays collapsed
-as injected conversation context instead of becoming real user turns. A tagged
-fork-seed prefix belongs to the parent history and is not projected twice;
-subagent children are linked from the parent's `subagent/catalog` evidence.
-Older physical format versions are reported as unsupported rather than guessed.
-
-`opencode` reads the current SQLite store (`session_v2` / `session_message` /
-`session_part`), the pre-split v2 store (metadata still in `session`, no `seq`
-yet), the 1.2-era store (`session` / `message` / `part`), and the
-legacy `storage/{session,message,part}` JSON tree. When a migrated install still
-has JSON copies beside `opencode.db`, the store is read first and a leftover
-JSON session is skipped only when the store carries the same native session id,
-so an empty, partial or unreadable store never hides JSON-only history. Parts supply assistant text, reasoning,
-tool calls and results; session `parent_id` links delegated child sessions.
-
-`hermes` reads Hermes Agent profile stores (`state.db`, including
-`profiles/<name>/state.db`). Live transcript rows (`active = 1`) become
-conversation evidence; `display_kind = 'hidden'`, rewound rows and hidden
-(`hidden = 1`) bot/cron sessions are omitted, while archived sessions stay
-readable.
-Reasoning columns stay collapsed as reasoning instead of becoming visible
-assistant text, OpenAI-style `tool_calls` become tool calls paired with their
-`role: tool` results, and `model_config` lineage markers distinguish delegated
-children (`_delegate_from`, linked under the parent) from branch/compression
-continuations (`_branched_from` / `_reset_from`, kept as their own top-level
-sessions). Hermes records usage per session/model, not per call, so those totals
-are independent aggregate events (no turn identity) and trace reports `session`
-granularity. A merged compaction carrier keeps its real user prefix as a turn
-and folds only the summary suffix.
-
-`pi` and `oh_my_pi` read the shared Pi-family session JSONL layout:
-`<agent-dir>/sessions/<encoded-cwd>/<timestamp>_<session>.jsonl`. Entries form a
-tree (`id`/`parentId`), so only the active branch — the leaf recorded in `activeLeafId`
-(Oh My Pi) or the last entry, walked back to its root — becomes conversation evidence; abandoned branches stay in the file as
-raw evidence. Assistant messages keep per-call usage (call granularity), thinking
-blocks stay collapsed, `toolCall` blocks pair with `toolResult` rows (including
-`isError`), and compaction/branch-summary entries contribute their own model
-usage instead of overwriting a reply. Oh My Pi additionally carries a fixed-width
-title slot, `title_change`/`model_usage`/`reset_boundary` entries, named profile
-stores, and task children linked through `parentSession` + `taskPromptCacheKey`;
-ordinary forks keep their `parentSession` lineage as a top-level session. Pi
-honours `PI_CODING_AGENT_DIR`/`PI_CODING_AGENT_SESSION_DIR`; Oh My Pi honours
-`PI_CODING_AGENT_DIR` and `PI_CONFIG_DIR`. A marker-less `PI_CODING_AGENT_DIR` is
-accepted only by the product whose default root exists and the other product's
-does not, so a dual install requires explicit source selection. Copied fork
-histories are resolved through a path-shaped `parentSession`: entries inherited
-from the parent are omitted from the fork so conversation and billing are not
-duplicated. Files above the read budget keep only their header plus a warning.
-
-`cursor_agent` is opt-in (`--source cursor_agent`) so a default scan does not
-emit those transcripts twice.
-
-`cline` and `roo_code` share the read-only Cline-family task reader over
-`tasks/<taskId>/` (never walking shadow `checkpoints/`). Each task selects one
-primary transcript (`ui_messages.json`, legacy read-only `claude_messages.json`,
-or fallback `api_conversation_history.json`) paired with sibling metadata
-(`task_metadata.json`, Cline `state/taskHistory.json`, or Roo Code
-`history_item.json`) and `<environment_details>` workspace/model context.
-Cline keeps exclusive `tokensIn` (with a guard for OpenAI-compatible cached-input
-double counting) and preserves `deleted_api_reqs` / `subagent_usage`; Roo Code
-normalizes post-`v3.29.5` cache-inclusive `tokensIn`, records `condense_context`
-cost, and links Boomerang `parentTaskId` subtasks as delegated children. See the
-[Cline and Roo Code storage qualification](docs/research/2026-12-05-cline-roocode-storage.md)
-for format details and documented boundaries.
-
-Point an adapter somewhere else with `--source-root <slot>=<path>`, e.g.
+Point an adapter at another directory with `--source-root <slot>=<path>`, for example
 `--source-root claude_code=/mnt/history/.claude/projects`.
 
-## Live reads and memory
+<details>
+<summary>Per-adapter format notes, SQLite fallbacks, and delegation details</summary>
 
-Other agents can keep running while Lite reads their history. Appends and SQLite
-WAL updates are normal; the snapshot may be slightly behind the writer. Changed
-selection evidence falls back to an ordinary read. Unreadable or oversized inputs
-leave diagnostics alongside the history that could be read.
-Use `--diagnostics` on a CLI history read or shell for opt-in structured progress,
-budget and cache events on stderr; stdout keeps its existing contract. For past
-decisions, [message-grouped search](docs/guide/agent-evidence.md) also exposes older
-matches within a session.
+- **`cursor` & `cursor_agent`**: `cursor` merges Agent CLI transcripts with composer/chat-store
+  evidence when they share a native agent id. `cursor_agent` is opt-in (`--source cursor_agent`) so
+  a default scan avoids emitting those transcripts twice.
+- **`antigravity` & `gemini`**: `antigravity` reads SQLite conversations and independent model-call
+  usage directly (verified against 2.32.1), covering cache reads/writes, output (including
+  reasoning), assistant-only delegated work, and mixed-model turns (`stats --by model` assigns each
+  call to its recorded model; overview/source/project/day rollups count each user turn once). The
+  `agy` CLI and newer IDE roots share the same reader (core protobuf fields checked against `agy`
+  1.5.20; legacy encrypted `.pb` histories use the local language server while the app runs).
+  `gemini` reads both legacy JSON and current JSONL, replaying updates before projecting messages
+  and nested subagents. See
+  [Google CLI storage investigation](docs/research/2026-12-01-google-cli-storage.md).
+- **`opencode`**: Reads current SQLite (`session_v2`/`session_message`/`session_part`), pre-split
+  v2, 1.2-era SQLite, and legacy `storage/{session,message,part}` JSON. When both exist, SQLite is
+  read first and a leftover JSON session is skipped only when the store carries the same native
+  session id. Session `parent_id` links delegated children.
+- **`deepseek_harness`**: Reads the current `session.vN.jsonl` or `.jsonl.zstd` generation (v4).
+  Concatenated Zstandard frames decode in-process; truncated trailing frames retain complete
+  predecessors with a read diagnostic. Injected harness context stays collapsed, tagged fork-seed
+  prefixes stay on the parent, and `subagent/catalog` links delegated children.
+- **`hermes`**: Reads `state.db` and `profiles/<name>/state.db` read-only. Active rows become
+  conversation evidence while hidden/rewound rows and `hidden = 1` bot/cron sessions are omitted;
+  reasoning stays collapsed; `_delegate_from` links delegated children while
+  `_branched_from`/`_reset_from` stay top-level. Session/model aggregates report `session`
+  granularity in `trace`.
+- **`pi` & `oh_my_pi`**: Share the Pi-family JSONL tree reader and project only the active branch
+  (`activeLeafId` or last entry back to root), preserving per-call usage, collapsed thinking, tool
+  calls/results, and independent compaction/branch-summary usage. Copied fork histories deduplicate
+  entries inherited from a resolvable `parentSession`; Oh My Pi links task children via
+  `parentSession` + `taskPromptCacheKey`. A marker-less `PI_CODING_AGENT_DIR` is claimed only when
+  one product's default root exists and the other's lacks it.
+- **`grok_bot`**: Prefers sidebar-agent `store.db` (including WAL commits) over duplicate
+  `agent-transcripts` JSONL once conversation evidence is parsed; empty or unreadable stores fall
+  back to JSONL. Titles prefer `profile.json`, then `SAND_AGENT_PROFILE_UPDATE`, then the first real
+  user message (masked before truncation).
+- **`cline` & `roo_code`**: Share the read-only Cline-family task reader over `tasks/<taskId>/`
+  (never walking shadow `checkpoints/`), pairing `ui_messages.json` (with read-only
+  `claude_messages.json` and `api_conversation_history.json` fallbacks) against sibling task
+  metadata and `<environment_details>`. Cline keeps exclusive `tokensIn` (guarding OpenAI-compatible
+  cached-input double counting) plus `deleted_api_reqs`/`subagent_usage`; Roo Code normalizes
+  post-`v3.29.5` cache-inclusive `tokensIn`, records `condense_context` cost, and links Boomerang
+  `parentTaskId` subtasks as delegated children. See
+  [Cline and Roo Code storage qualification](docs/research/2026-12-05-cline-roocode-storage.md).
 
-The CLI and TUI automatically grow Node's default heap when available system memory
-allows, leaving half that capacity for other uses. Estimates warn; they do not
-reject the whole scan. Per-read memory checks and the pressure watchdog remain on.
-Explicit `NODE_OPTIONS='--max-old-space-size=8192'` selects an 8 GiB heap ceiling
-while keeping those protections enabled. See the [memory guide](docs/guide/lite.md)
-for details; disabling the guard is not required for normal use.
+</details>
+
+---
+
+## Live reads, zero-store guarantees, and memory
+
+Lite never creates `~/.cchistory`, `cchistory.sqlite`, or any persistent store, and opens native
+SQLite sources read-only (`readOnly: true`). Other agents can keep writing while Lite reads: JSONL
+appends and SQLite WAL commits are normal, changed selection evidence falls back to a standard read,
+and unreadable or oversized inputs emit diagnostics alongside the rest of the snapshot. Pass
+`--diagnostics` on CLI history reads or `shell` for structured progress, budget, and format-drift
+events on stderr while keeping stdout clean.
+
+The CLI and TUI automatically grow Node's default heap when system memory allows, leaving half that
+headroom for other applications. Preflight estimates warn rather than aborting a scan, while
+per-read memory checks and the pressure watchdog remain active. Explicit
+`NODE_OPTIONS='--max-old-space-size=8192'` selects an 8 GiB ceiling with those guards still on.
 
 ## More
 
+- Full CLI recipes, flags, pricing calibration, digests, and from-source build: [`docs/guide/lite.md`](docs/guide/lite.md)
+- Agent integration guide and bundled skill: [`docs/guide/for-agents.md`](docs/guide/for-agents.md) · [`skills/using-cchistory-lite/SKILL.md`](skills/using-cchistory-lite/SKILL.md)
+- Bounded evidence retrieval and message-grouped search: [`docs/guide/agent-evidence.md`](docs/guide/agent-evidence.md)
 - Finite SQL, bound templates, and shell lifetime: [`docs/guide/query.md`](docs/guide/query.md)
-- CLI, flags, `--json`, `query`, from-source build: [`docs/guide/lite.md`](docs/guide/lite.md)
-- Architecture: [`ARCHITECTURE.md`](ARCHITECTURE.md)
+- Offline HTML report visual & accessibility specification: [`docs/design/DESIGN.md`](docs/design/DESIGN.md)
+- Architecture and dependency boundaries: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 - Empirical constants and heuristics registry: [`docs/contracts/empirical-constants.md`](docs/contracts/empirical-constants.md)
 - Releases: [`RELEASING.md`](RELEASING.md)
 
