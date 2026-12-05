@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-05
+
 ### Added
 
 - Self-contained offline single-file HTML annual & audit report command `cchistory-lite report [output.html]` (M4, [`docs/design/DESIGN.md`](docs/design/DESIGN.md)):
