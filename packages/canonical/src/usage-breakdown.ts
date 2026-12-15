@@ -4,6 +4,7 @@
  * Excludes raw row extraction/filtering (owned by usage.ts) and pricing lookup (usage-pricing.ts).
  */
 
+import { observedCalls, supportsDimension } from "./usage-precision.js";
 import type {
   ModelPricingResolution,
   UsageBreakdownSnapshot,
@@ -128,6 +129,7 @@ export function buildOverviewFromRows(
     total_billable_output_tokens: totalBillableOutput,
     total_tokens: sumUsageRows(rows, "total_tokens"),
     usage_event_count: rows.length,
+    observed_call_count: rows.reduce((n, row) => n + observedCalls(row), 0),
     excluded_zero_token_turns: excludedCount > 0 ? excludedCount : undefined,
     cost,
     efficiency: computeUsageEfficiency(
@@ -153,6 +155,7 @@ export function buildRollupFromRows(
   const groupRows = new Map<string, UsageAggregationRow[]>();
 
   for (const row of rows) {
+    if (!supportsDimension(row, dimension)) continue;
     const key = usageDimensionKey(row, dimension);
     const label = usageDimensionLabel(row, dimension);
     const current = groups.get(key) ?? {
@@ -172,6 +175,7 @@ export function buildRollupFromRows(
       total_billable_output_tokens: 0,
       total_tokens: 0,
       usage_event_count: 0,
+      observed_call_count: 0,
     };
     const members = groupRows.get(key) ?? [];
     members.push(row);
@@ -187,6 +191,7 @@ export function buildRollupFromRows(
     current.total_billable_output_tokens = (current.total_billable_output_tokens ?? 0) + row.billable_output_tokens;
     current.total_tokens += row.total_tokens;
     current.usage_event_count = (current.usage_event_count ?? 0) + 1;
+    current.observed_call_count = (current.observed_call_count ?? 0) + observedCalls(row);
     groups.set(key, current);
   }
 
@@ -461,6 +466,7 @@ export function buildMatrixFromRows(
   const groups = new Map<string, { keys: string[]; labels: string[]; members: UsageAggregationRow[] }>();
 
   for (const row of rows) {
+    if (!dims.every(dim => supportsDimension(row, dim))) continue;
     const keys = dims.map((dim) => usageDimensionKey(row, dim));
     const labels = dims.map((dim) => usageDimensionLabel(row, dim));
     const compositeKey = JSON.stringify(keys);
@@ -489,6 +495,7 @@ export function buildMatrixFromRows(
       dimensions: dims,
       turn_count: turnCount,
       usage_event_count: members.length,
+      observed_call_count: members.reduce((n, row) => n + observedCalls(row), 0),
       total_input_tokens: totalInput,
       total_cache_read_input_tokens: totalCacheRead,
       total_cache_creation_input_tokens: totalCacheWrite,

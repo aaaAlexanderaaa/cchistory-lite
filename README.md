@@ -37,6 +37,8 @@ npx @cchistory/lite search "retry backoff" --source codex # Full conversation se
 npx @cchistory/lite show session sess:codex:...           # Inspect turns, tool summaries, and resume command
 ```
 
+CLI `search`, `latest` and `shell` default to the current directory. Pass `--dir /path/to/project` for another project, or `--no-dir` only when you intend a machine-wide read.
+
 CLI `search` checks titles, user prompts, and assistant replies by default (`--prompts-only` limits
 matching to titles and prompts; `--group-by message` lists every matching turn/message inside long
 sessions).
@@ -118,7 +120,7 @@ explicit `read_status` coverage metadata (bundled agent instructions:
 
 ```bash
 npx @cchistory/lite agent                                 # Self-describing CLI contract & JSON schemas
-npx @cchistory/lite query --sql "SELECT session_id, title, updated_at FROM sessions ORDER BY updated_at DESC LIMIT 10" --json
+npx @cchistory/lite query --sql "SELECT id, title, last_message_at FROM sessions WHERE is_top_level = TRUE ORDER BY last_message_at DESC NULLS LAST LIMIT 10" --json
 ```
 
 For multi-step recall in one in-memory snapshot, open `cchistory-lite shell --dir /path/to/project --json`:
@@ -128,6 +130,10 @@ For multi-step recall in one in-memory snapshot, open `cchistory-lite shell --di
 {"kind":"read","turn_ref":"<turn_id from a result>","max_chars":8000}
 {"kind":"exit"}
 ```
+
+For a long reply, pass the result’s `anchor` (or `last_anchor`) as `read.anchor` with
+`session_ref` set to `matched_session_id` to read from the match through later corrections.
+Use `trace --no-turns` or `"include_turns":false` to skip the separate prompt-preview table.
 
 See the [agent evidence guide](docs/guide/agent-evidence.md) for paging, citations, and snapshot
 lifetime, and [`docs/guide/query.md`](docs/guide/query.md) for finite SQL and bound templates.

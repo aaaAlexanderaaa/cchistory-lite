@@ -117,7 +117,8 @@ Storage-neutral semantics shared by every reader:
 - usage aggregation, offline pricing, multi-host digest deduplication, calendar
   micro-treemap bucketing, prompt-free annual/audit report synthesis, and diagnostics
   (`usage.ts`, `usage-pricing.ts`, `usage-time.ts`, `usage-diagnostics.ts`,
-  `usage-breakdown.ts`, `usage-digest.ts`, `usage-digest-merge.ts`,
+  `usage-breakdown.ts`, `usage-precision.ts`, `usage-digest.ts`, `usage-digest-merge.ts`,
+  `usage-digest-window.ts`,
   `usage-calendar.ts`, `usage-calendar-treemap.ts`, `report.ts`, `report-sanitize.ts`)
 - AI agent/MCP/extension activity correlation (`agent-inventory.ts`) with native
   per-tool pre-launch startup context merging (`startup_contexts`) and pure
@@ -257,7 +258,21 @@ Additional runtime policies include:
   pass and deduplicate overlapping native sessions before snapshot materialization. Optional
   `--digest <file|dir>` reads prompt-free `cchistory-lite-usage-digest/v1` summaries (JSON or
   gzip, bounded at 256 MiB uncompressed) into an in-memory `MergedUsageDataset` without creating
-  or consulting any local store.
+  or consulting any local store. Canonical assigns compact per-session turn keys and
+  same-timestamp event ranks before date/model filtering. Identified copies union by
+  session origin and event position; legacy copies retain the guarded preference rule.
+  External day entries keep a civil date, not a synthetic observation hour.
+
+```mermaid
+flowchart LR
+  Local["Unfiltered local usage"] --> Identity["Session origin + time + occurrence"]
+  Imports["v1 digest inputs"] --> Merge["Reconcile copies and retain contributing hosts"]
+  Identity --> Merge
+  Merge --> Scope["Apply requested filters"]
+  Scope --> Export["v1 digest: optional window_origin"]
+  Scope --> Metrics["Observed calls + aggregate amounts"]
+  Metrics --> Reports["Calendar, stats and report"]
+```
 
 ### `@cchistory/lite-cli` and `@cchistory/lite-tui`
 
@@ -282,6 +297,10 @@ report (`apps/lite-cli/src/report/`, tokens/layout documented in [`docs/design/D
 and TUI clipboard copy (`clipboard.ts`, OSC 52 + platform fallback) render or forward canonical
 snapshot data without computing usage or search semantics.
 
+Canonical `conversation-evidence.ts` ranks complete search candidates before surface pagination.
+`evidence-anchor.ts` binds an excerpt to the session, role, timestamp and masked text independently
+of potentially changing positional IDs. An anchor is checked only within the requested, scoped
+target. A continuation cursor still binds the whole ordered target to its revision.
 Canonical `conversation-evidence.ts` owns evidence ordering, content-bound cursors, bounded
 Unicode text pages and conversation search with delegated hits grouped under their parent.
 Messages retain the child session and turn IDs. Visible assistant messages without

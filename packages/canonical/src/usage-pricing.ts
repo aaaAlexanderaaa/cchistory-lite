@@ -4,6 +4,7 @@
  * Excludes pricing file parsing (owned by usage-pricing-config.ts) and history aggregation.
  */
 
+import { observedCalls } from "./usage-precision.js";
 import type {
   EffectivePricingRuleSummary,
   ModelCostMultipliers,
@@ -37,6 +38,8 @@ export interface ResolvedModelPricing {
 }
 
 export interface UsageTokenQuantities {
+  is_call_event?: boolean;
+  usage_scope?: "call" | "turn" | "session" | "day";
   /** Present only for an individual native call, never a turn/model aggregate. */
   context_input_tokens?: number;
   input_tokens: number;
@@ -50,6 +53,12 @@ export interface UsageTokenQuantities {
   reported_cost_usd?: number;
   /** True for external billing flat entries (e.g. API invoice exports) whose USD supersedes catalog rates. */
   reported_cost_authoritative?: boolean;
+}
+
+/** Legacy native turn fallbacks have always counted as rule matches, not observed calls.
+ * Explicitly scoped aggregates can carry adjusted spend without representing a matched call. */
+function ruleMatches(row: PricingCallRowInput): number {
+  return row.usage_scope === undefined ? 1 : observedCalls(row);
 }
 
 export function normalizeMultipliers(
@@ -257,7 +266,7 @@ export function addResolvedModelUsageToCostBreakdown(
     if (Math.abs(modelFactor - 1) > 1e-9) {
       target.rule_adjusted_cost_usd = (target.rule_adjusted_cost_usd ?? 0) + adjUsd;
     }
-    target.priced_call_count = (target.priced_call_count ?? 0) + 1;
+    target.priced_call_count = (target.priced_call_count ?? 0) + observedCalls(tokens);
     target.priced_tokens += tokens.total_tokens;
     if (quotaLimitUsd && quotaLimitUsd > 0) {
       target.quota_limit_usd = quotaLimitUsd;
@@ -337,7 +346,7 @@ export function addResolvedModelUsageToCostBreakdown(
 
   target.cache_list_savings_usd = (target.cache_list_savings_usd ?? 0) + cacheListSavings;
   target.cache_adjusted_savings_usd = (target.cache_adjusted_savings_usd ?? 0) + cacheAdjSavings;
-  target.priced_call_count = (target.priced_call_count ?? 0) + 1;
+  target.priced_call_count = (target.priced_call_count ?? 0) + observedCalls(tokens);
   if (highContextTierApplied) {
     target.high_context_call_count = (target.high_context_call_count ?? 0) + 1;
     target.high_context_adjusted_cost_usd = (target.high_context_adjusted_cost_usd ?? 0) + callAdj;
@@ -384,7 +393,7 @@ export function buildModelPricingResolutions(
     if (callRows) {
       for (const row of callRows) {
         if (row.model !== rawModel) continue;
-        modelCallCount += 1;
+        modelCallCount += ruleMatches(row);
         const resolved = resolveCached(rawModel, row);
         const beforeList = cost.list_cost_usd;
         addResolvedModelUsageToCostBreakdown(cost, resolved, row, quotaLimitUsd);
@@ -392,7 +401,7 @@ export function buildModelPricingResolutions(
         for (const id of resolved.matched_rule_ids) {
           matchedRuleSet.add(id);
           const stat = ruleStats.get(id) ?? { calls: 0, listCost: 0 };
-          stat.calls += 1;
+          stat.calls += ruleMatches(row);
           stat.listCost += rowList;
           ruleStats.set(id, stat);
         }
@@ -489,7 +498,7 @@ export function buildAppliedPricingRuleSummaries(
     for (const id of resolved.matched_rule_ids) {
       const target = summaries.get(id);
       if (!target) continue;
-      target.matched_call_count += 1;
+      target.matched_call_count += ruleMatches(row);
       target.matched_tokens += row.total_tokens;
       target.list_cost_usd += single.list_cost_usd;
       target.adjusted_cost_usd += single.adjusted_cost_usd;

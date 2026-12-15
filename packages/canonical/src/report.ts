@@ -105,7 +105,8 @@ export function buildUsageAuditReport(input: BuildUsageAuditReportInput): UsageA
     ]),
   ];
 
-  const totalCalls = overview.usage_event_count ?? overview.total_turns;
+  const totalEvents = overview.usage_event_count ?? overview.total_turns;
+  const totalCalls = overview.observed_call_count ?? totalEvents;
   const pricedCalls = overview.cost?.priced_call_count ?? breakdown.efficiency?.priced_call_count ?? 0;
   const unpricedCalls = Math.max(0, totalCalls - pricedCalls);
   const totalSessions =
@@ -129,6 +130,7 @@ export function buildUsageAuditReport(input: BuildUsageAuditReportInput): UsageA
     output_tokens: overview.total_output_tokens,
     reasoning_output_tokens: overview.total_reasoning_output_tokens,
     total_calls: totalCalls,
+    aggregate_entry_count: totalEvents - totalCalls,
     total_turns: overview.total_turns,
     total_sessions: totalSessions,
     priced_call_count: pricedCalls,
@@ -179,7 +181,7 @@ export function buildUsageAuditReport(input: BuildUsageAuditReportInput): UsageA
       ...(breakdown.digest_merge ? { digest_merge: sanitizeDigestMerge(breakdown.digest_merge, anon) } : {}),
       builtin_rules_enabled: breakdown.builtin_rules_enabled !== false,
       applied_rule_names: (breakdown.applied_rules ?? [])
-        .filter((rule) => rule.enabled && rule.matched_call_count > 0)
+        .filter((rule) => rule.enabled && (rule.matched_call_count > 0 || rule.matched_tokens > 0 || rule.list_cost_usd > 0))
         .map((rule) => rule.name),
       unpriced_models: unpricedModels,
     },
@@ -219,7 +221,7 @@ function projectRollupRows(
     return {
       key,
       label,
-      calls: row.usage_event_count ?? row.turn_count,
+      calls: row.observed_call_count ?? row.usage_event_count ?? row.turn_count,
       turns: row.turn_count,
       total_tokens: row.total_tokens,
       input_tokens: row.total_input_tokens,

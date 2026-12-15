@@ -4,6 +4,7 @@
  * Excludes window bounds, streaks/highlights (usage-calendar.ts), and ANSI rendering.
  */
 
+import { observedCalls } from "./usage-precision.js";
 import type {
   UsageCalendarBarCell,
   UsageCalendarCategoryLegendItem,
@@ -133,7 +134,7 @@ export function addMixCategoryContributions(
           : metric === "tokens"
             ? part.tokens
             : totalPartTok > 0
-              ? part.tokens / totalPartTok
+              ? observedCalls(row) * part.tokens / totalPartTok
               : 0;
     if (val <= 0 && part.tokens <= 0) continue;
     addCategoryContribution(dayCats, part.key, part.label, val, part.tokens, part.adjUsd, part.listUsd, 0);

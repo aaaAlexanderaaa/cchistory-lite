@@ -129,6 +129,7 @@ export {
   mergeHostProjectSnapshots,
   normalizeDirectoryFallbackKey,
   EvidenceCursorError,
+  EvidenceAnchorError,
   validateEvidenceBudget,
   DEFAULT_EVIDENCE_CHARS,
   MAX_EVIDENCE_CHARS,

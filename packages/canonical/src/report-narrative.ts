@@ -40,7 +40,8 @@ function buildChineseNarrative(input: {
   sourceCount: number;
 }): ReportNarrativeSummary {
   const { overview, period, breakdowns, hourlyProfile, anomalies, inventory, hostCount, sourceCount } = input;
-  if (overview.total_calls === 0) {
+  const aggregates = overview.aggregate_entry_count ?? 0;
+  if (overview.total_calls === 0 && aggregates === 0) {
     return {
       headline: "该时间窗口内无模型调用记录",
       lead: `${period.start_date || "起始日"} 至 ${period.end_date || "截止日"} 期间，当前筛选条件下未匹配到任何用量事件。`,
@@ -64,7 +65,7 @@ function buildChineseNarrative(input: {
 
   const lead =
     `${period.start_date} 至 ${period.end_date}，跨 ${hostCount} 台主机、${sourceCount} 个来源共记录 ` +
-    `${overview.total_calls.toLocaleString("en-US")} 次模型调用（${formatCompactInt(overview.total_tokens)} tokens），` +
+    `${overview.total_calls.toLocaleString("en-US")} 次模型调用${aggregates ? `、${aggregates} 条汇总记录` : ""}（${formatCompactInt(overview.total_tokens)} tokens），` +
     `调整后费用 $${overview.adjusted_cost_usd.toFixed(2)}（牌价 $${overview.list_cost_usd.toFixed(2)}，缓存命中率 ${hitPct}）。`;
 
   const peakDay = overview.highlights.peak_day;
@@ -117,7 +118,8 @@ function buildEnglishNarrative(input: {
   sourceCount: number;
 }): ReportNarrativeSummary {
   const { overview, period, breakdowns, hourlyProfile, anomalies, inventory, hostCount, sourceCount } = input;
-  if (overview.total_calls === 0) {
+  const aggregates = overview.aggregate_entry_count ?? 0;
+  if (overview.total_calls === 0 && aggregates === 0) {
     return {
       headline: "No recorded model calls in this window",
       lead: `Between ${period.start_date || "start"} and ${period.end_date || "end"}, no usage events matched the active source and time filters.`,
@@ -142,6 +144,7 @@ function buildEnglishNarrative(input: {
   const lead =
     `Across ${hostCount} host${hostCount === 1 ? "" : "s"} and ${sourceCount} source${sourceCount === 1 ? "" : "s"} ` +
     `(${period.start_date} to ${period.end_date}), CC History Lite recorded ${overview.total_calls.toLocaleString("en-US")} model calls ` +
+    (aggregates ? `and ${aggregates} aggregate record${aggregates === 1 ? "" : "s"} ` : "") +
     `(${formatCompactInt(overview.total_tokens)} tokens) for $${overview.adjusted_cost_usd.toFixed(2)} adjusted spend ` +
     `(list $${overview.list_cost_usd.toFixed(2)}, cache hit ${hitPct}).`;
 

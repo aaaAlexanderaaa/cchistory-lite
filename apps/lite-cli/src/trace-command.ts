@@ -115,6 +115,7 @@ export async function runTraceCommand(options: {
     sessionId: session ? session.id : turn!.session_id,
     turnId: turn?.id,
     includeSubagents,
+    includeTurns: !parsed.booleans.has("no-turns"),
     onlyAnomalies,
     limit,
     offset,
@@ -178,7 +179,7 @@ export function renderTraceReport(
   const lines: string[] = [
     renderMeta(`Trace: ${trace.session_id} (${JSON.stringify(trace.title)}) · ${trace.source_platform} · granularity=${trace.usage_granularity}`),
     renderDashRow(
-      `- Summary: ${plural(trace.total_calls, "call")} · ${plural(trace.turns.length, "turn")} · ${plural(subagentCount, "subagent")} · ${formatCompact(trace.total_tokens)} tok · ${costDetail} · hit ${hitSummary}`,
+      `- Summary: ${plural(trace.total_calls, "call")} · ${trace.turns_omitted ? "" : plural(trace.turns.length, "turn") + " · "}${plural(subagentCount, "subagent")} · ${formatCompact(trace.total_tokens)} tok · ${costDetail} · hit ${hitSummary}`,
     ),
   ];
 

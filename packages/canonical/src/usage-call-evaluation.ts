@@ -4,6 +4,7 @@
  * and session family rollups. Excludes anomaly synthesis and CLI/TUI rendering.
  */
 
+import { hasSession, observedCalls } from "./usage-precision.js";
 import type {
   CacheHitBucketSummary,
   CacheHitDistribution,
@@ -194,7 +195,7 @@ export function evaluateUsageRowsForDiagnostics(
   // Session-aggregate rows (e.g. Hermes per-model session totals) are excluded from per-call continuity.
   const byThread = new Map<string, EvaluatedUsageRow[]>();
   for (const item of evaluated) {
-    if (item.row.usage_scope && item.row.usage_scope !== "call") continue;
+    if (!observedCalls(item.row)) continue;
     const list = byThread.get(item.threadKey) ?? [];
     list.push(item);
     byThread.set(item.threadKey, list);
@@ -296,7 +297,7 @@ export function computeCacheHitDistribution(evaluated: readonly EvaluatedUsageRo
   let totalCost = 0;
 
   for (const item of evaluated) {
-    if ((item.row.usage_scope && item.row.usage_scope !== "call") || item.cacheHitRatio === null) continue;
+    if (!observedCalls(item.row) || item.cacheHitRatio === null) continue;
     evaluatedCount += 1;
     totalCost += item.adjustedCostUsd;
     const key =
@@ -346,8 +347,10 @@ export function computeUsageRoleSplit(evaluated: readonly EvaluatedUsageRow[]): 
 
   for (const item of evaluated) {
     const target = item.isSubagent ? sub : main;
-    target.sessions.add(item.row.subagent_key ? `${item.row.session_id}#${item.row.subagent_key}` : item.row.session_id);
-    target.calls += 1;
+    if (hasSession(item.row)) {
+      target.sessions.add(item.row.subagent_key ? `${item.row.session_id}#${item.row.subagent_key}` : item.row.session_id);
+    }
+    target.calls += observedCalls(item.row);
     target.tokens += item.row.total_tokens;
     target.cost += item.adjustedCostUsd;
     target.inputTotal += item.totalInputTokens;

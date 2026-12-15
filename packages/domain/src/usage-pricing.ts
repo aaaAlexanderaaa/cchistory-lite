@@ -291,6 +291,7 @@ export interface UsageMatrixRow {
   dimensions: UsageStatsDimension[];
   turn_count: number;
   usage_event_count: number;
+  observed_call_count?: number;
   total_input_tokens: number;
   total_cache_read_input_tokens: number;
   total_cache_creation_input_tokens: number;

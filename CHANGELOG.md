@@ -7,6 +7,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Search anchors for bounded reads near matched text, including a later occurrence in a long reply.
+  Trace can omit the turn table with `--no-turns` or `include_turns: false`.
+
+### Fixed
+
+- Page all matching sessions and open the matched child message, including assistant-only sessions.
+  Keep imported usage across TUI search changes, honor `--no-local`, and release the
+  terminal input stream on quit.
+- Reconcile native digest windows using pre-filter identities and retain host labels on re-export.
+  Keep activity independent of pricing, weight monthly cache hits by input, and distinguish
+  dated invoices from observed calls, sessions and hours.
+
 ## [0.10.0] - 2026-12-05
 
 ### Added

@@ -4,6 +4,7 @@
  * Excludes raw row extraction (usage.ts), pricing lookups (usage-pricing.ts), and rendering.
  */
 
+import { observedCalls, supportsDimension } from "./usage-precision.js";
 import type {
   QuotaPaceProjection,
   QuotaPaceStatus,
@@ -155,12 +156,12 @@ export function computeHourlyProfile(
     call_count: 0,
   }));
   for (const row of rows) {
-    if (!Number.isFinite(row.timestamp_ms)) continue;
+    if (!supportsDimension(row, "hour")) continue;
     const hour = Math.min(23, Math.max(0, Math.floor(row.local_hour)));
     const cell = cells[hour]!;
     cell.total_tokens += row.total_tokens;
     cell.adjusted_cost_usd += resolveRowCostUsd(row);
-    cell.call_count += 1;
+    cell.call_count += observedCalls(row);
   }
   return cells;
 }

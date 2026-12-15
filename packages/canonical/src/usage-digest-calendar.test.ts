@@ -536,3 +536,61 @@ test("re-exporting external authoritative entries preserves identity, agent, 1h 
   assert.equal(combined.rows.length, 2);
   assert.ok(Math.abs(totalCost - 1.25) < 1e-10, `expected $1.25 after dedup, got $${totalCost}`);
 });
+
+test("window identities keep same-millisecond calls distinct and warn on conflicting copies", () => {
+  const time = Date.parse("2026-06-01T08:00:00Z");
+  const local = mergeUsageSourcesToRows({ digests: [], localHostId: "origin",
+    localRows: [makeRow({ timestamp_ms: time, seq: 2 }), makeRow({ timestamp_ms: time, seq: 1 })] }).rows;
+  const windows = (indices: number[]) => buildUsageDigestV1({ hostId: "origin", collectedAt: "2026-06-02T00:00:00Z",
+    rows: indices.map(i => local[i]!) });
+  const whole = windows([0, 1]), first = windows([0]), last = windows([1]);
+  assert.deepEqual(whole.sessions![0]!.window_origin, { first_event_ts: time, occurrences: [0, 1] });
+  for (const inputs of [[whole, last, first], [first, last, first], [last, whole]]) {
+    const merged = mergeUsageSourcesToRows({ digests: inputs.map(digest => ({ digest })) });
+    assert.equal(merged.rows.length, 2);
+    assert.deepEqual(merged.rows.map(row => row.digest_identity?.occurrence), [0, 1]);
+    assert.equal(new Set(merged.rows.map(r => r.turn_id)).size, 1);
+    assert.deepEqual(merged.summary.warnings, []);
+  }
+  const changed = windows([1]);
+  changed.sessions![0]!.events[0]![11] += 1;
+  const conflict = mergeUsageSourcesToRows({ digests: [{ digest: changed }, { digest: whole }] });
+  assert.equal(conflict.rows.length, 2);
+  assert.match(conflict.summary.warnings.join(" "), /conflicting usage event/);
+  const invalid = windows([0, 1]);
+  invalid.sessions![0]!.window_origin!.occurrences = [0, 0];
+  assert.throws(() => parseUsageDigestInput(invalid), /window_origin/);
+  invalid.sessions![0]!.window_origin!.occurrences = [0];
+  assert.throws(() => parseUsageDigestInput(invalid), /window_origin/);
+  const legacy = buildUsageDigestV1({ hostId: "origin", rows: [makeRow({ timestamp_ms: time + 1000 })] });
+  const mixed = mergeUsageSourcesToRows({ digests: [{ digest: legacy }, { digest: whole }] });
+  assert.match(mixed.summary.warnings.join(" "), /overlap cannot be verified/);
+  assert.equal(mixed.rows.length, 3);
+  const early = buildUsageDigestV1({ hostId: "origin", rows: [makeRow({ timestamp_ms: time })] });
+  const old = mergeUsageSourcesToRows({ digests: [{ digest: early }, { digest: legacy }] });
+  const restored = buildUsageDigestV1({ rows: old.rows, hostId: "archive" });
+  assert.equal(restored.sessions?.length, 2);
+  assert.ok(restored.sessions!.every(s => s.host_id === "origin" && !s.window_origin));
+  assert.match(mergeUsageSourcesToRows({ digests: [{ digest: restored }] }).summary.warnings.join(" "), /cannot be verified/);
+});
+
+test("aggregate rows remain day-precision without explicit price, including after re-export", () => {
+  const input: UsageDigestV1 = { schema: USAGE_DIGEST_SCHEMA, collected_at: "2026-05-01T00:00:00Z", host_id: "bill",
+    entries: [{ source: "api", date: "2026-04-01", model: "gpt-5", input_tokens: 100 }] };
+  const { rows } = mergeUsageSourcesToRows({ digests: [{ digest: input }], timeOptions: { timezone: "Asia/Tokyo" } });
+  const reExport = buildUsageDigestV1({ rows, hostId: "archive" });
+  assert.equal(reExport.entries?.[0]?.date, "2026-04-01");
+  assert.equal(reExport.entries?.[0]?.timestamp, undefined);
+  assert.equal(reExport.entries?.[0]?.session_id, undefined);
+  const merged = mergeUsageSourcesToRows({ digests: [{ digest: reExport }], timeOptions: { timezone: "America/New_York" } });
+  const data = computeUsageBreakdownFromRows({ base_rows: merged.rows, filters: {}, time_dimension: "hour",
+    matrix_dimensions: ["hour_of_day", "model"] });
+  assert.equal(data.by_time.rows.length, 0);
+  assert.equal(data.matrix?.rows.length, 0);
+  assert.equal(data.overview.total_tokens, 100);
+  assert.equal(data.overview.cost?.priced_call_count, 0);
+  assert.equal(data.overview.usage_event_count, 1);
+  assert.equal(data.overview.observed_call_count, 0);
+  assert.equal(data.diagnostics?.role_split.main.session_count, 0);
+  assert.equal(data.diagnostics?.role_split.main.call_count, 0);
+});

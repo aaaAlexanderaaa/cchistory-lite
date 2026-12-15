@@ -264,6 +264,7 @@ export interface SessionTraceReport {
   cache_distribution: CacheHitDistribution;
   family: SessionTraceFamilyMember[];
   turns: SessionTraceTurnRow[];
+  turns_omitted?: true;
   tool_patterns: ToolPatternRow[];
   loops: ToolLoopCluster[];
   anomalies: UsageAnomaly[];

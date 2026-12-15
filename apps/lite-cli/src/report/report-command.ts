@@ -26,7 +26,6 @@ import {
   normalizeRoleToken,
   parseDateEnd,
   parseDateOrRelativeStart,
-  resolveDefaultTimeBucket,
   resolveEffectiveQuotaLimitUsd,
   resolveUsageTimezone,
   scanAgentInventory,
@@ -247,12 +246,8 @@ export async function runReportCommand(options: {
     }
   }
 
-  const timeDimension = resolveDefaultTimeBucket({
-    preset: timePreset,
-    after_ts: afterTs,
-    before_ts: beforeTs,
-    now_ms: nowMs,
-  });
+  // Period math uses days for both short and multi-year reports. Hours have a separate profile.
+  const timeDimension = "day";
 
   const filters: UsageFilters = {
     project_ids: projectIds.length > 0 ? projectIds : undefined,

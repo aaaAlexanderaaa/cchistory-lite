@@ -1141,6 +1141,7 @@ export interface UsageStatsOverview {
   total_billable_output_tokens?: number;
   total_tokens: number;
   usage_event_count?: number;
+  observed_call_count?: number;
   excluded_zero_token_turns?: number;
   cost?: import("./usage-pricing.js").UsageCostBreakdown;
   efficiency?: import("./usage-pricing.js").UsageEfficiencyMetrics;
@@ -1163,6 +1164,7 @@ export interface UsageStatsRollupRow {
   total_billable_output_tokens?: number;
   total_tokens: number;
   usage_event_count?: number;
+  observed_call_count?: number;
   cost?: import("./usage-pricing.js").UsageCostBreakdown;
   efficiency?: import("./usage-pricing.js").UsageEfficiencyMetrics;
   session_meta?: import("./usage-pricing.js").UsageSessionRollupMeta;

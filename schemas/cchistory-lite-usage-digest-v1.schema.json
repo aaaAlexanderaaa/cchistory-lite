@@ -67,6 +67,14 @@
           "last_event_ts": { "type": "number" },
           "project_idx": { "type": "integer", "minimum": -1 },
           "host_id": { "type": "string" },
+          "window_origin": {
+            "type": "object",
+            "required": ["first_event_ts", "occurrences"],
+            "properties": {
+              "first_event_ts": { "type": "integer", "minimum": 0 },
+              "occurrences": { "type": "array", "items": { "type": "integer", "minimum": 0 } }
+            }
+          },
           "events": {
             "type": "array",
             "items": { "type": "array", "minItems": 12, "maxItems": 14 }

@@ -38,6 +38,8 @@ export interface ReportOverviewMetrics {
   output_tokens: number;
   reasoning_output_tokens: number;
   total_calls: number;
+  /** Non-call rows still contribute to spend, tokens and activity. */
+  aggregate_entry_count?: number;
   total_turns: number;
   total_sessions: number;
   priced_call_count: number;

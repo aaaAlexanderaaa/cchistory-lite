@@ -8,6 +8,7 @@ import {
   type LiveHistoryReader,
   type UsageFilters,
   EvidenceCursorError,
+  EvidenceAnchorError,
   UNASSIGNED_PROJECT_KEY,
   parseDateEnd,
   parseDateOrRelativeStart,
@@ -68,6 +69,7 @@ interface TraceOperation extends QueryOperationBase {
   turn_ref?: string;
   only_anomalies?: boolean;
   include_subagents?: boolean;
+  include_turns?: boolean;
   limit?: number;
   offset?: number;
 }
@@ -91,6 +93,7 @@ interface ReadOperation {
   max_chars?: number;
   limit?: number;
   cursor?: string;
+  anchor?: string;
 }
 
 interface SessionOperation extends QueryOperationBase {
@@ -397,7 +400,7 @@ function parseOperation(value: unknown, index: number): QueryOperation {
   const id = requireNonEmptyString(operation.id, `operation ${index + 1} id`);
   const kind = requireNonEmptyString(operation.kind, `operation ${id} kind`);
   if (kind === "read") {
-    assertOnlyKeys(operation, new Set(["id", "kind", "session_ref", "turn_ref", "max_chars", "limit", "cursor"]), `operation ${id}`);
+    assertOnlyKeys(operation, new Set(["id", "kind", "session_ref", "turn_ref", "max_chars", "limit", "cursor", "anchor"]), `operation ${id}`);
     if ((operation.session_ref !== undefined) === (operation.turn_ref !== undefined)) throw new QueryRequestError("read requires exactly one of session_ref or turn_ref.");
     const parsed: ReadOperation = { id, kind };
     if (operation.session_ref !== undefined) parsed.session_ref = requireNonEmptyString(operation.session_ref, "session_ref");
@@ -405,6 +408,7 @@ function parseOperation(value: unknown, index: number): QueryOperation {
     if (operation.max_chars !== undefined) parsed.max_chars = requireInteger(operation.max_chars, "max_chars", 256);
     if (operation.limit !== undefined) parsed.limit = requireInteger(operation.limit, "limit", 1);
     if (operation.cursor !== undefined) parsed.cursor = requireNonEmptyString(operation.cursor, "cursor");
+    if (operation.anchor !== undefined) parsed.anchor = requireNonEmptyString(operation.anchor, "anchor");
     try { validateEvidenceBudget(parsed); } catch (error) { throw new QueryRequestError((error as Error).message); }
     return parsed;
   }
@@ -490,7 +494,7 @@ function parseOperation(value: unknown, index: number): QueryOperation {
   if (kind === "trace") {
     assertOnlyKeys(
       operation,
-      new Set(["id", "kind", "session_ref", "turn_ref", "only_anomalies", "include_subagents", "limit", "offset"]),
+      new Set(["id", "kind", "session_ref", "turn_ref", "only_anomalies", "include_subagents", "include_turns", "limit", "offset"]),
       `operation ${id}`,
     );
     if ((operation.session_ref !== undefined) === (operation.turn_ref !== undefined)) {
@@ -502,6 +506,10 @@ function parseOperation(value: unknown, index: number): QueryOperation {
     if (operation.only_anomalies !== undefined) {
       if (typeof operation.only_anomalies !== "boolean") throw new QueryRequestError(`operation ${id} only_anomalies must be a boolean.`);
       parsed.only_anomalies = operation.only_anomalies;
+    }
+    if (operation.include_turns !== undefined) {
+      if (typeof operation.include_turns !== "boolean") throw new QueryRequestError("trace include_turns must be a boolean.");
+      parsed.include_turns = operation.include_turns;
     }
     if (operation.include_subagents !== undefined) {
       if (typeof operation.include_subagents !== "boolean") throw new QueryRequestError(`operation ${id} include_subagents must be a boolean.`);
@@ -620,6 +628,7 @@ function executeTraceOperation(
       sessionId: session.id,
       onlyAnomalies: operation.only_anomalies,
       includeSubagents: operation.include_subagents,
+      includeTurns: operation.include_turns,
       limit: operation.limit ?? 50,
       offset: operation.offset ?? 0,
     });
@@ -638,6 +647,7 @@ function executeTraceOperation(
     turnId: turn.id,
     onlyAnomalies: operation.only_anomalies,
     includeSubagents: operation.include_subagents,
+    includeTurns: operation.include_turns,
     limit: operation.limit ?? 50,
     offset: operation.offset ?? 0,
   });
@@ -646,6 +656,7 @@ function executeTraceOperation(
 }
 
 function queryErrorPayload(error: unknown): Record<string, unknown> {
+  if (error instanceof EvidenceAnchorError) return { code: error.code, message: error.message, recovery: "repeat_search", candidates: [] };
   if (error instanceof EvidenceCursorError) return { code: error.code, message: error.message, recovery: "restart_without_cursor", candidates: [] };
   if (error instanceof AmbiguousReferenceError) {
     return {

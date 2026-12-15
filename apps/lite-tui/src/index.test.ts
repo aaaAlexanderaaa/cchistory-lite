@@ -46,6 +46,7 @@ function captureIo(overrides: Partial<LiteTuiIo> = {}) {
 // ── Interactive driver ──
 
 interface TuiSession {
+  input: PassThrough;
   stdout: string[];
   stderr: string[];
   screen(): string;
@@ -86,6 +87,7 @@ function startTui(argv: string[], overrides: Partial<LiteTuiIo> = {}): TuiSessio
   };
 
   return {
+    input,
     stdout,
     stderr,
     screen,
@@ -232,6 +234,7 @@ test("an interactive session enters the alternate screen and restores the termin
   await session.press("q");
   assert.equal(await session.exitCode, 0);
 
+  assert.equal(session.input.isPaused(), true, "release the input handle, not only the screen");
   const final = session.stdout.join("");
   assert.ok(final.includes(LEAVE_ALTERNATE_SCREEN), "expected the alternate screen to be released");
   assert.ok(final.includes(SHOW_CURSOR), "expected the cursor to be restored");
@@ -719,4 +722,75 @@ test("TUI drill-in preserves default supplemental root discovery instead of pinn
   assert.equal(fullCall.sourceRoots, undefined, "default-root drill-in must not synthesize explicit sourceRoots");
   await session.press("q");
   assert.equal(await session.exitCode, 0);
+});
+
+test("reply search opens the delegated assistant's own evidence without inventing a turn", async () => {
+  const root = path.join(repoRoot, "mock_data/fixtures/agent-evidence");
+  const scans: ScanLiteHistoryOptions[] = [];
+  const ui = startTui(["--source-root", "codex=" + root, "--source", "codex", "--no-color", "--no-dir"], {
+    scan: async opts => { scans.push(opts); return scanLiteHistory(opts); },
+  });
+  try {
+    await ui.waitFor(/▸ Projects/, "projects");
+    await ui.press("/checksum");
+    await ui.press("\x06");
+    await ui.waitFor(/Search scope: prompts/, "conversation scan");
+    await ui.press("\t\r\r");
+    await ui.waitFor(/▸ Conversation/, "delegated conversation");
+    assert.match(ui.screen(), /checksum validation detected/);
+    assert.doesNotMatch(ui.screen(), /exponential backoff|Review the fixture decision/);
+    assert.equal(scans.length, 2);
+  } finally { await ui.end(); }
+});
+
+test("switching search scope retains mixed digests and never opens native roots with --no-local", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "lite-digest-toggle-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = path.join(root, "example.json");
+  await writeFile(file, JSON.stringify({ schema: "cchistory-lite-usage-digest/v1", host_id: "other",
+    collected_at: "2026-07-26T00:00:00Z", entries: [{ source: "ledger", date: "2026-07-26",
+      project: "outside", model: "gpt-5", total_tokens: 1000, reported_cost_usd: 123.45 }] }));
+  for (const noLocal of [true, false]) {
+    let scans = 0;
+    const ui = startTui(codexArgs("--stats", "--since", "year", "--digest", file, ...(noLocal ? ["--no-local"] : [])), {
+      scan: async opts => { scans++; return scanLiteHistory(opts); },
+      columns: 145, rows: 45,
+    });
+    try {
+      await ui.waitFor(/123\.4/, "external spend");
+      await ui.press("\x1b");
+      await ui.press("/xyz");
+      await ui.press("\x06");
+      if (!noLocal) await ui.waitFor(/Search scope: prompts/, "reply search");
+      await ui.press("\x1b");
+      await ui.press("i");
+      assert.equal(scans, noLocal ? 0 : 2);
+      assert.match(ui.screen(), /123\.4/);
+    } finally { await ui.end(); }
+  }
+});
+
+test("conversation search retains hits after the first hundred in the interactive model", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "lite-tui-union-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const lines = (await readFile(path.join(repoRoot, "mock_data/fixtures/agent-evidence/parent.jsonl"), "utf8"))
+    .trim().split("\n");
+  const records = [JSON.parse(lines[0]!)];
+  for (let index = 0; index < 137; index++) {
+    const user = JSON.parse(lines[1]!), answer = JSON.parse(lines[2]!);
+    user.timestamp = new Date(FIXED_NOW + index * 2000).toISOString();
+    answer.timestamp = new Date(FIXED_NOW + index * 2000 + 1000).toISOString();
+    user.payload.content[0].text = "Question " + index;
+    answer.payload.content[0].text = "z".repeat(800) + " fuchsia " + index;
+    records.push(user, answer);
+  }
+  await writeFile(path.join(root, "example.jsonl"), records.map(r => JSON.stringify(r)).join("\n") + "\n");
+  const ui = startTui(["--source-root", "codex=" + root, "--source", "codex", "--no-color", "--no-dir"]);
+  try {
+    await ui.waitFor(/▸ Projects/, "browse");
+    await ui.press("/fuchsia");
+    await ui.press("\x06");
+    await ui.waitFor(/137 matches/, "all reply hits");
+    assert.match(ui.screen(), /fuchsia \d+/);
+  } finally { await ui.end(); }
 });

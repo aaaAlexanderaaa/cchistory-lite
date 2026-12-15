@@ -248,7 +248,8 @@ export { QUERY_COLUMNS, collectionQueryTemplate, executeCanonicalQuery, executeQ
 export { summarizeDirectoryScope } from "./directory-scope.js";
 
 export { selectSampleSessions } from "./query.js";
-export { buildConversationEvidence, readConversationEvidence, prepareConversationEvidence, searchConversationEvidence, validateEvidenceBudget,
+export { buildConversationEvidence, readConversationEvidence, prepareConversationEvidence, searchConversationEvidence, searchConversationSessions, searchConversationTurns,
+  type ConversationTurnResult, type ConversationSearchInput, validateEvidenceBudget,
   EvidenceCursorError, DEFAULT_EVIDENCE_CHARS, MAX_EVIDENCE_CHARS } from "./conversation-evidence.js";
 export { mergeReadStatuses, summarizeReadStatus } from "./read-status.js";
 export {
@@ -282,3 +283,4 @@ export {
   buildUsageAuditReport,
   type BuildUsageAuditReportInput,
 } from "./report.js";
+export { EvidenceAnchorError } from "./evidence-anchor.js";

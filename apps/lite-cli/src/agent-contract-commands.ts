@@ -221,9 +221,10 @@ export function buildAgentCommands(): Record<string, AgentCommandContract> {
     trace: {
       name: "trace",
       summary: "Per-call usage waterfall, subagent family breakdown, tool loops, and cache-miss root-cause attribution for one session or turn",
-      usage: "cchistory-lite trace <session_ref|turn_ref> [--only-anomalies] [--include-subagents] [--limit <n>] [--offset <n>] [options]",
+      usage: "cchistory-lite trace <session_ref|turn_ref> [--only-anomalies] [--include-subagents] [--no-turns] [--limit <n>] [--offset <n>] [options]",
       flags: [
         ...scanFlags,
+        { name: "--no-turns", kind: "boolean", summary: "Omit all turn rows and prompt previews; limit/offset still page calls only" },
         { name: "--only-anomalies", kind: "boolean", summary: "Show only anomalous or cache-miss calls in the waterfall" },
         { name: "--include-subagents", kind: "boolean", summary: "Include delegated subagent calls in the chronological waterfall (family summary is always included)" },
         { name: "--limit", kind: "value", default: 100, summary: "Show at most n calls in the waterfall" },
@@ -290,7 +291,7 @@ export function buildAgentCommands(): Record<string, AgentCommandContract> {
         DIR,
         NO_DIR,
       ],
-      notes: "v2 operations include read (exactly one session_ref or turn_ref; max_chars 256–64000, default 8000; limit 1–100, default 20; cursor for continuation), search with content: conversation, diagnose (cache-hit distribution, Main vs Subagent split, family rollups, tool/command loops, and ranked anomalies), and trace (per-call waterfall, family members, turns, loops, and anomalies for one session_ref or turn_ref). Use group_by: message to page older matches within a session; default session grouping is unchanged. read_status summarizes known gaps separately from SQL coverage. SQL validates before scanning; LIMIT bounds rows, not scan work. Operation errors exit 1 with other results intact. See docs/guide/agent-evidence.md.",
+      notes: "v2 operations include read (exactly one session_ref or turn_ref; max_chars 256–64000, default 8000; limit 1–100, default 20; anchor or last_anchor from search as anchor for direct reading, cursor for continuation), search with content: conversation, diagnose (cache-hit distribution, Main vs Subagent split, family rollups, tool/command loops, and ranked anomalies), and trace (per-call waterfall, family members, turns, loops, and anomalies for one session_ref or turn_ref; include_turns: false omits prompt previews). Use group_by: message to page older matches within a session; default session grouping is unchanged. read_status summarizes known gaps separately from SQL coverage. SQL validates before scanning; LIMIT bounds rows, not scan work. Operation errors exit 1 with other results intact. See docs/guide/agent-evidence.md.",
     },
     shell: {
       name: "shell",

@@ -117,7 +117,7 @@ stats [--by source|project|model|host|role|session|family|tool|turn|hour|hour_of
 report [output.html] [--out <file>|-] [--lang zh|en] [--since <window>|--all-time] [--start <time>] [--end <time>]
        [--with-inventory] [--anonymize] [--digest <file|dir>] [--no-local] [--with-git]
        [--project <ref>] [--model <pattern>] [--host <id>] [--role <role>] [--pricing <file>] [--quota <usd>] [--json]
-trace <session_ref|turn_ref> [--include-subagents] [--only-anomalies] [--limit <n>] [--offset <n>]
+trace <session_ref|turn_ref> [--include-subagents] [--only-anomalies] [--no-turns] [--limit <n>] [--offset <n>]
       [--pricing <file>] [--no-builtin-rules] [--tz <zone>]
 inventory [--home <path>] [--dir <path>] [--no-dir] [--since <window>] [--no-activity]
           [--envelope --host-id <name>] [--json]
@@ -210,10 +210,21 @@ cchistory-lite stats --digest ./digests/ --no-local --calendar --since year \
 Native calls retain recorded USD amounts as a fallback for unpriced models (or cost-only/total-only rows) and preserve the one-hour subset of cache writes for catalog pricing. Known models continue to use Lite's catalog, `--pricing` overrides, context tiers, and component multipliers. Turn and session aggregates use base rates because they contain no individual request context size.
 Earlier v1 digests remain readable; fields absent from older files (recorded cost, 1-hour cache writes) fall back to catalog list rates.
 
-Overlapping sessions across local roots and rotated backups deduplicate
-automatically on `(source_platform, native_session_id, first_event_ts)` while
-inheriting Git remote identity when available, and all timestamps re-bucket into
-the viewer's timezone (`--tz`). External billing exports (such as OpenRouter,
+Newly exported native sessions include optional v1 `window_origin` metadata: the first
+unfiltered event time and a per-event occurrence rank among calls at the same millisecond.
+Compact turn keys are assigned **before** filters. Thus adjacent, overlapping and complete
+windows from the same unchanged log combine without double-counting, including two
+distinct calls at one timestamp. The origin timestamp can precede the requested window.
+Per-session host overrides preserve contributing hosts through a merged re-export.
+This is not arbitrary log reconciliation: if the input history has been rewritten or
+truncated, re-export all windows from one consistent source.
+
+Older v1 files remain readable. Copies without that metadata use the original
+`(source_platform, native_session_id, first_event_ts)` preference rule. Check
+`digest_merge.warnings` for conflicting identified events or ambiguous legacy windows;
+re-export those slices from their original source rather than assuming exact deduplication.
+Timestamps re-bucket into the viewer's timezone (`--tz`). External billing exports
+(such as OpenRouter,
 Anthropic, or OpenAI CSV/JSON converted into `cchistory-lite-usage-digest/v1`)
 can supply minimal day-level `entries[]` with optional authoritative
 `reported_cost_usd` (schema in `schemas/cchistory-lite-usage-digest-v1.schema.json`):
@@ -236,6 +247,14 @@ can supply minimal day-level `entries[]` with optional authoritative
   ]
 }
 ```
+
+A dated bill contributes tokens, spend and activity but has no observed clock hour or
+model call. An anonymous entry does not create a session. Hour and session breakdowns
+can therefore sum to less than the overall totals. Stats expose all `usage_event_count`
+rows separately from `observed_call_count`. Reports expose `total_calls` and
+`aggregate_entry_count`. A zero or missing price does not erase activity. Monthly
+cache hit is the sum of cache-read tokens divided by all input tokens (including
+cache reads and writes), not the average of daily percentages.
 
 `stats --calendar` renders a centered GitHub-style Mon–Sun brick wall (capped at
 366 days / 53 weeks per view, never wrapping). To keep clear visual focus without

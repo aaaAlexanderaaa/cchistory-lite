@@ -10,6 +10,7 @@ import type {
   ProjectWithGitMetadata,
   SessionFamilyProjection,
   SessionProjection,
+  SessionSearchResult,
   SessionRelatedWorkProjection,
   SourceFormatDriftWarning,
   SourceStatus,
@@ -40,16 +41,13 @@ import {
 } from "./cli-terminal.js";
 import { JSON_SCHEMA, type LiteCliIo } from "./cli-types.js";
 
-export interface UnifiedSearchHit {
-  session: SessionProjection;
-  project?: ProjectIdentity;
-  best_turn?: UserTurnProjection;
-  highlights: Array<{ start: number; end: number }>;
-  relevance_score: number;
+export interface UnifiedSearchHit extends Omit<SessionSearchResult, "match_field"> {
   match_field: string;
   matched_role?: "user" | "assistant";
   matched_session_id?: string;
   message_id?: string;
+  anchor?: string;
+  last_anchor?: string;
   snippet?: string;
   created_at?: string;
 }

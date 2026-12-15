@@ -146,7 +146,7 @@ function renderSelectedRowInspector(
     return `${prefix}${label}`;
   });
   const line1 = clipLine(
-    `  ${cyan("Selected:")} ${fullLabels.join(" · ")} ${dim(`(${row.turn_count} turns · ${row.usage_event_count} calls)`)}`,
+    `  ${cyan("Selected:")} ${fullLabels.join(" · ")} ${dim(`(${row.turn_count} turns · ${row.observed_call_count ?? row.usage_event_count} calls)`)}`,
     width,
   );
   const inStr = formatCompactCount(row.total_input_tokens) || "0";

@@ -22,7 +22,7 @@ Common commands:
   cchistory-lite stats [--since today|7d|30d] [--by project,model,source,hour|day|session|family|tool|turn] [--session <ref>] [--anomalies]
       Machine-wide token, cost, cache-hit distribution, anomaly, and quota diagnostics (pass --dir . for one directory).
   cchistory-lite report [out.html] [--lang zh|en] [--since year|--all-time] [--with-inventory] [--anonymize] [--json]
-  cchistory-lite trace <session_ref|turn_ref> [--only-anomalies] [--include-subagents] [--limit <n>]
+  cchistory-lite trace <session_ref|turn_ref> [--only-anomalies] [--include-subagents] [--no-turns] [--limit <n>]
   cchistory-lite inventory [--dir <path>] [--agent <tool>] [--since 30d] [--no-activity] [--envelope] [--json]
   cchistory-lite ls [projects|sessions|families|sources] [--with-git] [--limit <n>|--all]
   cchistory-lite merge-projects <file1.json> <file2.json> [...] [--json] [--envelope --host-id <name>]

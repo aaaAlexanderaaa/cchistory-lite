@@ -73,6 +73,8 @@ export interface UsageDigestSessionEntry {
   project_idx: number;
   /** Optional host override if this digest itself was pre-merged. */
   host_id?: string;
+  /** Optional v1 extension. The start and same-ms occurrence ranks precede all export filters. */
+  window_origin?: { first_event_ts: number; occurrences: number[] };
   events: UsageDigestEventTuple[];
 }
 

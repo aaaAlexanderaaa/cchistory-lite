@@ -313,10 +313,20 @@ test("CLI stats, trace, query, and shell expose per-call cache misses, loops, bl
   assert.equal(sqlSubRows[0]?.parent_session_id, "sess:claude_code:diag-main-1");
   assert.equal(sqlSubRows[0]?.subagent_key, "agent-explore-1");
 
+  const compact = captureIo(tempRoot);
+  assert.equal(await runLiteCli(["trace", "sess:claude_code:diag-main-1", ...sourceArgs,
+    "--only-anomalies", "--no-turns", "--json", "--limit", "1"], compact.io), 0);
+  const clipped = JSON.parse(compact.stdout.join("")).trace;
+  assert.equal(clipped.turns_omitted, true);
+  assert.deepEqual(clipped.turns, []);
+  assert.equal(clipped.calls.length, 1);
+  assert.deepEqual(clipped.calls[0], tracePayload.trace.calls[0]);
+  assert.doesNotMatch(compact.stdout.join(""), /prompt_preview/);
+
   // 6. `shell --no-dir --json` executes `diagnose` + `trace` in one process
   const shellLines = [
     JSON.stringify({ id: "d1", kind: "diagnose", anomaly_limit: 10 }),
-    JSON.stringify({ id: "t1", kind: "trace", session_ref: "sess:claude_code:diag-main-1", only_anomalies: true, limit: 20 }),
+    JSON.stringify({ id: "t1", kind: "trace", session_ref: "sess:claude_code:diag-main-1", only_anomalies: true, limit: 1, include_turns: false }),
     JSON.stringify({ kind: "exit" }),
   ];
   let idx = 0;
@@ -333,6 +343,10 @@ test("CLI stats, trace, query, and shell expose per-call cache misses, loops, bl
   assert.equal(responses[0]?.operations[0]?.status, "ok");
   assert.ok((responses[0]?.operations[0]?.result.total_anomalies as number) >= 3);
   assert.equal(responses[1]?.operations[0]?.kind, "trace");
+  const traced = responses[1]!.operations[0]!.result;
+  assert.equal(traced.turns_omitted, true);
+  assert.deepEqual(traced.turns, []);
+  assert.deepEqual(traced.calls, clipped.calls);
   assert.equal(responses[1]?.operations[0]?.status, "ok");
   assert.equal((responses[1]?.operations[0]?.result as { usage_granularity: string }).usage_granularity, "call");
 });

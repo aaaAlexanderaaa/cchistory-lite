@@ -97,7 +97,7 @@ export function serializeSafeReportJson(report: UsageAuditReportPayload): string
 export function renderUsageAuditReportHtml(report: UsageAuditReportPayload): string {
   const t = getReportStrings(report.lang);
   const { overview, period, scope, narrative, read_status, inventory } = report;
-  const isEmpty = overview.total_calls === 0;
+  const isEmpty = overview.total_calls === 0 && !overview.aggregate_entry_count;
   const titleText = period.start_date && period.end_date
     ? `${t.titlePrefix} (${period.start_date}${t.titleRangeSep}${period.end_date})`
     : t.titlePrefix;

@@ -194,8 +194,8 @@ test("search groups matches by project and drives the turn pane", async () => {
   const total = groups.reduce((sum, group) => sum + group.results.length, 0);
   assert.equal(total, model.searchAll("mock").total);
   assert.deepEqual(
-    getVisibleTurns(model, state).map((entry) => entry.turn.id),
-    groups[0]!.results.map((result) => result.turn.id),
+    getVisibleTurns(model, state).map((entry) => entry.turn!.id),
+    groups[0]!.results.map((result) => result.turn!.id),
   );
 });
 
@@ -291,12 +291,12 @@ test("entry-point refs open a project, session, and turn", async () => {
   assert.ok(turn);
   const byTurn = apply(model, initial, { type: "open-turn-ref", ref: turn.turn.id });
   assert.equal(byTurn.focusPane, "detail");
-  assert.equal(getSelectedTurn(model, byTurn)?.turn.id, turn.turn.id);
+  assert.equal(getSelectedTurn(model, byTurn)?.turn?.id, turn.turn.id);
 
   const bySession = apply(model, initial, { type: "open-session-ref", ref: turn.turn.session_id });
   assert.equal(bySession.browseScope, "sessions");
   assert.equal(bySession.focusPane, "turns");
-  assert.equal(getSelectedTurn(model, bySession)?.turn.session_id, turn.turn.session_id);
+  assert.equal(getSelectedTurn(model, bySession)?.turn?.session_id, turn.turn.session_id);
 });
 
 test("an unresolvable ref surfaces an error status instead of throwing", async () => {

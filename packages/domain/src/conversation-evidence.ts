@@ -13,6 +13,8 @@ export interface EvidenceReadOptions {
   max_chars?: number;
   limit?: number;
   cursor?: string;
+  /** Opaque search hit; use instead of a continuation cursor. */
+  anchor?: string;
 }
 
 export interface ReadStatus {

@@ -355,6 +355,8 @@ export function searchResultSummary(result: Record<string, unknown>, snapshot: L
   if (result.matched_role !== undefined) extra.matched_role = result.matched_role;
   if (result.matched_session_id !== undefined) extra.matched_session_id = result.matched_session_id;
   if (result.message_id !== undefined) extra.message_id = result.message_id;
+  if (result.anchor !== undefined) extra.anchor = result.anchor;
+  if (result.last_anchor !== undefined) extra.last_anchor = result.last_anchor;
   if (result.snippet !== undefined) extra.snippet = result.snippet;
   if (result.created_at !== undefined) extra.created_at = result.created_at;
   return {

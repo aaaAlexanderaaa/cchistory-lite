@@ -11,6 +11,7 @@ import {
   type UsageDigestSourceAudit,
   type UsageDigestV1,
 } from "@cchistory/domain";
+import { identifySessionRows, unionSessionWindows } from "./usage-digest-window.js";
 import type { UsageAggregationRow, UsageFilters } from "./usage.js";
 import { extractLocalTimeParts, resolveUsageTimezone, resolveWeekBucket } from "./usage-time.js";
 import {
@@ -39,6 +40,7 @@ export interface MergeUsageSourcesOptions {
 
 interface CandidateSessionBundle {
   dedupKey: string;
+  startTs: number;
   sourceAuditIndex: number;
   isLocal: boolean;
   collectedAt: string;
@@ -88,7 +90,8 @@ export function mergeUsageSourcesToRows(options: MergeUsageSourcesOptions): {
   };
 
   const audits: UsageDigestSourceAudit[] = [];
-  const winners = new Map<string, CandidateSessionBundle>();
+  const groups = new Map<string, CandidateSessionBundle[]>();
+  const starts = new Map<string, { first: string; multiple: boolean; legacy: boolean; warned: boolean }>();
   const flatRows: UsageAggregationRow[] = [];
   const flatDedupSeen = new Set<string>();
   const globalWarnings: string[] = [];
@@ -98,33 +101,21 @@ export function mergeUsageSourcesToRows(options: MergeUsageSourcesOptions): {
 
   const registerSessionBundle = (candidate: CandidateSessionBundle) => {
     totalInputSessions += 1;
-    const existing = winners.get(candidate.dedupKey);
-    if (!existing) {
-      winners.set(candidate.dedupKey, candidate);
-      return;
-    }
-    dedupedOverlapping += 1;
-    const candidateWins = compareSessionCandidates(candidate, existing) > 0;
-    const winner = candidateWins ? candidate : existing;
-    const loser = candidateWins ? existing : candidate;
+    const group = groups.get(candidate.dedupKey) ?? [];
+    group.push(candidate);
+    groups.set(candidate.dedupKey, group);
 
-    // Preserve Git remote attribution when one copy had it and the winning copy did not.
-    if (!winner.repoRemote && loser.repoRemote) {
-      const canonicalRemote = canonicalizeGitRemote(loser.repoRemote);
-      if (canonicalRemote) {
-        const projKey = `remote:${canonicalRemote}`;
-        const label = loser.rows[0]?.project_label || canonicalRemote.split("/").at(-1) || canonicalRemote;
-        winner.repoRemote = canonicalRemote;
-        for (const r of winner.rows) {
-          r.project_id = projKey;
-          r.project_label = label;
-          r.project_repo_remote = canonicalRemote;
-        }
-      }
+    const sample = candidate.rows[0]!;
+    if (sample.external_entry) return;
+    const name = JSON.stringify([sample.source_id, sample.native_session_id]);
+    const prior = starts.get(name) ?? { first: candidate.dedupKey, multiple: false, legacy: false, warned: false };
+    prior.multiple ||= prior.first !== candidate.dedupKey;
+    prior.legacy ||= !sample.digest_identity;
+    if (prior.legacy && prior.multiple && !prior.warned) {
+      globalWarnings.push("Legacy session windows have different starts; overlap cannot be verified. Re-export from the original sources.");
+      prior.warned = true;
     }
-
-    audits[loser.sourceAuditIndex]!.deduped_session_count += 1;
-    winners.set(candidate.dedupKey, winner);
+    starts.set(name, prior);
   };
 
   // 1. Register local live rows (normalized to cross-host source/project keys when merging digests).
@@ -174,7 +165,7 @@ export function mergeUsageSourcesToRows(options: MergeUsageSourcesOptions): {
         const normalizedProject = normalizeProjectIdentity(row.project_id, row.project_label, canonicalRemote);
         normalizedMembers.push({
           ...row,
-          host_id: row.host_id || localHost,
+          host_id: localHost,
           source_id: row.source_platform,
           project_id: normalizedProject.projectId,
           project_label: normalizedProject.projectLabel,
@@ -184,6 +175,7 @@ export function mergeUsageSourcesToRows(options: MergeUsageSourcesOptions): {
       }
 
       const safeFirstTs = Number.isFinite(firstTs) ? firstTs : 0;
+      identifySessionRows(normalizedMembers, safeFirstTs);
       const sample = normalizedMembers[0]!;
       const nativeId = sample.native_session_id?.trim() || sample.session_id;
       audit.session_count += 1;
@@ -193,6 +185,7 @@ export function mergeUsageSourcesToRows(options: MergeUsageSourcesOptions): {
       registerSessionBundle({
         dedupKey: `${sample.source_platform}\0${nativeId}\0${safeFirstTs}`,
         sourceAuditIndex: auditIndex,
+        startTs: safeFirstTs,
         isLocal: true,
         collectedAt: new Date(nowMs).toISOString(),
         eventCount: normalizedMembers.length,
@@ -254,7 +247,8 @@ export function mergeUsageSourcesToRows(options: MergeUsageSourcesOptions): {
       let firstTs = Number.isFinite(sess.first_event_ts) ? Math.round(sess.first_event_ts) : 0;
       let lastTs = Number.isFinite(sess.last_event_ts) ? Math.round(sess.last_event_ts) : 0;
 
-      for (const tuple of sess.events) {
+      const start = sess.window_origin?.first_event_ts ?? firstTs;
+      for (const [index, tuple] of sess.events.entries()) {
         const ts = Number.isFinite(tuple[0]) ? Math.round(tuple[0]) : 0;
         if (ts > 0 && (firstTs === 0 || ts < firstTs)) firstTs = ts;
         if (ts > lastTs) lastTs = ts;
@@ -280,6 +274,12 @@ export function mergeUsageSourcesToRows(options: MergeUsageSourcesOptions): {
         totalTokens += totTok;
         const sessionId = `sess:${sourceId}:${sess.native_session_id}`;
         sessionRows.push({
+          digest_host_id: hostId,
+          ...(sess.window_origin ? { digest_identity: {
+            first_event_ts: start,
+            occurrence: sess.window_origin.occurrences[index]!,
+            turn_key: turnKey,
+          } } : {}),
           context_input_tokens: scope === "call" ? inTok + tokenParts.cachedTok : undefined,
           created_at: ts > 0 ? new Date(ts).toISOString() : undefined,
           is_call_event: scope === "call",
@@ -321,10 +321,11 @@ export function mergeUsageSourcesToRows(options: MergeUsageSourcesOptions): {
       updateAuditDateRange(audit, sessionRows);
 
       registerSessionBundle({
-        dedupKey: `${sourceId}\0${sess.native_session_id}\0${firstTs}`,
+        dedupKey: `${sourceId}\0${sess.native_session_id}\0${sess.window_origin?.first_event_ts ?? firstTs}`,
         sourceAuditIndex: auditIndex,
         isLocal: false,
         collectedAt: digest.collected_at,
+        startTs: sess.window_origin?.first_event_ts ?? firstTs,
         eventCount: sessionRows.length,
         totalTokens,
         lastEventTs: lastTs,
@@ -352,6 +353,7 @@ export function mergeUsageSourcesToRows(options: MergeUsageSourcesOptions): {
           sourceAuditIndex: auditIndex,
           isLocal: false,
           collectedAt: digest.collected_at,
+          startTs: row.timestamp_ms,
           eventCount: 1,
           totalTokens: row.total_tokens,
           lastEventTs: Math.round(row.timestamp_ms),
@@ -375,20 +377,47 @@ export function mergeUsageSourcesToRows(options: MergeUsageSourcesOptions): {
 
   const mergedRows: UsageAggregationRow[] = [];
   const hostSet = new Set<string>();
-  for (const bundle of winners.values()) {
-    for (const r of bundle.rows) {
-      mergedRows.push(r);
-      hostSet.add(r.host_id);
+  for (const copies of groups.values()) {
+    copies.sort((a, b) => compareSessionCandidates(b, a));
+    const winner = copies[0]!;
+    for (const loser of copies.slice(1)) {
+      audits[loser.sourceAuditIndex]!.deduped_session_count++;
+      dedupedOverlapping++;
+    }
+    const identified = copies.filter(c => c.rows[0]?.digest_identity);
+    if (identified.length > 0 && identified.length < copies.length) {
+      globalWarnings.push("Legacy and identified copies share a session start; only the preferred copy can be verified.");
+    }
+    const rows = identified.length > 1 && winner.rows[0]?.digest_identity
+      ? unionSessionWindows(identified.map(c => c.rows), globalWarnings)
+      : winner.rows;
+    const sample = winner.rows[0]!;
+    const hasCollision = !sample.external_entry && !copies.some(c => c.isLocal) &&
+      starts.get(JSON.stringify([sample.source_id, sample.native_session_id]))?.multiple;
+    const attributed = copies.find(c => c.repoRemote);
+    const remote = attributed?.repoRemote;
+    for (const row of rows) {
+      // Preserve the canonical session ref unless distinct origins reused one native ID.
+      if (hasCollision) {
+        const start = winner.startTs;
+        row.session_id += ":" + start;
+        if (row.turn_id !== null) row.turn_id += ":" + start;
+      }
+      if (remote && !row.project_repo_remote) {
+        row.project_id = "remote:" + remote;
+        row.project_label = attributed?.rows[0]?.project_label || remote.split("/").at(-1) || remote;
+        row.project_repo_remote = remote;
+      }
+      mergedRows.push(row);
+      hostSet.add(row.host_id);
     }
   }
   for (const r of flatRows) {
     mergedRows.push(r);
     hostSet.add(r.host_id);
   }
-  mergedRows.sort((a, b) => (a.timestamp_ms || 0) - (b.timestamp_ms || 0));
-  for (const audit of audits) {
-    if (audit.host_id) hostSet.add(audit.host_id);
-  }
+  mergedRows.sort((a, b) => (a.timestamp_ms || 0) - (b.timestamp_ms || 0) ||
+    (a.digest_identity?.occurrence ?? 0) - (b.digest_identity?.occurrence ?? 0));
 
   return {
     rows: mergedRows,
@@ -397,7 +426,7 @@ export function mergeUsageSourcesToRows(options: MergeUsageSourcesOptions): {
       digest_file_count: options.digests.length,
       host_ids: [...hostSet].sort((a, b) => a.localeCompare(b)),
       total_input_sessions: totalInputSessions,
-      retained_sessions: winners.size,
+      retained_sessions: groups.size,
       deduped_overlapping_sessions: dedupedOverlapping,
       external_flat_entry_count: externalFlatEntryCount,
       sources: audits,
@@ -411,7 +440,7 @@ function compareSessionCandidates(left: CandidateSessionBundle, right: Candidate
   if (left.totalTokens !== right.totalTokens) return left.totalTokens - right.totalTokens;
   if (left.lastEventTs !== right.lastEventTs) return left.lastEventTs - right.lastEventTs;
   if (left.isLocal !== right.isLocal) return left.isLocal ? 1 : -1;
-  return left.collectedAt.localeCompare(right.collectedAt);
+  return left.collectedAt.localeCompare(right.collectedAt) || left.rows[0]!.host_id.localeCompare(right.rows[0]!.host_id);
 }
 
 function updateAuditDateRange(audit: UsageDigestSourceAudit, rows: readonly UsageAggregationRow[]): void {

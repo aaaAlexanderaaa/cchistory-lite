@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
+import { boundary, excerpt, locateAnchor, matchOffset, validateAnchor } from "./evidence-anchor.js";
 import { applyMaskTemplates, stableId, type ConversationAtom, type ConversationEvidence, type EvidenceReadOptions, type SessionProjection,
-  type SessionRelatedWorkProjection, type TurnContextProjection, type UserTurnProjection } from "@cchistory/domain";
+  type SessionSearchResult, type TurnSearchResult, type ProjectIdentity, type SessionRelatedWorkProjection, type TurnContextProjection, type UserTurnProjection } from "@cchistory/domain";
 import { compareTurnsByChronology } from "./read-order.js";
 import { filterSessionsByDirectoryScope } from "./directory-scope.js";
 import { filterTopLevelSessions } from "./session-collections.js";
@@ -40,15 +41,14 @@ export function buildConversationEvidence(turns: readonly UserTurnProjection[], 
 }
 
 /** Offsets/budgets use UTF-16 code units, without cutting a surrogate pair. */
-function boundary(text: string, offset: number): number {
-  return offset > 0 && offset < text.length && /[\uD800-\uDBFF]/u.test(text[offset - 1]!)
-    && /[\uDC00-\uDFFF]/u.test(text[offset]!) ? offset - 1 : offset;
-}
-
 export function validateEvidenceBudget(options: EvidenceReadOptions): void {
   const chars = options.max_chars ?? DEFAULT_EVIDENCE_CHARS, limit = options.limit ?? 20;
   if (!Number.isSafeInteger(chars) || chars < 256 || chars > MAX_EVIDENCE_CHARS) throw new Error(`max_chars must be an integer from 256 to ${MAX_EVIDENCE_CHARS}.`);
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error("Evidence limit must be an integer from 1 to 100.");
+  if (options.anchor !== undefined) {
+    if (options.cursor !== undefined) throw new Error("read accepts either anchor or cursor, not both.");
+    validateAnchor(options.anchor);
+  }
   if (options.cursor !== undefined && (typeof options.cursor !== "string" || !options.cursor || options.cursor.length > 2048)) throw new EvidenceCursorError("Invalid evidence cursor; restart this read without a cursor.");
   if (options.cursor) {
     try {
@@ -88,7 +88,7 @@ function evidenceRevision(messages: readonly ConversationEvidence[], selector: s
 function readEvidencePage(messages: readonly ConversationEvidence[], revision: string, options: EvidenceReadOptions) {
   validateEvidenceBudget(options);
   const maxChars = options.max_chars ?? DEFAULT_EVIDENCE_CHARS, limit = options.limit ?? 20;
-  let index = 0, offset = 0;
+  let { index, offset } = options.anchor ? locateAnchor(messages, options.anchor) : { index: 0, offset: 0 };
   if (options.cursor) {
     try {
       const cursor = JSON.parse(Buffer.from(options.cursor, "base64url").toString("utf8"));
@@ -118,7 +118,7 @@ function readEvidencePage(messages: readonly ConversationEvidence[], revision: s
 }
 
 /** Full masked user/reply text; delegated matches keep their own evidence IDs under a top-level parent. */
-export function searchConversationEvidence(input: {
+export interface ConversationSearchInput {
   messages: readonly ConversationEvidence[];
   sessions: readonly SessionProjection[];
   related_work: readonly SessionRelatedWorkProjection[];
@@ -131,8 +131,10 @@ export function searchConversationEvidence(input: {
   offset?: number;
   max_chars?: number;
   group_by?: "session" | "message";
-}) {
-  validateEvidenceBudget(input);
+}
+
+/** One rank pass over the complete scope. Keep references, not a second copy of message bodies. */
+function rankMessages(input: ConversationSearchInput) {
   const plan = buildSearchPlan(input.query);
   const top = new Set(filterTopLevelSessions(input.sessions, input.related_work).map(s => s.id));
   const scoped = new Set(filterSessionsByDirectoryScope(input.sessions, input.directoryScope).map(s => s.id));
@@ -170,17 +172,22 @@ export function searchConversationEvidence(input: {
     }
   }
   const ranked = [...matches].sort((a, b) => b[1].score - a[1].score || a[0].localeCompare(b[0]));
+  return { ranked, plan, sessions };
+}
+
+export function searchConversationEvidence(input: ConversationSearchInput) {
+  validateEvidenceBudget(input);
+  const { ranked, plan } = rankMessages(input);
   const offset = input.offset ?? 0, limit = input.limit ?? 20, maxChars = input.max_chars ?? DEFAULT_EVIDENCE_CHARS;
   const results: Array<{ session_id: string; matched_session_id: string; turn_id: string | null; message_id: string; role: "user" | "assistant";
-    created_at: string; text: string; start: number; end: number; total_chars: number; truncated: boolean }> = [];
+    created_at: string; text: string; anchor: string; last_anchor?: string; start: number; end: number; total_chars: number; truncated: boolean }> = [];
   let remaining = maxChars;
   for (const [, { message, parentSessionId: sessionId }] of ranked.slice(offset, offset + limit)) {
     if (remaining < 2) break;
-    const first = message.text.toLowerCase().indexOf(plan.terms[0]?.value ?? "");
-    const start = boundary(message.text, Math.max(0, first - 80));
-    const end = boundary(message.text, Math.min(message.text.length, start + Math.min(400, remaining)));
+    const hit = excerpt(message, plan.terms[0]?.value ?? "", remaining);
+    const { start, end } = hit;
     results.push({ session_id: sessionId, matched_session_id: message.session_id, turn_id: message.turn_id, message_id: message.message_id,
-      role: message.role, created_at: message.created_at, text: message.text.slice(start, end), start, end,
+      role: message.role, created_at: message.created_at, ...hit,
       total_chars: message.text.length, truncated: start > 0 || end < message.text.length });
     remaining -= end - start;
   }
@@ -188,4 +195,59 @@ export function searchConversationEvidence(input: {
     ...(input.group_by === "message" ? { group_by: "message" as const } : {}),
     total: ranked.length, shown: results.length, offset, limit, results, returned_chars: maxChars - remaining, max_chars: maxChars,
     next_offset: offset + results.length < ranked.length ? offset + results.length : null };
+}
+
+type EvidenceLookup = {
+  turn(id: string): UserTurnProjection | undefined;
+  project(id: string): ProjectIdentity | undefined;
+};
+
+/** Session results rank evidence first, then append authored-only title/path matches.
+ * Page the union before producing snippets. Shell's bounded evidence pages stay independent. */
+export function searchConversationSessions(input: ConversationSearchInput, authored: readonly SessionSearchResult[], lookup: EvidenceLookup) {
+  const { ranked, plan, sessions } = rankMessages({ ...input, group_by: "session" });
+  const matched = new Set(ranked.map(([id]) => id));
+  const byId = new Map(authored.map(row => [row.session.id, row]));
+  const other = authored.filter(row => !matched.has(row.session.id));
+  const offset = input.offset ?? 0;
+  const end = offset + (input.limit ?? 50);
+  const hits = ranked.slice(offset, end).map(([, { message, parentSessionId }]) => {
+    const session = sessions.get(parentSessionId)!;
+    const prompt = byId.get(session.id);
+    const hit = excerpt(message, plan.terms[0]?.value ?? "", 400);
+    const turn = message.turn_id === null ? undefined : lookup.turn(message.turn_id);
+    const projectId = turn?.project_id ?? sessions.get(message.session_id)?.primary_project_id ?? session.primary_project_id;
+    return {
+      session, project: projectId ? lookup.project(projectId) : prompt?.project, best_turn: turn,
+      highlights: prompt?.best_turn?.id === turn?.id && message.role === "user" ? prompt?.highlights ?? [] : [],
+      relevance_score: prompt?.relevance_score ?? 0,
+      match_field: message.role === "assistant" ? "assistant_reply" : "text",
+      matched_role: message.role, matched_session_id: message.session_id, message_id: message.message_id,
+      snippet: hit.text, anchor: hit.anchor, last_anchor: hit.last_anchor, created_at: message.created_at,
+    };
+  });
+  const tail = other.slice(Math.max(0, offset - ranked.length), Math.max(0, end - ranked.length))
+    .map(row => ({ ...row, matched_role: row.match_field === "text" ? "user" as const : undefined }));
+  return { results: [...hits, ...tail], total: ranked.length + other.length };
+}
+
+export type ConversationTurnResult = (TurnSearchResult & { evidence?: ConversationEvidence; match_start?: number }) |
+  (Omit<TurnSearchResult, "turn" | "session"> & { turn: null; session: SessionProjection; evidence: ConversationEvidence; match_start: number });
+
+/** One result per actual turn, or per standalone assistant message. Never borrow a parent turn. */
+export function searchConversationTurns(input: ConversationSearchInput, authored: readonly TurnSearchResult[], lookup: EvidenceLookup) {
+  const { ranked, plan, sessions } = rankMessages({ ...input, group_by: "message" });
+  const results: ConversationTurnResult[] = [];
+  const seen = new Set<string>();
+  for (const [, { message }] of ranked) {
+    const session = sessions.get(message.session_id)!;
+    const turn = message.turn_id === null ? null : lookup.turn(message.turn_id);
+    if (turn === undefined || (turn && seen.has(turn.id))) continue;
+    if (turn) seen.add(turn.id);
+    const projectId = turn?.project_id ?? session.primary_project_id;
+    results.push({ turn, session, project: projectId ? lookup.project(projectId) : undefined,
+      evidence: message, match_start: matchOffset(message, plan.terms[0]?.value ?? ""), highlights: [], relevance_score: 0, match_field: "text" });
+  }
+  for (const result of authored) if (!seen.has(result.turn.id)) results.push(result);
+  return { results, total: results.length };
 }

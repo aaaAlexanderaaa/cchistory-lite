@@ -304,8 +304,10 @@ async function runInteractive(options: InteractiveOptions): Promise<number> {
   const output = io.output ?? process.stdout;
   const rawInput = input as NodeJS.ReadableStream & {
     isRaw?: boolean;
+    readableFlowing?: boolean;
     setRawMode?(mode: boolean): void;
   };
+  const wasFlowing = rawInput.readableFlowing === true;
   const resizable = output as NodeJS.WritableStream & {
     on?(event: "resize", listener: () => void): unknown;
     off?(event: "resize", listener: () => void): unknown;
@@ -420,8 +422,8 @@ async function runInteractive(options: InteractiveOptions): Promise<number> {
 
   const loadContext = async () => {
     const entry = getSelectedTurn(model, state);
-    if (!entry) return;
-    if (model.hasContext(entry.turn.id)) {
+    if (!entry || options.noLocal) return;
+    if (entry.turn === null || model.hasContext(entry.turn.id)) {
       dispatch({ type: "drill" });
       return;
     }
@@ -465,7 +467,7 @@ async function runInteractive(options: InteractiveOptions): Promise<number> {
       // this turn's detail pane, so a finished load never navigates them
       // somewhere they did not ask to go. The context is cached either way.
       const current = getSelectedTurn(model, state);
-      if (state.focusPane === "detail" && current?.turn.id === turnId) {
+      if (state.focusPane === "detail" && current?.turn?.id === turnId) {
         state = reduceLiteBrowserState(model, state, { type: "drill" });
       }
       dispatch({ type: "clear-status" });
@@ -544,8 +546,8 @@ async function runInteractive(options: InteractiveOptions): Promise<number> {
   const resolveSelectedSessionForAction = () => {
     const turn = getSelectedTurn(model, state);
     if (turn?.session) return turn.session;
-    if (turn) return model.getSession(turn.turn.session_id);
-    return getSelectedSession(model, state)?.session;
+    if (turn?.turn) return model.getSession(turn.turn.session_id);
+    return state.mode === "browse" ? getSelectedSession(model, state)?.session : undefined;
   };
 
   const performCopy = async (text: string, label: string) => {
@@ -578,6 +580,10 @@ async function runInteractive(options: InteractiveOptions): Promise<number> {
       dispatch({ type: "set-status", status: { kind: "error", text: "No turn selected to copy." } });
       return;
     }
+    if (entry.turn === null) {
+      await performCopy(entry.evidence.text, "assistant reply");
+      return;
+    }
     const parts = [`User:\n${entry.turn.canonical_text.trim()}`];
     const ctx = model.getTurnContext(entry.turn.id);
     if (ctx && ctx.assistant_replies.length > 0) {
@@ -591,6 +597,10 @@ async function runInteractive(options: InteractiveOptions): Promise<number> {
   };
 
   const toggleSearchScope = async () => {
+    if (options.noLocal) {
+      dispatch({ type: "set-status", status: { kind: "info", text: "Usage digests contain no conversation text (--no-local)." } });
+      return;
+    }
     if (state.searchScope === "conversation") {
       dispatch({ type: "set-search-scope", scope: "prompts" });
       dispatch({ type: "set-status", status: { kind: "info", text: "Search scope: titles & prompts." } });
@@ -614,11 +624,18 @@ async function runInteractive(options: InteractiveOptions): Promise<number> {
         retainConversationEvidence: true,
         onProgress: undefined,
       });
+      // Scope toggles upgrade the local projection, not the imported digest set.
+      const previous = model.mergedUsage;
+      const mergedUsage = previous && createMergedUsageDataset({
+        snapshot: replacement, digests: previous.digests, localHostId: previous.localHostId,
+        localProjectGitRemotes: previous.localProjectGitRemotes,
+      });
       model = new LiteBrowserModel(replacement, {
         includeSessionRefs: options.includeSessionRefs,
         pricingConfig: options.pricingConfig,
         quotaLimitUsd: options.quotaLimitUsd,
         directoryScope: options.directoryScope,
+        mergedUsage,
       });
       state = reduceLiteBrowserState(model, state, { type: "set-search-scope", scope: "conversation" });
       dispatch({
@@ -763,6 +780,8 @@ async function runInteractive(options: InteractiveOptions): Promise<number> {
     input.off?.("data", onData);
     input.off?.("end", finish);
     input.off?.("close", finish);
+    // Removing the data listener alone leaves a real terminal reading and pins Node's event loop.
+    if (!wasFlowing && input.listenerCount("data") === 0) input.pause();
     resizable.off?.("resize", onResize);
     process.off("SIGINT", onSigint);
     process.off("SIGTERM", onSigterm);

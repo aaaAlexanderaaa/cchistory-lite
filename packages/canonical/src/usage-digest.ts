@@ -4,6 +4,7 @@
  * Excludes cross-host merging (usage-digest-merge.ts) and filesystem/gzip I/O (live-runtime).
  */
 
+import { validateWindowOrigin } from "./usage-digest-window.js";
 import {
   USAGE_DIGEST_SCHEMA,
   canonicalizeGitRemote,
@@ -131,7 +132,9 @@ export function buildUsageDigestV1(options: BuildUsageDigestOptions): UsageDiges
     firstTs: number;
     lastTs: number;
     totalTokens: number;
-    events: UsageDigestEventTuple[];
+    hostId: string;
+    start?: number;
+    events: Array<{ tuple: UsageDigestEventTuple; occurrence?: number }>;
     turnMap: Map<string, string>;
   }
 
@@ -145,9 +148,9 @@ export function buildUsageDigestV1(options: BuildUsageDigestOptions): UsageDiges
       continue;
     }
     const ts = Number.isFinite(row.timestamp_ms) ? Math.round(row.timestamp_ms) : 0;
-    // Preserve external authoritative billing rows in `entries[]` so re-exporting a merged
-    // digest never downgrades invoice USD into fallback-only session tuples.
-    if (row.reported_cost_authoritative === true) {
+    // Keep flat entries flat: neither invoice authority nor day-level precision may be
+    // upgraded to a timestamped native session during re-export.
+    if (row.external_entry || row.reported_cost_authoritative === true) {
       const explicitSessionId = row.native_session_id?.trim();
       const hasExplicitSessionId =
         Boolean(explicitSessionId) && !(row.session_id.startsWith("ext:") && explicitSessionId === row.session_id);
@@ -157,7 +160,7 @@ export function buildUsageDigestV1(options: BuildUsageDigestOptions): UsageDiges
           ? row.source_platform
           : (row.source_id?.trim() || row.source_label?.trim() || "other");
       flatEntries.push({
-        ...(ts > 0 ? { timestamp: new Date(ts).toISOString() } : { date: row.day }),
+        ...(ts > 0 && row.usage_scope !== "day" ? { timestamp: new Date(ts).toISOString() } : { date: row.day }),
         source: entrySource,
         ...(row.source_label ? { source_label: row.source_label } : {}),
         ...(row.host_id ? { host_id: row.host_id } : {}),
@@ -187,7 +190,11 @@ export function buildUsageDigestV1(options: BuildUsageDigestOptions): UsageDiges
     const sourcePlatform = row.source_platform || "other";
     const sourceIdx = internSource(sourcePlatform, row.source_label);
     const nativeSessionId = row.native_session_id?.trim() || row.session_id;
-    const perRootKey = `${row.source_id}\0${sourcePlatform}\0${nativeSessionId}`;
+    const owner = row.digest_host_id ?? hostId;
+    const start = row.digest_identity?.first_event_ts;
+    // A legacy import can have several distinct starts without a trustworthy window origin.
+    const groupOrigin = start ?? (row.digest_host_id ? row.session_id : undefined);
+    const perRootKey = JSON.stringify([row.source_id, sourcePlatform, nativeSessionId, owner, groupOrigin]);
 
     let sess = perRootSessions.get(perRootKey);
     if (!sess) {
@@ -195,6 +202,8 @@ export function buildUsageDigestV1(options: BuildUsageDigestOptions): UsageDiges
         sourcePlatform,
         sourceIdx,
         nativeSessionId,
+        hostId: owner,
+        start,
         projectIdx: internProject(row),
         firstTs: ts,
         lastTs: ts,
@@ -212,8 +221,8 @@ export function buildUsageDigestV1(options: BuildUsageDigestOptions): UsageDiges
       }
     }
 
-    let compactTurnKey: string | null = null;
-    if (row.turn_id !== null) {
+    let compactTurnKey = row.digest_identity?.turn_key ?? null;
+    if (!row.digest_identity && row.turn_id !== null) {
       compactTurnKey = sess.turnMap.get(row.turn_id) ?? null;
       if (!compactTurnKey) {
         compactTurnKey = `t${sess.turnMap.size + 1}`;
@@ -234,14 +243,14 @@ export function buildUsageDigestV1(options: BuildUsageDigestOptions): UsageDiges
       baseTuple[12] = hasReportedCost ? row.reported_cost_usd! : null;
     }
     if (hourWrites > 0) baseTuple[13] = Math.min(row.cache_creation_input_tokens, hourWrites);
-    sess.events.push(baseTuple);
+    sess.events.push({ tuple: baseTuple, occurrence: row.digest_identity?.occurrence });
     sess.totalTokens += row.total_tokens;
   }
 
   // Deduplicate identical (source_platform, native_session_id, firstTs) across multiple source roots.
   const dedupedSessions = new Map<string, MutableDigestSession>();
   for (const sess of perRootSessions.values()) {
-    const dedupKey = `${sess.sourcePlatform}\0${sess.nativeSessionId}\0${sess.firstTs}`;
+    const dedupKey = JSON.stringify([sess.sourcePlatform, sess.nativeSessionId, sess.start ?? sess.firstTs, sess.hostId]);
     const existing = dedupedSessions.get(dedupKey);
     if (!existing) {
       dedupedSessions.set(dedupKey, sess);
@@ -270,14 +279,21 @@ export function buildUsageDigestV1(options: BuildUsageDigestOptions): UsageDiges
 
   const sessions: UsageDigestSessionEntry[] = [...dedupedSessions.values()]
     .sort((a, b) => a.firstTs - b.firstTs || a.nativeSessionId.localeCompare(b.nativeSessionId))
-    .map((sess) => ({
-      source_idx: sess.sourceIdx,
-      native_session_id: sess.nativeSessionId,
-      first_event_ts: sess.firstTs,
-      last_event_ts: sess.lastTs,
-      project_idx: sess.projectIdx,
-      events: sess.events.sort((a, b) => a[0] - b[0]),
-    }));
+    .map((sess) => {
+      const events = sess.events.sort((a, b) => a.tuple[0] - b.tuple[0] || (a.occurrence ?? 0) - (b.occurrence ?? 0));
+      return {
+        source_idx: sess.sourceIdx,
+        native_session_id: sess.nativeSessionId,
+        ...(sess.hostId !== hostId ? { host_id: sess.hostId } : {}),
+        first_event_ts: sess.firstTs,
+        last_event_ts: sess.lastTs,
+        project_idx: sess.projectIdx,
+        ...(sess.start !== undefined
+          ? { window_origin: { first_event_ts: sess.start, occurrences: events.map(e => e.occurrence!) } }
+          : {}),
+        events: events.map(e => e.tuple),
+      };
+    });
 
   for (const entry of flatEntries) {
     const entryTs = entry.timestamp ? Date.parse(entry.timestamp) : entry.date ? Date.parse(`${entry.date}T00:00:00Z`) : Number.NaN;
@@ -348,6 +364,7 @@ export function parseUsageDigestInput(raw: unknown, fileLabel = "digest"): Usage
       if (typeof sRec.native_session_id !== "string" || !Array.isArray(sRec.events)) {
         throw new Error(`Usage digest ${fileLabel} session #${i} requires "native_session_id" and "events".`);
       }
+      validateWindowOrigin(sRec.window_origin, sRec.events, fileLabel + " session #" + i);
     }
   }
 
@@ -410,10 +427,13 @@ export function decodeFlatEntry(
   timeZone: string,
   bucketTime: (tsMs: number, fallbackDay?: string) => BucketedTimeFields,
 ): UsageAggregationRow | undefined {
-  let tsMs = entry.timestamp ? Date.parse(entry.timestamp.trim()) : Number.NaN;
+  const timestamp = entry.timestamp?.trim();
+  const dateOnly = timestamp && /^\d{4}-\d{2}-\d{2}$/u.test(timestamp) ? timestamp : undefined;
+  let tsMs = timestamp && !dateOnly ? Date.parse(timestamp) : Number.NaN;
   let fallbackDay: string | undefined;
-  if (!Number.isFinite(tsMs) && entry.date) {
-    const trimmed = entry.date.trim();
+  const date = dateOnly ?? entry.date;
+  if (!Number.isFinite(tsMs) && date) {
+    const trimmed = date.trim();
     const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(trimmed);
     if (match) {
       fallbackDay = trimmed;
@@ -437,7 +457,7 @@ export function decodeFlatEntry(
   const totTok = entry.total_tokens !== undefined ? nonNeg(entry.total_tokens) : inTok + crTok + cwTok + outTok;
   const tokenParts = deriveBillingTokenParts(inTok, crTok, cwTok, outTok, reasTok, totTok);
 
-  const scope: UsageDigestGranularity = entry.granularity ?? (entry.timestamp ? "call" : "day");
+  const scope: UsageDigestGranularity = fallbackDay ? "day" : entry.granularity ?? "call";
   const role: SessionExecutionRole = entry.role === "subagent" || entry.role === "custom_agent" ? entry.role : "main";
   const reportedCost =
     typeof entry.reported_cost_usd === "number" && Number.isFinite(entry.reported_cost_usd) && entry.reported_cost_usd >= 0
@@ -450,12 +470,13 @@ export function decodeFlatEntry(
 
   return {
     context_input_tokens: scope === "call" ? inTok + tokenParts.cachedTok : undefined,
-    created_at: new Date(tsMs).toISOString(),
+    external_entry: true,
+    created_at: scope === "day" ? undefined : new Date(tsMs).toISOString(),
     is_call_event: scope === "call",
     usage_scope: scope,
     reported_cost_usd: reportedCost,
     ...(reportedCost !== undefined ? { reported_cost_authoritative: true } : {}),
-    native_session_id: entry.session_id?.trim() || sessionId,
+    native_session_id: entry.session_id?.trim() || undefined,
     project_repo_remote: canonicalRemote,
     turn_id: entry.turn_id ?? null,
     session_id: sessionId,

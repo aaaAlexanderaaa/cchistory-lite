@@ -208,6 +208,32 @@ export function readSnapshotEvidence(input: {
   return { target: { kind: input.target.kind, id: input.session?.id ?? input.turn!.id }, ...pages.read(input.options) };
 }
 
+export type ConversationSearchOptions = LiveSearchOptions & {
+  query: string;
+  max_chars?: number;
+  group_by?: "session" | "message";
+};
+
+export function snapshotConversationInput(
+  data: LiveSnapshotData,
+  options: ConversationSearchOptions,
+  projectTurns: (id: string) => readonly UserTurnProjection[],
+) {
+  if (!data.conversation_evidence) throw new Error("Conversation search evidence is not loaded.");
+  return {
+    ...options,
+    messages: data.conversation_evidence,
+    sessions: data.sessions,
+    related_work: data.related_work,
+    projectTurnIds: options.projectId ? new Set(projectTurns(options.projectId).map(t => t.id)) : undefined,
+  };
+}
+
+/** Evidence IDs are exact references, not user-supplied aliases or prefixes. */
+export function snapshotEvidenceLookup(idx: SnapshotIndexes) {
+  return { turn: (id: string) => idx.turnsById.get(id), project: (id: string) => idx.projectsById.get(id) };
+}
+
 export function searchSnapshotTurns(input: {
   data: LiveSnapshotData;
   searchCandidates: readonly DerivedCandidate[];

@@ -5,6 +5,7 @@
  * Excludes category palette & 2x2 quadrant allocation (usage-calendar-treemap.ts) and ANSI rendering.
  */
 
+import { observedCalls } from "./usage-precision.js";
 import {
   nowIso,
   type UsageCalendarColorBy,
@@ -108,7 +109,7 @@ export function buildUsageCalendar(options: BuildUsageCalendarOptions): UsageCal
       adjustedCost: cost.adjusted_cost_usd,
       listCost: cost.list_cost_usd,
       tokens: row.total_tokens,
-      calls: 1,
+      calls: observedCalls(row),
     });
 
     let acc = dayMap.get(row.day);
@@ -135,7 +136,7 @@ export function buildUsageCalendar(options: BuildUsageCalendarOptions): UsageCal
     acc.cacheWriteTokens += row.cache_creation_input_tokens;
     acc.listCostUsd += cost.list_cost_usd;
     acc.adjustedCostUsd += cost.adjusted_cost_usd;
-    acc.callCount += 1;
+    acc.callCount += observedCalls(row);
     if (row.turn_id !== null) acc.turnIds.add(row.turn_id);
     acc.totalMetric += rowMetric;
     if (row.execution_role === "main") acc.mainMetric += rowMetric;
@@ -144,8 +145,8 @@ export function buildUsageCalendar(options: BuildUsageCalendarOptions): UsageCal
       addMixCategoryContributions(acc.byCategory, globalCategories, row, cost, metric);
     } else if (colorBy !== "intensity") {
       const cat = resolveRowCategory(row, colorBy);
-      addCategoryContribution(acc.byCategory, cat.key, cat.label, rowMetric, row.total_tokens, cost.adjusted_cost_usd, cost.list_cost_usd, 1);
-      addCategoryContribution(globalCategories, cat.key, cat.label, rowMetric, row.total_tokens, cost.adjusted_cost_usd, cost.list_cost_usd, 1);
+      addCategoryContribution(acc.byCategory, cat.key, cat.label, rowMetric, row.total_tokens, cost.adjusted_cost_usd, cost.list_cost_usd, observedCalls(row));
+      addCategoryContribution(globalCategories, cat.key, cat.label, rowMetric, row.total_tokens, cost.adjusted_cost_usd, cost.list_cost_usd, observedCalls(row));
     }
   }
 
@@ -191,7 +192,7 @@ export function buildUsageCalendar(options: BuildUsageCalendarOptions): UsageCal
           };
           monthMap.set(monthKey, monthSpan);
         }
-        if (acc && acc.totalMetric > 0) {
+        if (acc && (acc.totalTokens > 0 || acc.callCount > 0 || acc.adjustedCostUsd > 0 || acc.listCostUsd > 0)) {
           monthSpan.total_tokens += acc.totalTokens;
           monthSpan.adjusted_cost_usd += acc.adjustedCostUsd;
           monthSpan.list_cost_usd += acc.listCostUsd;
@@ -385,7 +386,7 @@ function computeCalendarHighlights(
   for (const cell of inRangeDays) {
     totalTokens += cell.total_tokens;
     totalAdjCost += cell.adjusted_cost_usd;
-    if (cell.metric_value > 0) {
+    if (cell.total_tokens > 0 || cell.call_count > 0 || cell.adjusted_cost_usd > 0 || cell.list_cost_usd > 0) {
       activeDays += 1;
       if (runLen === 0) runStart = cell.date;
       runLen += 1;
@@ -394,7 +395,8 @@ function computeCalendarHighlights(
         longestStart = runStart;
         longestEnd = cell.date;
       }
-      if (!peakDay || cell.metric_value > peakDay.metric_value) {
+      if (!peakDay || cell.metric_value > peakDay.metric_value ||
+          (cell.metric_value === peakDay.metric_value && cell.total_tokens > peakDay.total_tokens)) {
         peakDay = {
           date: cell.date,
           metric_value: cell.metric_value,
@@ -413,7 +415,7 @@ function computeCalendarHighlights(
   let currentStreak = 0;
   for (let i = inRangeDays.length - 1; i >= 0; i -= 1) {
     const cell = inRangeDays[i]!;
-    if (cell.metric_value > 0) {
+    if (cell.total_tokens > 0 || cell.call_count > 0 || cell.adjusted_cost_usd > 0 || cell.list_cost_usd > 0) {
       currentStreak += 1;
     } else if (i === inRangeDays.length - 1 && cell.date === endDate) {
       continue;

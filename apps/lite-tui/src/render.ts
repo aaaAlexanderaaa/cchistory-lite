@@ -7,7 +7,7 @@
  * the same function serves the non-interactive snapshot path.
  */
 
-import type { SessionRelatedWorkProjection, SourceStatus, TurnSearchResult } from "@cchistory/domain";
+import type { SessionRelatedWorkProjection, SourceStatus } from "@cchistory/domain";
 import {
   activeItem,
   activeSectionTitle,
@@ -28,7 +28,7 @@ import {
   warning,
   yellow,
 } from "./colors.js";
-import type { LiteBrowserModel, LiteSessionEntry, LiteTurnEntry } from "./model.js";
+import type { LiteBrowserModel, LiteSessionEntry, LiteTurnEntry, LiteVisibleEntry } from "./model.js";
 import { renderStatsDashboard } from "./stats-render.js";
 import {
   getSearchGroups,
@@ -389,7 +389,7 @@ interface TurnDisplayItem {
 
 function buildTurnDisplayItems(
   model: LiteBrowserModel,
-  turns: LiteTurnEntry[],
+  turns: LiteVisibleEntry[],
   selectedIndex: number,
   focused: boolean,
   columnWidth: number,
@@ -398,7 +398,8 @@ function buildTurnDisplayItems(
   const items: TurnDisplayItem[] = [];
   const groups = buildTurnDisplayGroups(turns);
   for (const group of groups) {
-    const meta = [`${group.visibleTurnCount}a`, formatRelativeTime(group.activityAt, now)]
+    const asks = group.turnIndices.filter(i => turns[i]!.turn !== null).length;
+    const meta = [asks ? `${asks}a` : "", formatRelativeTime(group.activityAt, now)]
       .filter(Boolean)
       .join(" · ");
     items.push({
@@ -410,7 +411,7 @@ function buildTurnDisplayItems(
       const entry = turns[index]!;
       const connector = dim(groupIndex === group.turnIndices.length - 1 ? "└─" : "├─");
       const selected = index === selectedIndex;
-      const metaText = [
+      const metaText = entry.turn === null ? formatShortDate(entry.evidence.created_at) : [
         entry.turn.context_summary.primary_model ?? "",
         formatCompactCount(model.snapshot.getTurnUsage(entry.turn.id)?.total_tokens),
         formatShortDate(entry.turn.submission_started_at),
@@ -427,8 +428,11 @@ function buildTurnDisplayItems(
   return items;
 }
 
-function turnSnippet(entry: LiteTurnEntry, columnWidth: number): string {
-  const text = pickUserTurnText(entry);
+function turnSnippet(entry: LiteVisibleEntry, columnWidth: number): string {
+  const start = entry.match_start ?? 0;
+  const text = entry.evidence?.role === "assistant"
+    ? entry.evidence.text.slice(start, start + Math.max(200, columnWidth * 2))
+    : entry.turn ? pickUserTurnText(entry) : entry.evidence.text;
   return tameBrowseMarkup(text) || "(empty ask)";
 }
 
@@ -472,6 +476,11 @@ function buildDetailRows(
   const turns = getVisibleTurns(model, state);
   const index = state.mode === "search" ? state.selectedSearchTurnIndex : state.selectedTurnIndex;
   const contentWidth = Math.max(columnWidth - 4, 24);
+  if (entry.turn === null) {
+    return [bold(green("Assistant")), `${metaLabel("Session:")} ${entry.session.id}`,
+      `${metaLabel("Message:")} ${entry.evidence.message_id}`, "",
+      ...wrapText(tameDetailMarkup(entry.evidence.text), contentWidth)];
+  }
   const summary = entry.turn.context_summary;
   const usage = model.snapshot.getTurnUsage(entry.turn.id);
   const rows: string[] = [];
@@ -605,7 +614,10 @@ function renderConversation(
 ): string[] {
   const turns = getSelectedSessionTurns(model, state);
   const selected = getSelectedTurn(model, state);
-  const lines = buildConversationLines(model, turns, selected?.turn.id, options.width);
+  const lines = selected?.turn === null
+    ? [bold(green("Assistant")), selected.session.id,
+        ...wrapText(tameDetailMarkup(selected.evidence.text), Math.max(options.width - 6, 30))]
+    : buildConversationLines(model, turns, selected?.turn.id, options.width);
   const total = lines.length;
   // Account for the title row and the above/below indicators the way
   // scrollWindow does, so the caller's contentHeight slice never drops real
@@ -917,6 +929,6 @@ export function describeSearchGroup(group: LiteSearchGroup): string {
 }
 
 /** Exported for tests: the first ranked match's turn id, if any. */
-export function firstSearchTurnId(results: readonly TurnSearchResult[]): string | undefined {
-  return results[0]?.turn.id;
+export function firstSearchTurnId(results: readonly LiteVisibleEntry[]): string | undefined {
+  return results[0]?.turn?.id;
 }

@@ -97,30 +97,6 @@ function buildMonthlyTrend(
     const shortYear = month.slice(2, 4);
     return lang === "zh" ? `${shortYear}/${idx + 1}月` : `${base} '${shortYear}`;
   };
-  if (calendar && !calendar.clamped_to_max_year && calendar.months.length > 0) {
-    const byMonthDays = new Map<string, { hitSum: number; hitCount: number }>();
-    for (const day of calendar.days) {
-      if (!day.in_range || day.call_count === 0 || day.cache_hit_ratio === null) continue;
-      const month = day.date.slice(0, 7);
-      const bucket = byMonthDays.get(month) ?? { hitSum: 0, hitCount: 0 };
-      bucket.hitSum += day.cache_hit_ratio;
-      bucket.hitCount += 1;
-      byMonthDays.set(month, bucket);
-    }
-    return calendar.months.map((m) => {
-      const hitBucket = byMonthDays.get(m.month);
-      return {
-        month: m.month,
-        label: labelForMonth(m.month, m.label),
-        adjusted_cost_usd: roundUsd(m.adjusted_cost_usd),
-        list_cost_usd: roundUsd(m.list_cost_usd),
-        total_tokens: m.total_tokens,
-        call_count: m.call_count,
-        active_days: m.active_days,
-        cache_hit_ratio: hitBucket && hitBucket.hitCount > 0 ? hitBucket.hitSum / hitBucket.hitCount : null,
-      };
-    });
-  }
   const byMonth = new Map<
     string,
     {
@@ -147,7 +123,7 @@ function buildMonthlyTrend(
       cacheRead: 0,
       totalInput: 0,
     };
-    const calls = row.usage_event_count ?? row.turn_count;
+    const calls = row.observed_call_count ?? row.usage_event_count ?? row.turn_count;
     const adjCost = row.cost?.adjusted_cost_usd ?? 0;
     const listCost = row.cost?.list_cost_usd ?? 0;
     const cacheRead = row.total_cache_read_input_tokens ?? 0;
@@ -163,6 +139,22 @@ function buildMonthlyTrend(
       existing.activeDays.add(dayKey);
     }
     byMonth.set(month, existing);
+  }
+  // Preserve zero-filled calendar months, weighting cache hits by input tokens, never by days.
+  if (calendar && !calendar.clamped_to_max_year && calendar.months.length > 0) {
+    return calendar.months.map((m) => {
+      const input = byMonth.get(m.month);
+      return {
+        month: m.month,
+        label: labelForMonth(m.month, m.label),
+        adjusted_cost_usd: roundUsd(m.adjusted_cost_usd),
+        list_cost_usd: roundUsd(m.list_cost_usd),
+        total_tokens: m.total_tokens,
+        call_count: m.call_count,
+        active_days: m.active_days,
+        cache_hit_ratio: input && input.totalInput > 0 ? input.cacheRead / input.totalInput : null,
+      };
+    });
   }
   const sorted = [...byMonth.values()].sort((a, b) => a.month.localeCompare(b.month));
   const multiYear = new Set(sorted.map((entry) => entry.month.slice(0, 4))).size > 1;
@@ -200,7 +192,7 @@ function buildFullRangeHighlights(
   for (const row of byTime.rows) {
     const day = row.key.slice(0, 10);
     if (!isValidDayKey(day)) continue;
-    const calls = row.usage_event_count ?? row.turn_count;
+    const calls = row.observed_call_count ?? row.usage_event_count ?? row.turn_count;
     const adjCost = row.cost?.adjusted_cost_usd ?? 0;
     const listCost = row.cost?.list_cost_usd ?? 0;
     const acc = byDay.get(day) ?? { tokens: 0, adjCost: 0, listCost: 0, calls: 0 };

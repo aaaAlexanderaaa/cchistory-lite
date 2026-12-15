@@ -61,7 +61,7 @@ const VALUE_FLAGS = new Set([
 
 const BOOLEAN_FLAGS = new Set([
   "safe", "json", "help", "version", "all", "no-dir", "complete", "diagnostics",
-  "explain-pricing", "no-builtin-rules", "anomalies", "only-anomalies", "include-subagents",
+  "explain-pricing", "no-builtin-rules", "anomalies", "only-anomalies", "include-subagents", "no-turns",
   "prompts-only", "full", "compact", "stats", "calendar", "no-local", "color", "no-color",
   "no-activity", "envelope", "with-git", "with-inventory", "anonymize", "all-time",
 ]);

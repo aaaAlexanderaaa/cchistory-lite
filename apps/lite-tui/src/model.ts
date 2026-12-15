@@ -16,7 +16,7 @@ import type {
   SessionTraceReport,
   SourceStatus,
   TurnContextProjection,
-  TurnSearchResult,
+  ConversationEvidence,
   UsageBreakdownSnapshot,
   UsageCalendarColorBy,
   UsageCalendarFillMode,
@@ -48,6 +48,8 @@ const CONTEXT_OVERLAY_MAX_BYTES = 16 * 1024 * 1024;
 export interface LiteTurnEntry {
   turn: UserTurnProjection;
   session?: SessionProjection;
+  evidence?: ConversationEvidence;
+  match_start?: number;
 }
 
 export interface LiteProjectEntry {
@@ -82,10 +84,8 @@ export interface LiteCounts {
   turns: number;
 }
 
-export interface LiteSearchPage {
-  results: TurnSearchResult[];
-  total: number;
-}
+export type LiteSearchPage = ReturnType<LiveHistorySnapshot["searchConversationTurns"]>;
+export type LiteVisibleEntry = LiteTurnEntry | { turn: null; session: SessionProjection; evidence: ConversationEvidence; match_start: number };
 
 export class LiteBrowserModel {
   readonly snapshot: LiveHistorySnapshot;
@@ -246,43 +246,7 @@ export class LiteBrowserModel {
     const cached = this.conversationSearchCache.get(query);
     if (cached) return cached;
 
-    const conv = this.snapshot.searchConversation({
-      query,
-      directoryScope: this.directoryScope,
-      limit: 100,
-      offset: 0,
-      max_chars: 64_000,
-      group_by: "message",
-    });
-    const promptPage = this.searchAll(query);
-    const results: TurnSearchResult[] = [];
-    const seenTurnIds = new Set<string>();
-
-    for (const hit of conv.results) {
-      const session = this.sessionsById.get(hit.session_id) ?? this.snapshot.getSession(hit.session_id);
-      let turn = hit.turn_id ? this.snapshot.getTurn(hit.turn_id) : undefined;
-      if (!turn && session) {
-        turn = this.snapshot.listSessionTurns(session.id)[0];
-      }
-      if (!turn || seenTurnIds.has(turn.id)) continue;
-      seenTurnIds.add(turn.id);
-      const projectId = turn.project_id ?? session?.primary_project_id;
-      const project = projectId ? this.snapshot.getProject(projectId) : undefined;
-      results.push({
-        turn,
-        session,
-        project,
-        highlights: [],
-        relevance_score: 0,
-        match_field: "text",
-      });
-    }
-    for (const row of promptPage.results) {
-      if (seenTurnIds.has(row.turn.id)) continue;
-      seenTurnIds.add(row.turn.id);
-      results.push(row);
-    }
-    const page: LiteSearchPage = { results, total: results.length };
+    const page = this.snapshot.searchConversationTurns({ query, directoryScope: this.directoryScope });
     this.conversationSearchCache.set(query, page);
     return page;
   }

@@ -551,7 +551,7 @@ test("the full adapter matrix preserves identity through every browser scope", a
   for (const [index, entry] of model.sessions.entries()) {
     if (index > 0) sessionState = apply(model, sessionState, { type: "move-down" });
     assert.deepEqual(
-      getVisibleTurns(model, sessionState).map((turn) => turn.turn.id),
+      getVisibleTurns(model, sessionState).map((turn) => turn.turn!.id),
       entry.turns.map((turn) => turn.turn.id),
       `session scope selected the wrong turns for ${entry.session.id}`,
     );
@@ -561,7 +561,7 @@ test("the full adapter matrix preserves identity through every browser scope", a
   for (const [index, entry] of model.projects.entries()) {
     if (index > 0) projectState = apply(model, projectState, { type: "move-down" });
     assert.deepEqual(
-      getVisibleTurns(model, projectState).map((turn) => turn.turn.id),
+      getVisibleTurns(model, projectState).map((turn) => turn.turn!.id),
       entry.turns.map((turn) => turn.turn.id),
       `project scope selected the wrong turns for ${entry.key}`,
     );

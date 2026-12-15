@@ -211,6 +211,9 @@ export function validateCommandOptions(parsed: ParsedArgs): void {
   if (parsed.booleans.has("anomalies") && parsed.command !== "stats") {
     throw new UsageError(`--anomalies is only valid for stats.`);
   }
+  if (parsed.booleans.has("no-turns") && parsed.command !== "trace") {
+    throw new UsageError("--no-turns is only valid for trace.");
+  }
   if (parsed.booleans.has("only-anomalies") && parsed.command !== "trace") {
     throw new UsageError(`--only-anomalies is only valid for trace.`);
   }

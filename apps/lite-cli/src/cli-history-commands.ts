@@ -297,6 +297,8 @@ export function runSearch(parsed: ParsedArgs, snapshot: LiveHistorySnapshot, io:
             matched_role: hit.role,
             matched_session_id: hit.matched_session_id,
             message_id: hit.message_id,
+            anchor: hit.anchor,
+            last_anchor: hit.last_anchor,
             snippet: hit.text,
             created_at: hit.created_at,
           };
@@ -326,65 +328,10 @@ export function runSearch(parsed: ParsedArgs, snapshot: LiveHistorySnapshot, io:
       return;
     }
 
-    // Session-grouped full conversation search: union of conversation evidence hits + title/path hits
-    const conv = snapshot.searchConversation({
-      query,
-      projectId,
-      sourceIds: sourceIds.length > 0 ? sourceIds : undefined,
-      directoryScope,
-      limit: 100,
-      offset: 0,
-      max_chars: 64_000,
-      group_by: "session",
+    const { results: page, total } = snapshot.searchConversationSessions({
+      query, projectId, sourceIds: sourceIds.length > 0 ? sourceIds : undefined,
+      directoryScope, offset, limit,
     });
-    const promptResult = snapshot.searchSessions({
-      query,
-      projectId,
-      sourceIds: sourceIds.length > 0 ? sourceIds : undefined,
-      limit: Number.MAX_SAFE_INTEGER,
-      offset: 0,
-      directoryScope,
-    });
-    const merged: UnifiedSearchHit[] = [];
-    const seenSessionIds = new Set<string>();
-    const promptBySessionId = new Map(promptResult.results.map((r) => [r.session.id, r]));
-
-    for (const hit of conv.results) {
-      const session = snapshot.getSession(hit.session_id);
-      if (!session || seenSessionIds.has(session.id)) continue;
-      seenSessionIds.add(session.id);
-      const promptHit = promptBySessionId.get(session.id);
-      const project = promptHit?.project ?? (session.primary_project_id ? snapshot.getProject(session.primary_project_id) : undefined);
-      const bestTurn = (hit.turn_id ? snapshot.getTurn(hit.turn_id) : undefined) ?? promptHit?.best_turn;
-      merged.push({
-        session,
-        project,
-        best_turn: bestTurn,
-        highlights: promptHit?.highlights ?? [],
-        relevance_score: promptHit?.relevance_score ?? 0,
-        match_field: hit.role === "assistant" ? "assistant_reply" : (promptHit?.match_field ?? "text"),
-        matched_role: hit.role,
-        matched_session_id: hit.matched_session_id,
-        message_id: hit.message_id,
-        snippet: hit.text,
-        created_at: hit.created_at,
-      });
-    }
-    for (const promptHit of promptResult.results) {
-      if (seenSessionIds.has(promptHit.session.id)) continue;
-      seenSessionIds.add(promptHit.session.id);
-      merged.push({
-        session: promptHit.session,
-        project: promptHit.project,
-        best_turn: promptHit.best_turn,
-        highlights: promptHit.highlights,
-        relevance_score: promptHit.relevance_score,
-        match_field: promptHit.match_field,
-        matched_role: promptHit.match_field === "text" ? "user" : undefined,
-      });
-    }
-    const page = merged.slice(offset, offset + limit);
-    const total = Math.max(conv.total, merged.length);
     output(
       io,
       jsonMode,

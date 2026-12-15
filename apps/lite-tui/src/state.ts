@@ -8,7 +8,6 @@
  */
 
 import type {
-  TurnSearchResult,
   UsageCalendarColorBy,
   UsageCalendarFillMode,
   UsageCalendarMetric,
@@ -21,6 +20,8 @@ import {
   type LiteProjectEntry,
   type LiteSessionEntry,
   type LiteTurnEntry,
+  type LiteSearchPage,
+  type LiteVisibleEntry,
 } from "./model.js";
 import {
   createLiteStatsState,
@@ -128,7 +129,7 @@ export type LiteBrowserAction =
 export interface LiteSearchGroup {
   projectKey: string;
   projectName: string;
-  results: TurnSearchResult[];
+  results: LiteSearchPage["results"];
 }
 
 export function createLiteBrowserState(model: LiteBrowserModel): LiteBrowserState {
@@ -399,7 +400,7 @@ function resolveTargetSessionFromStats(
 function openSelectedStatsTrace(model: LiteBrowserModel, state: LiteBrowserState): LiteBrowserState {
   if (state.overlay === "none") {
     const turn = getSelectedTurn(model, state);
-    const session = turn?.session ?? (state.browseScope === "sessions" ? getSelectedSession(model, state)?.session : undefined);
+    const session = turn?.session ?? (state.mode === "browse" && state.browseScope === "sessions" ? getSelectedSession(model, state)?.session : undefined);
     if (!session) return withError(state, "No session selected to trace.");
     const nextStats = reduceLiteStatsState(model, state.stats, {
       type: "stats-open-trace",
@@ -560,11 +561,11 @@ export function getScopeLength(model: LiteBrowserModel, state: LiteBrowserState)
   return state.browseScope === "sessions" ? model.sessions.length : model.projects.length;
 }
 
-export function getVisibleTurns(model: LiteBrowserModel, state: LiteBrowserState): LiteTurnEntry[] {
+export function getVisibleTurns(model: LiteBrowserModel, state: LiteBrowserState): LiteVisibleEntry[] {
   if (state.mode === "search") {
     const group = getSearchGroups(model, state)[state.selectedSearchGroupIndex];
     if (!group) return [];
-    return group.results.map((result) => ({ turn: result.turn, session: result.session }));
+    return group.results;
   }
   if (state.browseScope === "sessions") return getSelectedSession(model, state)?.turns ?? [];
   return getSelectedProject(model, state)?.turns ?? [];
@@ -573,7 +574,7 @@ export function getVisibleTurns(model: LiteBrowserModel, state: LiteBrowserState
 export function getSelectedTurn(
   model: LiteBrowserModel,
   state: LiteBrowserState,
-): LiteTurnEntry | undefined {
+): LiteVisibleEntry | undefined {
   const index = state.mode === "search" ? state.selectedSearchTurnIndex : state.selectedTurnIndex;
   return getVisibleTurns(model, state)[index];
 }
@@ -584,7 +585,7 @@ export function getSelectedSessionTurns(
   state: LiteBrowserState,
 ): LiteTurnEntry[] {
   const selected = getSelectedTurn(model, state);
-  if (!selected) return [];
+  if (!selected?.turn) return [];
   const sessionTurns = model.listSessionTurns(selected.turn.session_id);
   return sessionTurns.length > 0 ? sessionTurns : [selected];
 }

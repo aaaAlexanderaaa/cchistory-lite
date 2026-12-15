@@ -44,6 +44,31 @@ instruction. Such messages are retained from visible assistant atoms with the sa
 masking as ordinary replies; inherited/hidden/system text remains excluded.
 Reading a parent session returns its own messages, not merged child turns.
 
+## Jump to a match and check what happened next
+
+Use conversation search as the **first** shell request if you expect to need evidence.
+Search requires every term in one message. When a question and answer use different
+words, search the most distinctive term, then verify the surrounding exchange. Do not
+silently expand the directory scope. A matching proposal may have been corrected later
+without repeating any search term.
+
+Conversation hits include an opaque `anchor`. For a long message with another occurrence
+of the first query term beyond the excerpt, `last_anchor` points near the last one.
+Pass either value as `anchor` on a new read. For example, after a search in the same shell:
+
+```json
+{"kind":"read","session_ref":"<matched_session_id>","anchor":"<last_anchor or anchor>","max_chars":2000}
+```
+
+The read begins near the hit and continues forward within the requested budget.
+Use `session_ref` for following messages or `turn_ref` to stay within one turn.
+Omit the anchor to start at the beginning. `has_more` describes **later** text only.
+The target is resolved under the same read permissions as an ordinary read. The masked
+message must match uniquely by session, role, timestamp and content, even if a log append
+changed its generated ID. If the content changed, a positional turn now points elsewhere,
+or the match is ambiguous, `invalid_evidence_anchor` asks you to repeat the search.
+An anchor is not a permanent citation, a permission, or proof that a proposal still stands.
+
 ## Body budgets and continuation
 
 `read` accepts exactly one `session_ref` or `turn_ref`, plus:
@@ -52,6 +77,7 @@ Reading a parent session returns its own messages, not merged child turns.
 | --- | --- | --- |
 | `max_chars` | 8000 | 256–64000 UTF-16 units across returned text |
 | `limit` | 20 | 1–100 message chunks |
+| `anchor` | absent | A search position for the first page; incompatible with `cursor` |
 | `cursor` | absent | Opaque `next_cursor` from the same target |
 
 A result has `messages`, `returned_chars`, `total_messages`, `has_more` and
@@ -69,6 +95,13 @@ interleaved sessions cannot shift it onto another conversation. Changed content
 or an incompatible cursor yields `invalid_evidence_cursor` and
 `recovery: restart_without_cursor`. Do not silently continue at the old offset.
 The cursor is not an authorization token, persistent cache handle or native offset.
+
+## Trace without prompt previews
+
+`trace` paginates calls, not the independent turn table. To omit that table, pass
+`--no-turns` to CLI trace or `"include_turns":false` in query/shell. This returns
+`turns: []` with `turns_omitted: true`. Family, anomalies, loops, tool details and the
+selected calls remain; this is not a byte budget or anonymization mode.
 
 ## Snapshot ownership
 

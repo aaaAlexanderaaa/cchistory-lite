@@ -1,6 +1,35 @@
 # Project work
 
-## Current work — 2026-12-05 Roadmap toward v1.0.0
+## Current work — 2026-12-12 Recall and usage correctness
+
+Owner direction (verbatim, 2026-12-12):
+> 我授权6.3 astra max 改仓库，你把前3次发现的问题给它，让它按自己的理解和思考去做修复
+
+- **Executor:** keep one read-only, in-memory implementation in canonical. Page the complete
+  search union, follow actual child evidence, and carry usage identity through windowing.
+  Keep the existing defaults for strict lexical search, directory scope and full trace output.
+- **User:** a hit must lead to its evidence, including corrections in later messages; overlapping
+  reports must not change measured tokens or turn counts. A day total is not a noon call.
+- **Reviewer:** compare real entry points with isolated generated records. Check reply-only
+  pages past 100, assistant-only children, mixed/no-local toggles, mismatched and stale anchors,
+  overlapping and adjacent digest windows in both orders, and both sides of the calendar cap.
+  Old slices without event identities remain explicitly uncertain; do not guess at overlaps.
+
+Scope: local repairs and backward-compatible opt-ins only. No release, store, default broadening
+of reads, or inference of a final decision from a lexical mention. See
+[agent evidence](docs/guide/agent-evidence.md) and [usage digests](docs/guide/lite.md).
+
+Implementation verified locally on 2026-12-12 against isolated generated inputs and
+`mock_data/fixtures/agent-evidence` (not personal history). `pnpm run build:lite`,
+`pnpm test` (1,078 passed, none skipped), `pnpm run verify:governance`,
+`pnpm run mock-data:validate` (255 files), and `pnpm run verify:lite-artifact -- --skip-build`
+on the fresh build passed. Real CLI pages returned 50/50/37 distinct reply-only matches.
+The PTY showed all 137, opened the child answer and exited on both q and Ctrl+C. The
+terminal previously printed the release notice while leaving stdin active; the TUI now
+releases its own input handle. Reversed and re-exported same-log windows preserved totals,
+including 160 generated slice combinations (seed 131213). No release or owner sign-off.
+
+## Previous work — 2026-12-05 Roadmap toward v1.0.0
 
 Owner direction & selections (verbatim, 2026-12-04 / 2026-12-05):
 > 思考一下项目接下来的发展方向

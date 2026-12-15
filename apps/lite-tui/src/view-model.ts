@@ -1,5 +1,5 @@
 import type { SessionProjection } from "@cchistory/domain";
-import type { LiteTurnEntry } from "./model.js";
+import type { LiteVisibleEntry } from "./model.js";
 import { tameBrowseMarkup } from "./text.js";
 
 export interface LiteTurnDisplayGroup {
@@ -55,7 +55,8 @@ export function buildSessionDisplayLabels(sessions: readonly SessionProjection[]
  * later; each header describes that run's turn count and last-message time
  * instead of repeating the session-wide totals.
  */
-export function buildTurnDisplayGroups(turns: readonly LiteTurnEntry[]): LiteTurnDisplayGroup[] {
+export function buildTurnDisplayGroups(turns: readonly LiteVisibleEntry[]): LiteTurnDisplayGroup[] {
+  const owner = (entry: LiteVisibleEntry) => entry.turn ? entry.turn.session_id : entry.evidence.session_id;
   const sessionById = new Map<string, SessionProjection>();
   for (const entry of turns) {
     if (entry.session) sessionById.set(entry.session.id, entry.session);
@@ -64,13 +65,13 @@ export function buildTurnDisplayGroups(turns: readonly LiteTurnEntry[]): LiteTur
   const groups: LiteTurnDisplayGroup[] = [];
   let groupStart = 0;
   while (groupStart < turns.length) {
-    const sessionId = turns[groupStart]!.turn.session_id;
+    const sessionId = owner(turns[groupStart]!);
     let groupEnd = groupStart;
-    while (groupEnd < turns.length && turns[groupEnd]!.turn.session_id === sessionId) groupEnd += 1;
+    while (groupEnd < turns.length && owner(turns[groupEnd]!) === sessionId) groupEnd += 1;
 
     const first = turns[groupStart]!;
     const activityAt = turns.slice(groupStart, groupEnd).reduce<string | undefined>((latest, entry) => {
-      const at = entry.turn.last_context_activity_at ?? entry.turn.submission_started_at;
+      const at = entry.turn ? entry.turn.last_context_activity_at ?? entry.turn.submission_started_at : entry.evidence.created_at;
       return latest && latest >= at ? latest : at;
     }, undefined);
     groups.push({

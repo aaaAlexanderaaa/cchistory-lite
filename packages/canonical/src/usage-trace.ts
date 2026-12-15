@@ -27,6 +27,7 @@ export interface SessionTraceOptions {
   sessionId: string;
   turnId?: string;
   includeSubagents?: boolean;
+  includeTurns?: boolean;
   onlyAnomalies?: boolean;
   limit?: number;
   offset?: number;
@@ -139,7 +140,7 @@ export function buildSessionTraceReport(
   );
 
   // Build per-turn breakdown rows.
-  const turnRows = buildTraceTurnRows(turnFiltered, allTurns, turnById, turnIndexById, options.turnId);
+  const turnRows = options.includeTurns === false ? [] : buildTraceTurnRows(turnFiltered, allTurns, turnById, turnIndexById, options.turnId);
 
   // Build chronological call waterfall.
   const sortedCalls = [...turnFiltered].sort(compareWaterfallRows);
@@ -243,6 +244,7 @@ export function buildSessionTraceReport(
     cache_distribution: computeCacheHitDistribution(summaryEvaluated),
     family: familyMembers,
     turns: turnRows,
+    ...(options.includeTurns === false ? { turns_omitted: true as const } : {}),
     tool_patterns: patternsInScope,
     loops: loopsInScope,
     anomalies: anomaliesInScope,

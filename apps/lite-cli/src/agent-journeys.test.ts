@@ -271,6 +271,8 @@ test("invalid evidence requests fail before scanning", async () => {
     { kind: "read", session_ref: parent, turn_ref: "turn" }, { kind: "read" },
     { kind: "read", session_ref: parent, max_chars: 1 }, { kind: "read", session_ref: parent, limit: 101 },
     { kind: "read", session_ref: parent, cursor: "bad-cursor" },
+    { kind: "read", session_ref: parent, anchor: "not-an-anchor" },
+    { kind: "read", session_ref: parent, anchor: "bad", cursor: "bad" },
     { kind: "search", query: "fixture", content: "conversation", max_chars: 64001 },
     { kind: "search", query: "fixture", content: "all" },
     { kind: "search", query: "fixture", group_by: "message" },
@@ -366,4 +368,107 @@ test("agent journey: SQL success with a lost file reports partial history at the
     assert.ok(result.read_status.reasons.includes("read_loss"));
     assert.ok(result.diagnostics.loss_audits.length > 0);
   } finally { await rm(scratch, { recursive: true, force: true }); }
+});
+
+test("session search pages the full union of late replies and title/path matches", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "lite-search-union-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const rows = (await readFile(path.join(fixture, "parent.jsonl"), "utf8")).trim().split("\n").slice(0, 3);
+  for (let i = 0; i <= 137; i++) {
+    const [meta, ask, reply] = rows.map(line => JSON.parse(line));
+    meta.payload.id = "union-" + String(i).padStart(3, "0");
+    if (i === 137) meta.payload.cwd = directory + "/fuchsia";
+    else reply.payload.content[0].text = "fuchsia " + "z".repeat(500);
+    await writeFile(path.join(root, meta.payload.id + ".jsonl"), [meta, ask, reply].map(row => JSON.stringify(row)).join("\n") + "\n");
+  }
+  const ids: string[] = [];
+  for (const [offset, expected] of [[0, 50], [50, 50], [100, 38], [138, 0]] as const) {
+    const captured = capture({ homeDir: root });
+    const args = ["search", "fuchsia", "--source", "codex", "--source-root", "codex=" + root, "--no-dir",
+      "--json", "--offset", String(offset), "--limit", "50"];
+    assert.equal(await runLiteCli(args, captured.io), 0, captured.err.join(""));
+    const page = JSON.parse(captured.out.join(""));
+    assert.equal(page.total, 138);
+    assert.equal(page.shown, expected);
+    ids.push(...page.results.map((r: { session: { id: string } }) => r.session.id));
+  }
+  assert.equal(new Set(ids).size, 138);
+  assert.equal(ids.at(-1), "sess:codex:union-137");
+});
+
+test("the README SQL quick start executes on a scoped native fixture", async () => {
+  const readme = await readFile(new URL("../../../README.md", import.meta.url), "utf8");
+  const sql = /query --sql "([^"]+)" --json/u.exec(readme)?.[1];
+  assert.ok(sql);
+  const captured = capture();
+  assert.equal(await runLiteCli(["query", "--sql", sql, "--source", "codex", "--source-root", "codex=" + fixture,
+    "--dir", directory, "--json"], captured.io), 0, captured.err.join(""));
+  const rows = JSON.parse(captured.out.join("")).operations[0].result.rows;
+  assert.ok(rows.length > 0 && rows.length <= 10);
+});
+
+test("search anchors reach late reasons, expose following corrections and reject stale or wrong targets", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "lite-agent-anchor-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await cp(fixture, root, { recursive: true });
+  const file = path.join(root, "parent.jsonl");
+  const records = (await readFile(file, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+  const answer = records[2].payload.content[0];
+  answer.text = "Arctic: 60 days. " + "🧭İ".repeat(32500) + " Arctic: reason for the proposal.";
+  records[3].payload.content[0].text = "Correction: 14 days.";
+  const write = () => writeFile(file, records.map(r => JSON.stringify(r)).join("\n") + "\n");
+  await write();
+  const captured = capture();
+  let step = 0, scans = 0;
+  const code = await runLiteShell({ jsonLines: true, directoryScope: directory,
+    scan: overrides => { scans++; return scanLiteHistory({ ...options(root), ...overrides }); },
+    io: { ...captured.io, readLine: async () => {
+      if (step++ === 0) return JSON.stringify({ kind: "search", query: "Arctic", content: "conversation" });
+      const hit = JSON.parse(captured.out[0]!).operations[0].result.results[0];
+      if (step === 2) return JSON.stringify({ kind: "read", session_ref: hit.matched_session_id, anchor: hit.last_anchor, max_chars: 512 });
+      if (step === 3) return JSON.stringify({ kind: "read", turn_ref: hit.turn_id, anchor: hit.anchor, max_chars: 256 });
+      if (step === 4) return JSON.stringify({ kind: "read", session_ref: child, anchor: hit.anchor });
+      return null;
+    } },
+  });
+  const [found, followup, first, wrong] = captured.out.map(line => JSON.parse(line));
+  const hit = found.operations[0].result.results[0];
+  assert.ok(hit.anchor && hit.last_anchor && hit.anchor !== hit.last_anchor);
+  assert.equal(found.read.id, followup.read.id);
+  assert.equal(scans, 1);
+  const page = followup.operations[0].result;
+  assert.ok(page.returned_chars <= 512);
+  assert.ok(page.messages[0].start > 96000);
+  assert.match(page.messages[0].text, /reason for the proposal/);
+  assert.equal(page.messages[1].text, "Correction: 14 days.");
+  assert.match(first.operations[0].result.messages[0].text, /60 days/);
+  assert.equal(first.operations[0].result.has_more, true);
+  assert.equal(wrong.operations[0].error.code, "invalid_evidence_anchor");
+  assert.equal(code, 1);
+  const read = async () => {
+    const snapshot = await scanLiteHistory({ ...options(root), contextMode: "none", retainConversationEvidence: true });
+    return snapshot.readEvidence({ kind: "session", ref: parent }, { anchor: hit.last_anchor, max_chars: 512 }, directory);
+  };
+  records.push({ ...records[3], timestamp: "2026-04-12T10:09:00Z", payload: { ...records[3].payload,
+    content: [{ type: "input_text", text: "Another followup." }] } });
+  await write();
+  assert.match((await read())!.messages[0]!.text, /reason for the proposal/);
+  const added = (row: number, second: number, content: string) => {
+    const copy = structuredClone(records[row]);
+    copy.timestamp = "2026-04-12T10:00:" + String(second).padStart(2, "0") + "Z";
+    copy.payload.content[0].text = content;
+    return copy;
+  };
+  records.splice(1, 0, added(1, 15, "Inserted earlier question."), added(2, 30, "Unrelated earlier answer."));
+  await write();
+  const shifted = await scanLiteHistory({ ...options(root), contextMode: "none", retainConversationEvidence: true });
+  const originalTarget = { kind: "turn" as const, ref: hit.turn_id };
+  const previous = shifted.readEvidence(originalTarget, {}, directory);
+  if (previous?.messages.some(m => m.text.includes("Inserted earlier question"))) {
+    assert.throws(() => shifted.readEvidence(originalTarget, { anchor: hit.last_anchor }, directory), /anchor/i);
+  }
+  assert.match((await read())!.messages[0]!.text, /reason for the proposal/);
+  answer.text = "No longer the original reason.";
+  await write();
+  await assert.rejects(read, /anchor/i);
 });

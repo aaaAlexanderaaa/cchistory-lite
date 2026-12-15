@@ -53,6 +53,8 @@ import {
   resolveSessionTokenUsage,
   resolveTurnUsage,
   searchConversationEvidence,
+  searchConversationSessions,
+  searchConversationTurns,
   selectSampleSessions,
   summarizeDirectoryScope,
   summarizeReadStatus,
@@ -75,6 +77,9 @@ import {
   searchSnapshotSessions,
   searchSnapshotTurns,
   shortenUniqueDisplayRef,
+  snapshotConversationInput,
+  snapshotEvidenceLookup,
+  type ConversationSearchOptions,
   type SnapshotIndexes,
 } from "./snapshot-lookup.js";
 import {
@@ -182,35 +187,28 @@ export class LiveHistorySnapshot {
     return readSnapshotEvidence({
       data: this.data,
       evidencePages: this.evidencePages,
-      target,
-      options,
-      directoryScope,
-      session,
-      turn,
-      allowedSessionIds,
-      turns,
+      target, options, directoryScope,
+      session, turn, turns, allowedSessionIds,
       getTurnContext: (turnId) => this.getTurnContext(turnId),
     });
   }
 
-  searchConversation(options: {
-    query: string;
-    limit?: number;
-    offset?: number;
-    max_chars?: number;
-    projectId?: string;
-    sourceIds?: readonly string[];
-    directoryScope?: string;
-    group_by?: "session" | "message";
-  }) {
-    if (!this.data.conversation_evidence) throw new Error("Conversation search evidence is not loaded.");
-    return searchConversationEvidence({
-      ...options,
-      messages: this.data.conversation_evidence,
-      sessions: this.data.sessions,
-      related_work: this.data.related_work,
-      projectTurnIds: options.projectId ? new Set(this.listProjectTurns(options.projectId).map((t) => t.id)) : undefined,
-    });
+  searchConversation(options: ConversationSearchOptions) {
+    return searchConversationEvidence(this.conversationInput(options));
+  }
+
+  searchConversationSessions(options: LiveSearchOptions & { query: string }) {
+    const authored = this.searchSessions({ ...options, limit: Infinity, offset: 0 }).results;
+    return searchConversationSessions(this.conversationInput(options), authored, snapshotEvidenceLookup(this.idx));
+  }
+
+  searchConversationTurns(options: Pick<LiveSearchOptions, "directoryScope"> & { query: string }) {
+    const authored = this.search({ ...options, limit: Infinity, offset: 0 }).results;
+    return searchConversationTurns(this.conversationInput(options), authored, snapshotEvidenceLookup(this.idx));
+  }
+
+  private conversationInput(options: ConversationSearchOptions) {
+    return snapshotConversationInput(this.data, options, id => this.listProjectTurns(id));
   }
 
   listSources(): SourceStatus[] {

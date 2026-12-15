@@ -206,6 +206,7 @@ export function getSnapshotSessionTrace(
     sessionId: resolvedSessionId,
     turnId: resolvedTurnId,
     includeSubagents: options.includeSubagents,
+    includeTurns: options.includeTurns,
     onlyAnomalies: options.onlyAnomalies,
     limit: options.limit,
     offset: options.offset,

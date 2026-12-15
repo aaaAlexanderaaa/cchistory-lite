@@ -4,6 +4,7 @@
  * Excludes multi-dimension matrix breakdowns (usage-breakdown.ts) and pricing lookup (usage-pricing.ts).
  */
 
+import { supportsDimension } from "./usage-precision.js";
 import type {
   AssistantStopReason,
   ProjectIdentity,
@@ -71,6 +72,10 @@ export interface UsageAggregationRow {
   reported_cost_usd?: number;
   reported_cost_authoritative?: boolean;
   native_session_id?: string;
+  /** Internal provenance: never serialize source paths, event IDs or raw native turn IDs. */
+  digest_identity?: { first_event_ts: number; occurrence: number; turn_key: string | null };
+  digest_host_id?: string;
+  external_entry?: boolean;
   project_repo_remote?: string | null;
   turn_id: string | null;
   session_id: string;
@@ -628,7 +633,7 @@ export function filterUsageRows(
     if (filters.roles?.length && !filters.roles.includes(row.execution_role)) return false;
     if (modelExactSet && modelExactSet.size > 0 && !modelExactSet.has(row.model.toLowerCase())) return false;
     if (modelQueries && modelQueries.length > 0 && !matchesModelQueries(row.model, modelQueries)) return false;
-    if (timeKeySet && timeKeySet.size > 0 && !timeKeySet.has(usageDimensionKey(row, timeDimension))) return false;
+    if (timeKeySet && timeKeySet.size > 0 && (!supportsDimension(row, timeDimension) || !timeKeySet.has(usageDimensionKey(row, timeDimension)))) return false;
     if (filters.after_date && row.day < filters.after_date) return false;
     if (filters.before_date && row.day > filters.before_date) return false;
     if (filters.after_ts !== undefined && Number.isFinite(row.timestamp_ms) && row.timestamp_ms < filters.after_ts) return false;

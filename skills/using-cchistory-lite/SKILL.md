@@ -41,18 +41,31 @@ For token spend, cache-hit drops, subagent overhead, or command-loop diagnosis, 
 
 ```sh
 cchistory-lite stats --since 24h --anomalies --json
-cchistory-lite trace <session_id> --only-anomalies --json
+cchistory-lite trace <session_id> --only-anomalies --no-turns --json
 ```
 
 Or inside one `shell --no-dir --json` session (reusing one snapshot):
 
 ```json
 {"id":"d1","kind":"diagnose","since":"24h","anomaly_limit":15}
-{"id":"t1","kind":"trace","session_ref":"<session_id from d1>","only_anomalies":false,"limit":50}
+{"id":"t1","kind":"trace","session_ref":"<session_id from d1>","only_anomalies":false,"include_turns":false,"limit":50}
 {"id":"r1","kind":"read","turn_ref":"<turn_id from t1>","max_chars":8000}
 ```
 
 `stats` defaults to machine-wide history and accepts `--session <ref>`, `--by family`, `--by tool`, `--by turn`, and `--anomalies`. `trace` accepts one `session_ref` or `turn_ref` (exact `sess:<platform>:<id>` probes only that session family) and returns per-call cache hit, context growth, inferred miss cause (`idle_ttl_gap`, `model_switch`, `compaction`, `prefix_invalidation`, `cold_start`), tool/command loop clusters, subagent family breakdown, and `usage_granularity` (`call`, `turn`, `session`, or `unavailable`). For custom filtering across calls, use finite SQL over the `calls` collection (`SELECT ... FROM calls WHERE anomaly_kinds IS NOT NULL ORDER BY adjusted_cost_usd DESC LIMIT 20` or `--sql-file docs/guide/queries/anomaly-calls.sql`). Use `read` only after `trace` identifies the specific turn whose text you need.
+
+Trace `limit` and `offset` page only calls. Use `--no-turns` or `"include_turns":false`
+to omit the separate prompt-preview table without changing the selected calls.
+This does not redact other fields or bound all output bytes.
+
+When recall will need conversation text, start with conversation search rather than
+`latest` to avoid upgrading a lighter collection with a second scan. All terms must
+match one message. If they span a question and answer, search a distinctive term and
+read the exchange. For a long answer, pass the returned `anchor` (or `last_anchor` for
+the last occurrence of the first term) as `read.anchor` with `session_ref: matched_session_id`.
+Check the next messages for corrections even when the term is not repeated. Use the
+returned cursor, **not** the anchor, for continuation. On `invalid_evidence_anchor`,
+repeat the search instead of trusting a positional turn ID after a source change.
 
 Conversation search checks complete masked user text and assistant replies,
 including delegated work. Use `group_by: "message"` when finding decisions or

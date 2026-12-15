@@ -165,7 +165,7 @@ error lines on stdout and leave the shell available for subsequent commands.
 - **Diagnose token/cache spikes**: run `stats --anomalies --json` (or shell
   `{"kind":"diagnose","since":"24h"}`) to get cache-hit distribution, main vs
   subagent role split, ranked anomalies, and repeated tool-loop clusters, then
-  inspect one culprit with `trace <session_ref|turn_ref> --only-anomalies --json`
+  inspect one culprit with `trace <session_ref|turn_ref> --only-anomalies --no-turns --json`
   (or shell `{"kind":"trace","session_ref":"<id>","only_anomalies":true}`).
 - **Optional preview**: `sample --json` selects file/groups and caps rendered sessions;
   containers can still require substantial parsing. It is not a first-use prerequisite.
