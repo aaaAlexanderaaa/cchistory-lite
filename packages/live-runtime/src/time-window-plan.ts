@@ -45,8 +45,9 @@ export async function pruneLogicalSessionGroupsByTimeWindow(input: {
   const retainedGroups: LogicalSessionScanGroup[] = [];
   const prunedFiles: string[] = [];
   for (const entry of evaluations) {
-    if (entry.prunable) prunedFiles.push(...entry.group.files);
-    else retainedGroups.push(entry.group);
+    if (entry.prunable) {
+      for (const filePath of entry.group.files) prunedFiles.push(filePath);
+    } else retainedGroups.push(entry.group);
   }
   return { retainedGroups, prunedFiles };
 }
@@ -90,8 +91,8 @@ export async function pruneSourceFilesByTimeWindow(input: {
   const retainedFiles: string[] = [];
   const prunedFiles: string[] = [];
   for (const entry of evaluations) {
-    if (entry.prunable) prunedFiles.push(...entry.familyFiles);
-    else retainedFiles.push(...entry.familyFiles);
+    const bucket = entry.prunable ? prunedFiles : retainedFiles;
+    for (const filePath of entry.familyFiles) bucket.push(filePath);
   }
   return { retainedFiles, prunedFiles };
 }

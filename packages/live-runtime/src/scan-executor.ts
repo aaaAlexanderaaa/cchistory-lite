@@ -175,16 +175,16 @@ export async function scanLogicalSessionGroups(
       for (const message of evidence) evidenceBySessionId.get(message.session_id)!.push(message);
     }
     for (const askTurn of groupPayload.ask_user_question_turns) askTurnsById.set(askTurn.id, askTurn);
-    sessionRelationFragments.push(
-      ...groupPayload.fragments.filter((fragment) => fragment.fragment_kind === "session_relation"),
-    );
+    for (const fragment of groupPayload.fragments) {
+      if (fragment.fragment_kind === "session_relation") sessionRelationFragments.push(fragment);
+    }
     familyInventories.push(
       familyInventoryFromPayload(
         groupPayload,
         flattenRelatedWorkIndex(buildSessionRelatedWorkIndex(groupPayload.sessions, groupPayload.fragments)),
       ),
     );
-    lossAudits.push(...groupPayload.loss_audits);
+    for (const audit of groupPayload.loss_audits) lossAudits.push(audit);
     if (selection && groupPayload.loss_audits.length > 0) {
       // Missing payloads cannot prove a latest-row cutoff even with stable metadata.
       selection.stopped = false;

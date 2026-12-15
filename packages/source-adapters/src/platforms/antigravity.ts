@@ -57,11 +57,61 @@ export function isAntigravityHistoryIndexFile(filePath: string): boolean {
   return path.basename(filePath) === "entries.json" && filePath.includes(`${path.sep}History${path.sep}`);
 }
 
+const ANTIGRAVITY_ELECTRON_APP_ROOT_SUFFIXES = [
+  "/Library/Application Support/Antigravity",
+  "/Library/Application Support/antigravity",
+  "/AppData/Roaming/Antigravity",
+  "/AppData/Roaming/antigravity",
+  "/.config/Antigravity",
+  "/.config/antigravity",
+] as const;
+const ANTIGRAVITY_ELECTRON_USER_ROOT_SUFFIXES = ANTIGRAVITY_ELECTRON_APP_ROOT_SUFFIXES.map(
+  (suffix) => `${suffix}/User`,
+);
+const ANTIGRAVITY_BRAIN_SESSION_DIR = /\/brain\/[^/]+$/u;
+const ANTIGRAVITY_BRAIN_SYSTEM_GENERATED_DIR = /\/brain\/[^/]+\/\.system_generated$/u;
+const ANTIGRAVITY_BRAIN_LOGS_DIR = /\/brain\/[^/]+\/\.system_generated\/logs$/u;
+
+export function shouldDescendAntigravityDirectory(dirPath: string, entryName: string): boolean {
+  const normalized = normalizeAntigravityBaseDir(dirPath);
+  const parent = path.posix.dirname(normalized);
+
+  // Inside brain/<session>/.system_generated/, only logs/transcript_full.jsonl is consumed.
+  if (ANTIGRAVITY_BRAIN_SYSTEM_GENERATED_DIR.test(parent)) {
+    return entryName === "logs";
+  }
+  if (ANTIGRAVITY_BRAIN_LOGS_DIR.test(parent)) {
+    return false;
+  }
+  // Inside brain/<session>/, task.md and Conversation_*_History.md sit directly at the session
+  // root; the only subdirectory carrying matched evidence is .system_generated/.
+  if (ANTIGRAVITY_BRAIN_SESSION_DIR.test(parent)) {
+    return entryName === ".system_generated";
+  }
+  // Inside a native or hosted Antigravity store root (e.g. ~/.gemini/antigravity), only brain/
+  // and conversations/ hold matched files; skip worktrees, browser_recordings, caches, etc.
+  if (isExactNativeAntigravityStoreRoot(parent)) {
+    return entryName === "brain" || entryName === "conversations";
+  }
+  if (parent.endsWith("/conversations") && isExactNativeAntigravityStoreRoot(path.posix.dirname(parent))) {
+    return false;
+  }
+  // Inside an Electron app root, skip Partitions/Cache/Code Cache/etc. and only walk User/.
+  if (ANTIGRAVITY_ELECTRON_APP_ROOT_SUFFIXES.some((suffix) => parent.endsWith(suffix))) {
+    return entryName === "User";
+  }
+  if (ANTIGRAVITY_ELECTRON_USER_ROOT_SUFFIXES.some((suffix) => parent.endsWith(suffix))) {
+    return entryName === "globalStorage" || entryName === "workspaceStorage" || entryName === "History";
+  }
+  return true;
+}
+
 export const antigravityAdapter: PlatformAdapter = {
   platform: "antigravity",
   supportTier: "stable",
   sessionTargeting: "hybrid",
   projectionBoundary: "source",
+  shouldDescendDirectory: shouldDescendAntigravityDirectory,
   getDefaultBaseDirCandidates: (options) => {
     const homeDir = options.homeDir ?? "";
     const hostPlatform = options.platform ?? process.platform;
@@ -162,6 +212,13 @@ export function resolveAntigravityRoots(baseDir: string): AntigravityRoots {
 
 function normalizeAntigravityBaseDir(baseDir: string): string {
   return baseDir.replace(/\\/gu, "/").replace(/\/+$/u, "");
+}
+
+function isExactNativeAntigravityStoreRoot(normalizedDir: string): boolean {
+  return (
+    ANTIGRAVITY_STORES.some((name) => normalizedDir.endsWith(`/.gemini/${name}`)) ||
+    hostedAntigravityStore(normalizedDir) === normalizedDir
+  );
 }
 
 function isNativeAntigravityStorePath(baseDir: string): boolean {

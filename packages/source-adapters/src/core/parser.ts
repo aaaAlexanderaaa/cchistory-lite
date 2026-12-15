@@ -50,6 +50,7 @@ import {
 import type { AdapterRecordInput } from "./record-extraction.js";
 import type { AdapterBlobResult, CapturedBlob, FragmentBuildContext, SessionDraft } from "./types.js";
 import {
+  appendAll,
   asBoolean,
   asString,
   buildSourceResumeCommand,
@@ -332,8 +333,8 @@ export function createAdapterBlobBuilder(
 
   const append = (record: AdapterRecordInput): RawRecord => {
     const parsed = parseRecord(context, record, draft, record.parsed_value);
-    fragments.push(...parsed.fragments);
-    lossAudits.push(...parsed.lossAudits);
+    appendAll(fragments, parsed.fragments);
+    appendAll(lossAudits, parsed.lossAudits);
     let rawRecord: RawRecord = record;
     if (record.parsed_value) {
       const { parsed_value: _decoded, ...metadata } = record;
@@ -359,8 +360,8 @@ export function createAdapterBlobBuilder(
     }
 
     const atomized = atomizeFragments(source.id, sessionId, sourceFormatProfile.id, fragments);
-    atoms.push(...atomized.atoms);
-    edges.push(...atomized.edges);
+    appendAll(atoms, atomized.atoms);
+    appendAll(edges, atomized.edges);
     hydrateDraftFromAtoms(draft, atoms, blob.file_modified_at);
     if (source.platform === "grok_bot") {
       polishGrokBotSessionDraft(draft, atoms, filePath);

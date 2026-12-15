@@ -23,6 +23,7 @@ import {
   readOptionalTextFile,
 } from "./parser-fragments.js";
 import {
+  appendAll,
   asArray,
   asNumber,
   asString,
@@ -166,7 +167,7 @@ export async function extractGeminiSessionSeed(
       rawJson: JSON.stringify(message.record),
     });
   });
-  records.push(...opaqueRecords);
+  appendAll(records, opaqueRecords);
 
   return {
     sessionId,

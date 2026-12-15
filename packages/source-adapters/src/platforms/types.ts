@@ -61,6 +61,8 @@ export interface PlatformAdapter {
   supportTier: AdapterSupportTier;
   getDefaultBaseDirCandidates(options: DefaultSourceResolutionOptions): string[];
   getSourceRoots?(baseDir: string): string[];
+  /** Prune known non-source subdirectories while enumerating source roots. */
+  shouldDescendDirectory?(dirPath: string, entryName: string): boolean;
   matchesSourceFile(filePath: string): boolean;
   /** Select native copies after format matching, before read planning. */
   filterSourceFiles?(files: readonly string[], baseDir: string): string[];

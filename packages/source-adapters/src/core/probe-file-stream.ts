@@ -31,7 +31,7 @@ import {
   targetRefMatchesSession,
 } from "./probe-targets.js";
 import type { AnyCapturedBlobInput, ProbeOptions, SessionBuildInput, SourceProbeFileSkipReason } from "./types.js";
-import { createLossAudit, deriveSessionId, formatErrorMessage, pathExists, stableId } from "./utils.js";
+import { appendAll, createLossAudit, deriveSessionId, formatErrorMessage, pathExists, stableId } from "./utils.js";
 
 const DEFAULT_MAX_FILE_BYTES = 64 * 1024 * 1024;
 
@@ -130,7 +130,7 @@ export async function* streamSingleFileInputs(
         if (!previousIndex?.metadataOnly) {
           const sessionsById = new Map<string, SessionBuildInput>();
           mergePreviousFileEntry(sessionsById, fileOrphanBlobs, fileLossAudits, previousEntry);
-          fileSessionInputs.push(...sessionsById.values());
+          appendAll(fileSessionInputs, sessionsById.values());
         }
         fileSkipReason = "metadata_only";
         fileSizeBytes = fileStats.size;
@@ -207,7 +207,7 @@ export async function* streamSingleFileInputs(
           } else {
             const sessionsById = new Map<string, SessionBuildInput>();
             mergePreviousFileEntry(sessionsById, fileOrphanBlobs, fileLossAudits, previousEntry, capturedBlob.blob);
-            fileSessionInputs.push(...sessionsById.values());
+            appendAll(fileSessionInputs, sessionsById.values());
             if (capturedBlobHasFileBuffer(capturedBlob)) {
               fileTrustedBytesByBlobId.set(capturedBlob.blob.id, capturedBlob.fileBuffer);
             }

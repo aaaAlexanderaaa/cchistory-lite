@@ -41,6 +41,7 @@ import type {
   StreamingCapturedBlobInput,
 } from "./types.js";
 import {
+  appendAll,
   asArray,
   asNumber,
   asString,
@@ -451,7 +452,7 @@ export async function processStreamingJsonlBlob(
 
   const extractionLossAudits = collectRecordExtractionLossAudits(source.id, blobId, sessionId, profileId, records);
   const result = builder.finish();
-  result.loss_audits.push(...extractionLossAudits);
+  appendAll(result.loss_audits, extractionLossAudits);
   return [result];
 }
 

@@ -20,6 +20,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Reconcile native digest windows using pre-filter identities and retain host labels on re-export.
   Keep activity independent of pricing, weight monthly cache hits by input, and distinguish
   dated invoices from observed calls, sessions and hours.
+- Antigravity and large source trees: replaced recursive spread `walkFiles` and large-array
+  `.push(...items)` merges with iterative traversal and loop appends to prevent V8 call-stack
+  overflows (`RangeError`), and pruned non-source Antigravity runtime/cache directories
+  (`brain/*/.system_generated/steps`, `worktrees`, `Partitions`, and Electron caches) during
+  file discovery.
 
 ## [0.10.0] - 2026-12-05
 

@@ -26,18 +26,44 @@ export async function pathExists(targetPath: string): Promise<boolean> {
   }
 }
 
-export async function walkFiles(rootDir: string, limit?: number): Promise<string[]> {
-  const entries = await fs.readdir(rootDir, { withFileTypes: true });
+export interface WalkFilesOptions {
+  shouldDescend?: (dirPath: string, entryName: string) => boolean;
+}
+
+export async function walkFiles(
+  rootDir: string,
+  limit?: number,
+  options?: WalkFilesOptions,
+): Promise<string[]> {
+  if (typeof limit === "number" && limit <= 0) {
+    return [];
+  }
   const results: string[] = [];
-  for (const entry of entries) {
-    if (limit && results.length >= limit) {
+  const stack: string[] = [rootDir];
+  const shouldDescend = options?.shouldDescend;
+
+  while (stack.length > 0) {
+    if (typeof limit === "number" && results.length >= limit) {
       break;
     }
-    const fullPath = path.join(rootDir, entry.name);
-    if (entry.isDirectory()) {
-      results.push(...(await walkFiles(fullPath, limit ? limit - results.length : undefined)));
-    } else if (entry.isFile()) {
-      results.push(fullPath);
+    const currentDir = stack.pop()!;
+    const entries = await fs.readdir(currentDir, { withFileTypes: true });
+    const subdirs: string[] = [];
+    for (const entry of entries) {
+      if (typeof limit === "number" && results.length >= limit) {
+        break;
+      }
+      const fullPath = path.join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        if (!shouldDescend || shouldDescend(fullPath, entry.name)) {
+          subdirs.push(fullPath);
+        }
+      } else if (entry.isFile()) {
+        results.push(fullPath);
+      }
+    }
+    for (let index = subdirs.length - 1; index >= 0; index -= 1) {
+      stack.push(subdirs[index]!);
     }
   }
   return results.sort();
@@ -110,12 +136,15 @@ export async function inspectSourceFileInventory(
   const fileSet = new Set<string>();
   const missingRoots: string[] = [];
 
+  const walkOptions: WalkFilesOptions | undefined = adapter?.shouldDescendDirectory
+    ? { shouldDescend: adapter.shouldDescendDirectory }
+    : undefined;
   for (const rootDir of roots) {
     if (!(await pathExists(rootDir))) {
       missingRoots.push(rootDir);
       continue;
     }
-    for (const filePath of await walkFiles(rootDir)) {
+    for (const filePath of await walkFiles(rootDir, undefined, walkOptions)) {
       fileSet.add(filePath);
     }
   }

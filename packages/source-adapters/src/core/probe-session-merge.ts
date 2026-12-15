@@ -16,6 +16,7 @@ import {
 import { targetRefMatchesSession } from "./probe-targets.js";
 import type { AdapterBlobResult, SessionBuildInput, SessionDraft } from "./types.js";
 import {
+  appendAll,
   asString,
   createLossAudit,
   extractSourceSessionIdFromCanonicalSessionId,
@@ -129,12 +130,12 @@ export function mergeSessionBuildInput(
     const currentHasTranscript = sessionInputHasCursorTranscript(current);
     const currentHasComposer = sessionInputHasCursorComposer(current);
     const incomingHasComposer = sessionInputHasCursorComposer(sessionInput);
-    current.blobs.push(...sessionInput.blobs);
-    current.records.push(...sessionInput.records);
-    current.fragments.push(...sessionInput.fragments);
-    current.atoms.push(...sessionInput.atoms);
-    current.edges.push(...sessionInput.edges);
-    current.loss_audits.push(...sessionInput.loss_audits);
+    appendAll(current.blobs, sessionInput.blobs);
+    appendAll(current.records, sessionInput.records);
+    appendAll(current.fragments, sessionInput.fragments);
+    appendAll(current.atoms, sessionInput.atoms);
+    appendAll(current.edges, sessionInput.edges);
+    appendAll(current.loss_audits, sessionInput.loss_audits);
     const preferIncomingComposerMeta =
       current.draft.source_platform === "cursor" && incomingHasComposer && currentHasTranscript && !currentHasComposer;
     const preferIncomingGrokBotMeta =

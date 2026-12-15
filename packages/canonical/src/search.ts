@@ -259,7 +259,9 @@ function collapseTitleOnlyTurnMatches(matches: readonly TurnSearchResult[]): Tur
       titleOnlyBySession.set(result.turn.session_id, result);
     }
   }
-  kept.push(...titleOnlyBySession.values());
+  for (const result of titleOnlyBySession.values()) {
+    kept.push(result);
+  }
   return kept;
 }
 

@@ -449,8 +449,9 @@ async function prepareLogicalSessionGroups(
   for (const [key, group] of selected) {
     const root = rootOf(key);
     const family = filesByFamily.get(root);
-    if (family) family.push(...group.files);
-    else filesByFamily.set(root, [...group.files]);
+    if (family) {
+      for (const filePath of group.files) family.push(filePath);
+    } else filesByFamily.set(root, [...group.files]);
   }
   const selectedGroupFiles = Array.from(filesByFamily.values(), (groupFiles) => ({
     files: groupFiles,

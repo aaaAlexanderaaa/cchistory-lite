@@ -498,7 +498,9 @@ function appendAntigravityHistoryEntries(
   if (!Array.isArray(parsed)) {
     return;
   }
-  target.push(...parsed);
+  for (const item of parsed) {
+    target.push(item);
+  }
 }
 
 async function extractAntigravityHistorySeeds(

@@ -206,7 +206,9 @@ export function selectSampleSessions(data: QuerySnapshotData, perSource: number,
   for (const sourceId of new Set(data.sessions.map(session => session.source_id))) {
     const query = collectionQueryTemplate("latest-sessions", perSource);
     query.predicate = { kind: "and", left: query.predicate!, right: { kind: "compare", field: "source_id", op: "=", value: sourceId } };
-    admitted.push(...executeCanonicalQuery(data, query, directoryScope).ids);
+    for (const id of executeCanonicalQuery(data, query, directoryScope).ids) {
+      admitted.push(id);
+    }
   }
   const query = collectionQueryTemplate("latest-sessions", Infinity);
   query.predicate = { kind: "in", field: "id", values: admitted, negate: false };

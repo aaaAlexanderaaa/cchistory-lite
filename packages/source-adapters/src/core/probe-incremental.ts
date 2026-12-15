@@ -26,6 +26,7 @@ import { hydrateDelegatedDraftFromFragments, mergeSessionBuildInput } from "./pr
 import { capturedBlobHasFileBuffer, capturedBlobIsStreaming } from "./probe-targets.js";
 import type { AdapterBlobResult, AnyCapturedBlobInput, SessionBuildInput, SessionDraft } from "./types.js";
 import {
+  appendAll,
   buildSourceResumeCommand,
   dedupeById,
   extractSourceSessionIdFromCanonicalSessionId,
@@ -64,8 +65,10 @@ export function mergePreviousFileEntry(
       blobReplacements ? replaceSessionInputBlobs(sessionInput, blobReplacements) : sessionInput,
     );
   }
-  orphanBlobs.push(...previousEntry.orphanBlobs.map((blob) => replaceBlob(blob, blobReplacements)));
-  sourceLossAudits.push(...previousEntry.lossAudits);
+  for (const blob of previousEntry.orphanBlobs) {
+    orphanBlobs.push(replaceBlob(blob, blobReplacements));
+  }
+  appendAll(sourceLossAudits, previousEntry.lossAudits);
 }
 
 function replaceSessionInputBlobs(
@@ -365,8 +368,8 @@ export async function processAppendedJsonlBlob(
   const appendedLossAudits: LossAuditRecord[] = [];
   for (const record of appendedRecords) {
     const parsed = parseRecord(context, record, draft);
-    appendedFragments.push(...parsed.fragments);
-    appendedLossAudits.push(...parsed.lossAudits);
+    appendAll(appendedFragments, parsed.fragments);
+    appendAll(appendedLossAudits, parsed.lossAudits);
   }
 
   const fragments = [...previousInput.fragments, ...appendedFragments];

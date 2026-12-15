@@ -25,6 +25,7 @@ import { hasAntigravitySqliteConversation } from "./probe-session-merge.js";
 import { buildAskUserQuestionTurns } from "./projections.js";
 import type { ProcessingCoreResult, SessionBuildInput } from "./types.js";
 import {
+  appendAll,
   asString,
   collapseAntigravityUserTurnAtoms,
   compareTimeThenSeq,
@@ -170,24 +171,27 @@ export async function processCollectedSessions(
       piSessionAtomsByFile: buildPiChildAtomMap(sessionInput),
     });
 
-    blobs.push(...sessionInput.blobs);
-    records.push(...sessionInput.records);
-    fragments.push(...sessionInput.fragments);
-    atoms.push(...sessionInput.atoms);
-    edges.push(...interpreted.edges);
-    candidates.push(...interpreted.candidates);
-    turns.push(...interpreted.turns);
-    contexts.push(...interpreted.contexts);
+    appendAll(blobs, sessionInput.blobs);
+    appendAll(records, sessionInput.records);
+    appendAll(fragments, sessionInput.fragments);
+    appendAll(atoms, sessionInput.atoms);
+    appendAll(edges, interpreted.edges);
+    appendAll(candidates, interpreted.candidates);
+    appendAll(turns, interpreted.turns);
+    appendAll(contexts, interpreted.contexts);
     if (interpreted.session) {
       sessions.push(interpreted.session);
-      askUserQuestionTurns.push(...buildAskUserQuestionTurns(sessionInput.draft, sessionInput.atoms, sessionInput.edges));
+      appendAll(
+        askUserQuestionTurns,
+        buildAskUserQuestionTurns(sessionInput.draft, sessionInput.atoms, sessionInput.edges),
+      );
     }
-    lossAudits.push(...sessionInput.loss_audits);
+    appendAll(lossAudits, sessionInput.loss_audits);
     options.onInterpretedSession?.(sessions.length);
   }
 
-  blobs.push(...orphanBlobs);
-  lossAudits.push(...sourceLossAudits);
+  appendAll(blobs, orphanBlobs);
+  appendAll(lossAudits, sourceLossAudits);
 
   return {
     blobs,

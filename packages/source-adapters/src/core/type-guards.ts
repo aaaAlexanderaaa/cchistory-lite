@@ -16,3 +16,10 @@ export {
   coerceIso,
   sha1,
 } from "@cchistory/domain";
+
+/** Append items without spreading them onto the JS call stack. */
+export function appendAll<T>(target: T[], items: Iterable<T>): void {
+  for (const item of items) {
+    target.push(item);
+  }
+}

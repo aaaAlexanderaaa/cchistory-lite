@@ -20,7 +20,7 @@ import { buildHost, streamSourceProbe } from "./probe-source-stream.js";
 import { emitProbeProgress, targetRefMatchesSession } from "./probe-targets.js";
 import { buildStageRuns } from "./projections.js";
 import type { ProbeOptions, ProcessingCoreResult, SessionBuildInput, SourceProbeFileChunk } from "./types.js";
-import { dedupeById, nowIso } from "./utils.js";
+import { appendAll, dedupeById, nowIso } from "./utils.js";
 
 export { streamSourceProbe } from "./probe-source-stream.js";
 export { isPathBackedSqliteSourceFile, selectSourceSessionFiles } from "./probe-targets.js";
@@ -120,8 +120,8 @@ function absorbChunk(
   for (const sessionInput of chunk.session_inputs) {
     mergeSessionBuildInput(state.sessionsById, sessionInput);
   }
-  state.orphanBlobs.push(...chunk.orphan_blobs);
-  state.lossAudits.push(...chunk.loss_audits);
+  appendAll(state.orphanBlobs, chunk.orphan_blobs);
+  appendAll(state.lossAudits, chunk.loss_audits);
 }
 
 async function finalizeSourcePayload(
