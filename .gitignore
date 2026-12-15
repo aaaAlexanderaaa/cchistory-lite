@@ -47,3 +47,6 @@ Thumbs.db
 # Real user archives must never be committed
 .realdata/
 /tmp/
+
+# Local promo and demo media assets
+media/
