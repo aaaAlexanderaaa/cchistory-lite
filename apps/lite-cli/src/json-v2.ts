@@ -1,11 +1,13 @@
 import type {
   AssistantReplyProjection,
+  ConversationEvidence,
   LossAuditRecord,
   ProjectIdentity,
   ProjectWithGitMetadata,
   SessionProjection,
   SessionRelatedWorkProjection,
   SessionFamilyProjection,
+  SessionToolCallSummary,
   DelegatedChildProjection,
   SessionContributionStats,
   SourceStatus,
@@ -85,7 +87,14 @@ export function compactPayload(
         sessions: records(payload.sessions).map((node) => sessionNodeSummary(node, snapshot)),
         turns: records(payload.turns).map((turn) => turnSummary(turn as unknown as UserTurnProjection, snapshot)),
       };
-    case "session_detail":
+    case "session_detail": {
+      const includeFull = payload.full === true;
+      const unanchoredMessages = Array.isArray(payload.messages)
+        ? (payload.messages as ConversationEvidence[])
+        : [];
+      const unanchoredTools = Array.isArray(payload.tool_calls)
+        ? (payload.tool_calls as SessionToolCallSummary[])
+        : [];
       return {
         ...base,
         session: sessionSummary(record(payload.session) as unknown as SessionProjection, snapshot),
@@ -95,10 +104,47 @@ export function compactPayload(
           const turn = record(entry.turn) as unknown as UserTurnProjection;
           return {
             ...turnSummary(turn, snapshot),
-            context: contextSummary(entry.context as TurnContextProjection | undefined, false),
+            context: contextSummary(entry.context as TurnContextProjection | undefined, includeFull),
           };
         }),
+        ...(unanchoredMessages.length > 0
+          ? {
+              messages: unanchoredMessages.map((msg) => ({
+                message_id: msg.message_id,
+                turn_id: msg.turn_id,
+                role: msg.role,
+                created_at: msg.created_at,
+                ...(includeFull
+                  ? { text: msg.text }
+                  : {
+                      text_preview: truncatePreview(msg.text, 240),
+                      total_chars: msg.text.length,
+                      ...(msg.text.length > 240 ? { text_truncated: true } : {}),
+                    }),
+              })),
+            }
+          : {}),
+        ...(unanchoredTools.length > 0
+          ? {
+              unbound_tool_call_count: unanchoredTools.length,
+              ...(includeFull
+                ? {
+                    tool_summaries: unanchoredTools.map((tool) => ({
+                      id: tool.id,
+                      tool_name: tool.tool_name,
+                      status: tool.status,
+                      duration_ms: tool.duration_ms ?? null,
+                      input_summary: tool.input_summary,
+                      output_bytes: tool.output_bytes ?? null,
+                      error_message: tool.error_message ?? null,
+                      created_at: tool.created_at,
+                    })),
+                  }
+                : {}),
+            }
+          : {}),
       };
+    }
     case "turn_detail": {
       const turn = record(payload.turn) as unknown as UserTurnProjection;
       const session = optionalRecord(payload.session) as unknown as SessionProjection | undefined;
@@ -127,7 +173,7 @@ export function compactPayload(
         ...(payload.digest_merge !== undefined ? { digest_merge: payload.digest_merge } : {}),
         ...(payload.efficiency !== undefined ? { efficiency: payload.efficiency } : {}),
         ...(payload.quota_pace !== undefined ? { quota_pace: payload.quota_pace } : {}),
-        ...(payload.diagnostics !== undefined ? { diagnostics: payload.diagnostics } : {}),
+        ...(payload.usage_diagnostics !== undefined ? { usage_diagnostics: payload.usage_diagnostics } : {}),
         ...(payload.families !== undefined ? { families: payload.families } : {}),
         ...(payload.tool_patterns !== undefined ? { tool_patterns: payload.tool_patterns } : {}),
         ...(payload.loops !== undefined ? { loops: payload.loops } : {}),
@@ -372,24 +418,29 @@ export function searchResultSummary(result: Record<string, unknown>, snapshot: L
 
 function contextSummary(context: TurnContextProjection | undefined, includeReplies: boolean): Record<string, unknown> | null {
   if (!context) return null;
+  if (!includeReplies) {
+    return {
+      assistant_reply_count: context.assistant_replies.length,
+      tool_call_count: context.tool_calls.length,
+      ...(context.assistant_replies.length > 0
+        ? { assistant_replies_omitted: true }
+        : { assistant_replies: [] }),
+    };
+  }
   return {
     assistant_reply_count: context.assistant_replies.length,
     tool_call_count: context.tool_calls.length,
-    assistant_replies: includeReplies ? context.assistant_replies.map(assistantReplySummary) : [],
-    ...(includeReplies
-      ? {
-          tool_summaries: context.tool_calls.map((tool) => ({
-            id: tool.id,
-            tool_name: tool.tool_name,
-            status: tool.status,
-            duration_ms: tool.duration_ms ?? null,
-            input_summary: maskCompactPreview(tool.input_summary, "tool_input") ?? tool.input_summary,
-            output_bytes: tool.output !== undefined ? Buffer.byteLength(tool.output, "utf8") : null,
-            error_message: maskCompactPreview(tool.error_message, "tool_output") ?? null,
-            created_at: tool.created_at,
-          })),
-        }
-      : {}),
+    assistant_replies: context.assistant_replies.map(assistantReplySummary),
+    tool_summaries: context.tool_calls.map((tool) => ({
+      id: tool.id,
+      tool_name: tool.tool_name,
+      status: tool.status,
+      duration_ms: tool.duration_ms ?? null,
+      input_summary: maskCompactPreview(tool.input_summary, "tool_input") ?? tool.input_summary,
+      output_bytes: tool.output !== undefined ? Buffer.byteLength(tool.output, "utf8") : null,
+      error_message: maskCompactPreview(tool.error_message, "tool_output") ?? null,
+      created_at: tool.created_at,
+    })),
   };
 }
 
@@ -442,6 +493,16 @@ function record(value: unknown): Record<string, unknown> {
 
 function optionalRecord(value: unknown): Record<string, unknown> | undefined {
   return isRecord(value) ? value : undefined;
+}
+
+function truncatePreview(text: string, maxUnits: number): string {
+  if (text.length <= maxUnits) return text;
+  let cut = maxUnits - 1;
+  if (cut > 0) {
+    const code = text.charCodeAt(cut - 1);
+    if (code >= 0xd800 && code <= 0xdbff) cut -= 1;
+  }
+  return `${text.slice(0, cut)}…`;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

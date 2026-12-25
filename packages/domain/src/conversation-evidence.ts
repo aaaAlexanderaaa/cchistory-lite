@@ -1,12 +1,27 @@
 /** Masked conversation text only; never raw/tool/system bodies. */
+export type ConversationEvidenceRole = "user" | "assistant" | "delegated_instruction";
+
 export interface ConversationEvidence {
   message_id: string;
   session_id: string;
-  /** Null for an assistant message with no canonical user turn (for example delegated work). */
+  /** Null for an assistant or delegated instruction message with no canonical user turn (for example delegated work). */
   turn_id: string | null;
-  role: "user" | "assistant";
+  role: ConversationEvidenceRole;
   created_at: string;
   text: string;
+}
+
+/** Compact masked tool summary for turn-less sessions (for example delegated subagents). */
+export interface SessionToolCallSummary {
+  session_id: string;
+  id: string;
+  tool_name: string;
+  status: "pending" | "running" | "success" | "error";
+  duration_ms?: number;
+  input_summary: string;
+  output_bytes?: number;
+  error_message?: string;
+  created_at: string;
 }
 
 export interface EvidenceReadOptions {

@@ -12,6 +12,7 @@ import {
 } from "@cchistory/live-runtime";
 import { projectSummary, type JsonOutputMode } from "./json-v2.js";
 import { resolveSourceFilterIds } from "./stats-command.js";
+import { resolveListSinceBounds } from "./cli-scan-and-io-commands.js";
 import {
   invalidDirectoryScopeFlag,
   optionalInteger,
@@ -54,18 +55,44 @@ import {
 } from "./cli-terminal.js";
 import { JSON_SCHEMA, UsageError, type LiteCliIo, type ParsedArgs } from "./cli-types.js";
 
+function timestampMsMatchesSinceBounds(
+  ms: number | undefined,
+  bounds: { after_ts?: number; before_ts?: number } | undefined,
+): boolean {
+  if (!bounds || (bounds.after_ts === undefined && bounds.before_ts === undefined)) return true;
+  if (ms === undefined || !Number.isFinite(ms)) return false;
+  if (bounds.after_ts !== undefined && ms < bounds.after_ts) return false;
+  if (bounds.before_ts !== undefined && ms > bounds.before_ts) return false;
+  return true;
+}
+
+function timestampMatchesSinceBounds(
+  iso: string | undefined,
+  bounds: { after_ts?: number; before_ts?: number } | undefined,
+): boolean {
+  if (!bounds || (bounds.after_ts === undefined && bounds.before_ts === undefined)) return true;
+  if (!iso) return false;
+  return timestampMsMatchesSinceBounds(Date.parse(iso), bounds);
+}
+
 export async function runList(parsed: ParsedArgs, snapshot: LiveHistorySnapshot, io: LiteCliIo, jsonMode: JsonOutputMode): Promise<void> {
   const target = parsed.positionals[0] ?? "projects";
   const directoryScope = resolveDirectoryScope(parsed, io);
+  const sinceBounds = resolveListSinceBounds(parsed, io);
+  const hasSinceFilter = Boolean(sinceBounds && (sinceBounds.after_ts !== undefined || sinceBounds.before_ts !== undefined));
   if (parsed.booleans.has("all") && value(parsed, "limit") !== undefined) {
     throw new UsageError("--all and --limit cannot be used together.");
   }
   const useEnvelope = target === "projects" && parsed.booleans.has("envelope");
+  const includeDiagnostics = parsed.booleans.has("diagnostics");
   const limit = parsed.booleans.has("all")
     ? Infinity
     : optionalInteger(parsed, "limit", 1) ?? (useEnvelope ? Infinity : 20);
   if (target === "projects") {
-    const allProjects = snapshot.listProjects({ directoryScope });
+    const listedProjects = snapshot.listProjects({ directoryScope });
+    const allProjects = hasSinceFilter
+      ? listedProjects.filter((project) => timestampMatchesSinceBounds(project.project_last_activity_at, sinceBounds))
+      : listedProjects;
     const selectedProjects = allProjects.slice(0, limit);
     const withGit = parsed.booleans.has("with-git");
     const hostIdOpt = value(parsed, "host-id");
@@ -109,36 +136,68 @@ export async function runList(parsed: ParsedArgs, snapshot: LiveHistorySnapshot,
       `${renderedProjects}${emptyScopeHint}`,
       snapshot,
       resolveDirectoryScope(parsed, io),
+      includeDiagnostics,
     );
     return;
   }
   if (target === "sessions") {
-    const selected = snapshot.selectCollectionTemplate("list-sessions", limit, 0, { directoryScope });
-    const sessions = selected.ids.map(id => snapshot.getSession(id)!);
+    let sessions;
+    let total: number;
+    if (hasSinceFilter) {
+      const allIds = snapshot.selectCollectionTemplate("list-sessions", Number.MAX_SAFE_INTEGER, 0, { directoryScope }).ids;
+      const filteredSessions = allIds
+        .map((id) => snapshot.getSession(id)!)
+        .filter((session) => timestampMatchesSinceBounds(snapshot.getSessionActivityAt(session.id) ?? session.updated_at, sinceBounds));
+      total = filteredSessions.length;
+      sessions = filteredSessions.slice(0, limit);
+    } else {
+      const selected = snapshot.selectCollectionTemplate("list-sessions", limit, 0, { directoryScope });
+      sessions = selected.ids.map(id => snapshot.getSession(id)!);
+      total = selected.total!;
+    }
     output(
       io,
       jsonMode,
       {
         schema: JSON_SCHEMA,
         kind: "sessions",
-        total: selected.total!,
+        total,
         shown: sessions.length,
         sessions: buildSessionCollectionRows(snapshot, sessions),
       },
-      renderSessions(snapshot, sessions, collectionRenderOptions(io, "Sessions", selected.total!, "use --limit <n> or --all", "session")),
-      snapshot, resolveDirectoryScope(parsed, io),
+      renderSessions(snapshot, sessions, collectionRenderOptions(io, "Sessions", total, "use --limit <n> or --all", "session")),
+      snapshot,
+      resolveDirectoryScope(parsed, io),
+      includeDiagnostics,
     );
     return;
   }
   if (target === "families") {
-    const allFamilies = snapshot.listSessionFamilies({ directoryScope });
+    const listedFamilies = snapshot.listSessionFamilies({ directoryScope });
+    const allFamilies = hasSinceFilter
+      ? listedFamilies.filter((family) => {
+          let latestMs = Number.NEGATIVE_INFINITY;
+          const parentIso = snapshot.getSessionActivityAt(family.parent_session_ref);
+          if (parentIso) {
+            const ms = Date.parse(parentIso);
+            if (Number.isFinite(ms)) latestMs = ms;
+          }
+          for (const child of family.children) {
+            const ms = Date.parse(child.updated_at);
+            if (Number.isFinite(ms) && ms > latestMs) latestMs = ms;
+          }
+          return timestampMsMatchesSinceBounds(Number.isFinite(latestMs) ? latestMs : undefined, sinceBounds);
+        })
+      : listedFamilies;
     const families = allFamilies.slice(0, limit);
     output(
       io,
       jsonMode,
       { schema: JSON_SCHEMA, kind: "families", total: allFamilies.length, shown: families.length, families },
       renderFamilies(snapshot, families, collectionRenderOptions(io, "Families", allFamilies.length, "use --limit <n> or --all", "family")),
-      snapshot, resolveDirectoryScope(parsed, io),
+      snapshot,
+      resolveDirectoryScope(parsed, io),
+      includeDiagnostics,
     );
     return;
   }
@@ -151,7 +210,9 @@ export async function runList(parsed: ParsedArgs, snapshot: LiveHistorySnapshot,
       jsonMode,
       { schema: JSON_SCHEMA, kind: "sources", total: allSources.length, shown: sources.length, sources },
       renderSources(sources, collectionRenderOptions(io, "Sources", allSources.length, "use --limit <n> or --all", "source"), snapshot.formatDriftWarnings),
-      snapshot, resolveDirectoryScope(parsed, io),
+      snapshot,
+      resolveDirectoryScope(parsed, io),
+      includeDiagnostics,
     );
     return;
   }
@@ -186,13 +247,16 @@ export function runSample(parsed: ParsedArgs, snapshot: LiveHistorySnapshot, io:
         "session",
       ),
     ),
-    snapshot, resolveDirectoryScope(parsed, io),
+    snapshot,
+    resolveDirectoryScope(parsed, io),
+    parsed.booleans.has("diagnostics"),
   );
 }
 
 export function runLatest(parsed: ParsedArgs, snapshot: LiveHistorySnapshot, io: LiteCliIo, jsonMode: JsonOutputMode): void {
   const { kind, limit } = parseLatestPositionals(parsed.positionals);
   const directoryScope = resolveDirectoryScope(parsed, io);
+  const includeDiagnostics = parsed.booleans.has("diagnostics");
   if (kind === "sessions") {
     const selected = snapshot.selectCollectionTemplate("latest-sessions", limit, 0, { directoryScope });
     const sessions = selected.ids.map(id => snapshot.getSession(id)!);
@@ -211,7 +275,9 @@ export function runLatest(parsed: ParsedArgs, snapshot: LiveHistorySnapshot, io:
         sessions,
         collectionRenderOptions(io, "Latest sessions", selected.total!, "request a larger N", "session"),
       ),
-      snapshot, resolveDirectoryScope(parsed, io),
+      snapshot,
+      resolveDirectoryScope(parsed, io),
+      includeDiagnostics,
     );
     return;
   }
@@ -222,16 +288,19 @@ export function runLatest(parsed: ParsedArgs, snapshot: LiveHistorySnapshot, io:
     jsonMode,
     { schema: JSON_SCHEMA, kind: "turns", total: selected.total!, shown: turns.length, turns },
     renderTurns(snapshot, turns, collectionRenderOptions(io, "Latest turns", selected.total!, "request a larger N", "UserTurn")),
-    snapshot, resolveDirectoryScope(parsed, io),
+    snapshot,
+    resolveDirectoryScope(parsed, io),
+    includeDiagnostics,
   );
 }
 
 export function runTree(parsed: ParsedArgs, snapshot: LiveHistorySnapshot, io: LiteCliIo, jsonMode: JsonOutputMode): void {
   const target = parsed.positionals[0] ?? "projects";
   const directoryScope = resolveDirectoryScope(parsed, io);
+  const includeDiagnostics = parsed.booleans.has("diagnostics");
   if (target === "projects") {
     const tree = buildProjectsTree(snapshot, directoryScope);
-    output(io, jsonMode, { schema: JSON_SCHEMA, kind: "project_tree", ...tree }, renderProjectTree(tree), snapshot);
+    output(io, jsonMode, { schema: JSON_SCHEMA, kind: "project_tree", ...tree }, renderProjectTree(tree), snapshot, undefined, includeDiagnostics);
     return;
   }
   const ref = parsed.positionals[1];
@@ -242,13 +311,13 @@ export function runTree(parsed: ParsedArgs, snapshot: LiveHistorySnapshot, io: L
   if (target === "project") {
     const project = requireProject(snapshot, ref);
     const node = buildProjectNode(snapshot, project);
-    output(io, jsonMode, { schema: JSON_SCHEMA, kind: "project_tree", project: node }, renderProjectTree({ projects: [node], unlinked: [] }), snapshot);
+    output(io, jsonMode, { schema: JSON_SCHEMA, kind: "project_tree", project: node }, renderProjectTree({ projects: [node], unlinked: [] }), snapshot, undefined, includeDiagnostics);
     return;
   }
   if (target === "session") {
     const session = requireSession(snapshot, ref);
     const node = buildSessionNode(snapshot, session);
-    output(io, jsonMode, { schema: JSON_SCHEMA, kind: "session_tree", session: node }, renderSessionTree(node), snapshot);
+    output(io, jsonMode, { schema: JSON_SCHEMA, kind: "session_tree", session: node }, renderSessionTree(node), snapshot, undefined, includeDiagnostics);
     return;
   }
   throw new UsageError(`tree target must be projects, project, or session; received ${JSON.stringify(target)}.`);
@@ -267,6 +336,7 @@ export function runSearch(parsed: ParsedArgs, snapshot: LiveHistorySnapshot, io:
   const limit = optionalInteger(parsed, "limit", 1) ?? 50;
   const offset = optionalInteger(parsed, "offset", 0) ?? 0;
   const directoryScope = resolveDirectoryScope(parsed, io);
+  const includeDiagnostics = parsed.booleans.has("diagnostics");
 
   if (contentMode === "conversation" && snapshot.data.conversation_evidence !== undefined) {
     if (groupBy === "message") {
@@ -324,6 +394,7 @@ export function runSearch(parsed: ParsedArgs, snapshot: LiveHistorySnapshot, io:
         renderSearch(query, conv.total, hits, offset, io, snapshot, "conversation", "message"),
         snapshot,
         directoryScope,
+        includeDiagnostics,
       );
       return;
     }
@@ -352,6 +423,7 @@ export function runSearch(parsed: ParsedArgs, snapshot: LiveHistorySnapshot, io:
       renderSearch(query, total, page, offset, io, snapshot, "conversation", "session"),
       snapshot,
       directoryScope,
+      includeDiagnostics,
     );
     return;
   }
@@ -384,6 +456,7 @@ export function runSearch(parsed: ParsedArgs, snapshot: LiveHistorySnapshot, io:
     renderSearch(query, result.total, result.results, offset, io, snapshot, "prompts", "session"),
     snapshot,
     directoryScope,
+    includeDiagnostics,
   );
 }
 
@@ -392,27 +465,50 @@ export function runShow(parsed: ParsedArgs, snapshot: LiveHistorySnapshot, io: L
   if (!kind || !ref) {
     throw new UsageError("show requires project|session|turn|source and a reference.");
   }
+  const directoryScope = resolveDirectoryScope(parsed, io);
+  const includeDiagnostics = parsed.booleans.has("diagnostics");
   if (kind === "project") {
     const project = requireProject(snapshot, ref);
+    if (directoryScope && !snapshot.listProjects({ directoryScope }).some((entry) => entry.project_id === project.project_id)) {
+      throw new UsageError(`Project not found in directory scope: ${ref}.`, "reference_not_found");
+    }
     const detail = buildProjectNode(snapshot, project);
-    output(io, jsonMode, { schema: JSON_SCHEMA, kind: "project_detail", ...detail }, renderProjectDetail(snapshot, detail, io), snapshot);
+    output(io, jsonMode, { schema: JSON_SCHEMA, kind: "project_detail", ...detail }, renderProjectDetail(snapshot, detail, io), snapshot, directoryScope, includeDiagnostics);
     return;
   }
   if (kind === "session") {
     const session = requireSession(snapshot, ref);
+    if (directoryScope && !snapshot.listResolvedSessions({ directoryScope }).some((entry) => entry.id === session.id)) {
+      throw new UsageError(`Session not found in directory scope: ${ref}.`, "reference_not_found");
+    }
     const turns = snapshot.listSessionTurns(session.id);
+    const full = parsed.booleans.has("full");
+    const messages = snapshot.listSessionUnboundMessages(session.id);
+    const toolCalls = snapshot.listSessionUnboundToolCalls(session.id);
     const detail = {
       session,
       family: snapshot.getSessionFamily(session.id),
       related_work: snapshot.listSessionRelatedWork(session.id),
       turns: turns.map((turn) => ({ turn, context: snapshot.getTurnContext(turn.id) })),
+      ...(messages.length > 0 ? { messages } : {}),
+      ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
     };
-    output(io, jsonMode, { schema: JSON_SCHEMA, kind: "session_detail", ...detail },
-      renderSessionDetail(snapshot, detail, io, parsed.booleans.has("full")), snapshot);
+    output(
+      io,
+      jsonMode,
+      { schema: JSON_SCHEMA, kind: "session_detail", full, ...detail },
+      renderSessionDetail(snapshot, detail, io, full),
+      snapshot,
+      directoryScope,
+      includeDiagnostics,
+    );
     return;
   }
   if (kind === "turn") {
     const turn = requireTurn(snapshot, ref);
+    if (directoryScope && !snapshot.listResolvedTurns({ directoryScope }).some((entry) => entry.id === turn.id)) {
+      throw new UsageError(`UserTurn not found in directory scope: ${ref}.`, "reference_not_found");
+    }
     const detail = {
       turn,
       session: snapshot.getSession(turn.session_id),
@@ -420,10 +516,11 @@ export function runShow(parsed: ParsedArgs, snapshot: LiveHistorySnapshot, io: L
       context: snapshot.getTurnContext(turn.id),
     };
     output(io, jsonMode, { schema: JSON_SCHEMA, kind: "turn_detail", ...detail },
-      renderTurnDetail(snapshot, detail, io, parsed.booleans.has("compact")), snapshot);
+      renderTurnDetail(snapshot, detail, io, parsed.booleans.has("compact")), snapshot, directoryScope, includeDiagnostics);
     return;
   }
   if (kind === "source") {
+    if (directoryScope) throw new UsageError("--dir is not valid for show source.");
     const source = requireSource(snapshot, ref);
     const formatDrift = snapshot.formatDriftWarnings.filter((warning) => warning.source_id === source.id);
     const detail = {
@@ -432,7 +529,7 @@ export function runShow(parsed: ParsedArgs, snapshot: LiveHistorySnapshot, io: L
       loss_audits: snapshot.listLossAudits().filter((audit) => audit.source_id === source.id),
       ...(formatDrift.length > 0 ? { format_drift: formatDrift } : {}),
     };
-    output(io, jsonMode, { schema: JSON_SCHEMA, kind: "source_detail", ...detail }, renderSourceDetail(snapshot, detail, io), snapshot);
+    output(io, jsonMode, { schema: JSON_SCHEMA, kind: "source_detail", ...detail }, renderSourceDetail(snapshot, detail, io), snapshot, undefined, includeDiagnostics);
     return;
   }
   throw new UsageError(`show target must be project, session, turn, or source; received ${JSON.stringify(kind)}.`);

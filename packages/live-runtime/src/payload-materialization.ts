@@ -19,6 +19,7 @@ import {
   buildFallbackProjectObservationCandidates,
   buildSessionFamilyInventory,
   buildSessionRelatedWorkIndex,
+  buildSessionUnboundToolCalls,
   compareTurnsByRecency,
   deriveProjectLinkSnapshot,
   listDelegatedRelationsForFamilyChildren,
@@ -83,6 +84,9 @@ export function buildLiveSnapshot(
       ...(dedupedPayloads.some((p) => p.conversation_evidence !== undefined)
         ? { conversation_evidence: dedupedPayloads.flatMap((p) => p.conversation_evidence ?? []) }
         : {}),
+      ...(dedupedPayloads.some((p) => p.unbound_tool_calls !== undefined)
+        ? { unbound_tool_calls: dedupedPayloads.flatMap((p) => p.unbound_tool_calls ?? []) }
+        : {}),
     }),
     candidates,
     limitedScan,
@@ -142,6 +146,7 @@ function deduplicateOverlappingMultiRootPayloads(payloads: readonly LiveSourcePa
     const droppedBlobRefs = new Set<string>(droppedTurns.flatMap((t) => t.lineage.blob_refs));
     const keptBlobs = payload.blobs.filter((b) => keptBlobRefs.has(b.id) || !droppedBlobRefs.has(b.id));
     const keptEvidence = payload.conversation_evidence?.filter((e) => keptSessionIds.has(e.session_id));
+    const keptUnboundTools = payload.unbound_tool_calls?.filter((t) => keptSessionIds.has(t.session_id));
     const keptContributions = payload.session_contributions?.filter((c) => keptSessionIds.has(c.session_ref));
     const keptChildren = payload.delegated_children?.filter((c) => keptSessionIds.has(c.parent_session_ref));
     return {
@@ -160,6 +165,7 @@ function deduplicateOverlappingMultiRootPayloads(payloads: readonly LiveSourcePa
       contexts: keptContexts,
       ask_user_question_turns: keptAsk,
       ...(keptEvidence !== undefined ? { conversation_evidence: keptEvidence } : {}),
+      ...(keptUnboundTools !== undefined ? { unbound_tool_calls: keptUnboundTools } : {}),
       ...(keptContributions !== undefined ? { session_contributions: keptContributions } : {}),
       ...(keptChildren !== undefined ? { delegated_children: keptChildren } : {}),
     };
@@ -174,6 +180,7 @@ export function compactSourcePayload(
 ): LiveSourcePayload {
   const relatedWork = flattenRelatedWorkIndex(buildSessionRelatedWorkIndex(payload.sessions, payload.fragments));
   const family = familyInventoryFromPayload(payload, relatedWork);
+  const unboundToolCalls = selectPayloadUnboundToolCalls(payload, contextMode, contextTargets);
   return {
     source: payload.source,
     blobs: payload.blobs,
@@ -187,9 +194,36 @@ export function compactSourcePayload(
     ...(retainConversationEvidence
       ? { conversation_evidence: buildConversationEvidence(payload.turns, payload.contexts, payload.atoms, payload.sessions) }
       : {}),
+    ...(unboundToolCalls !== undefined ? { unbound_tool_calls: unboundToolCalls } : {}),
     ask_user_question_turns: payload.ask_user_question_turns,
     loss_audits: payload.loss_audits,
   };
+}
+
+export function selectPayloadUnboundToolCalls(
+  payload: Pick<SourceSyncPayload, "sessions" | "turns" | "atoms" | "edges">,
+  contextMode: LiteContextMode,
+  contextTargets: readonly LiteContextTarget[] = [],
+) {
+  if (contextMode === "none") return undefined;
+  let targetSessions = payload.sessions;
+  if (contextMode === "matching") {
+    const matchingIds = new Set<string>();
+    for (const target of contextTargets) {
+      if (target.kind !== "session") continue;
+      for (const session of payload.sessions) {
+        if (sessionPotentiallyMatchesRef(session, target.ref)) matchingIds.add(session.id);
+      }
+    }
+    targetSessions = payload.sessions.filter((session) => matchingIds.has(session.id));
+  }
+  if (targetSessions.length === 0) return [];
+  return buildSessionUnboundToolCalls({
+    sessions: targetSessions,
+    turns: payload.turns,
+    atoms: payload.atoms,
+    edges: payload.edges,
+  });
 }
 
 export function familyInventoryFromPayload(
@@ -308,13 +342,14 @@ export function exactCanonicalSessionPlatforms(refs: readonly string[]): Set<Sou
 export function filterLiveSourcePayloadBySessions(
   payload: LiveSourcePayload,
   sessionRefs: readonly string[],
+  options: { includeAncestors?: boolean } = {},
 ): LiveSourcePayload {
   const selectedIds = new Set(
     payload.sessions
       .filter((session) => sessionRefs.some((ref) => sessionMatchesRequestedRef(session, ref)))
       .map((session) => session.id),
   );
-  const familySessionIds = expandDelegatedFamilySessionIds(payload, selectedIds);
+  const familySessionIds = expandDelegatedFamilySessionIds(payload, selectedIds, options.includeAncestors ?? false);
   const sessions = payload.sessions.filter((session) => familySessionIds.has(session.id));
   const sessionIds = new Set(sessions.map((session) => session.id));
   const turns = payload.turns.filter((turn) => sessionIds.has(turn.session_id));
@@ -328,6 +363,9 @@ export function filterLiveSourcePayloadBySessions(
     contexts: payload.contexts.filter((context) => turnIds.has(context.turn_id)),
     ...(payload.conversation_evidence
       ? { conversation_evidence: payload.conversation_evidence.filter((m) => sessionIds.has(m.session_id)) }
+      : {}),
+    ...(payload.unbound_tool_calls
+      ? { unbound_tool_calls: payload.unbound_tool_calls.filter((t) => sessionIds.has(t.session_id)) }
       : {}),
     ask_user_question_turns: payload.ask_user_question_turns.filter((turn) => sessionIds.has(turn.session_id)),
     related_work: relatedWork,
@@ -351,7 +389,7 @@ export function missingDelegatedChildSessionRefs(
         .filter((session) => sessionRefs.some((ref) => sessionMatchesRequestedRef(session, ref)))
         .map((session) => session.id),
     );
-    for (const ref of expandDelegatedFamilySessionIds(payload, selectedIds)) {
+    for (const ref of expandDelegatedFamilySessionIds(payload, selectedIds, false)) {
       if (payload.sessions.some((session) => session.id === ref || session.source_session_id === ref)) {
         continue;
       }
@@ -361,7 +399,11 @@ export function missingDelegatedChildSessionRefs(
   return [...missing];
 }
 
-function expandDelegatedFamilySessionIds(payload: LiveSourcePayload, selectedIds: ReadonlySet<string>): Set<string> {
+function expandDelegatedFamilySessionIds(
+  payload: LiveSourcePayload,
+  selectedIds: ReadonlySet<string>,
+  includeAncestors: boolean,
+): Set<string> {
   const familySessionIds = new Set(selectedIds);
   const add = (ref: string | undefined) => {
     if (!ref) return;
@@ -376,11 +418,17 @@ function expandDelegatedFamilySessionIds(payload: LiveSourcePayload, selectedIds
     const before = familySessionIds.size;
     for (const child of family.children) {
       if (familySessionIds.has(child.parent_session_ref)) add(child.child_session_ref);
+      if (includeAncestors && child.child_session_ref && familySessionIds.has(child.child_session_ref)) {
+        add(child.parent_session_ref);
+      }
     }
     for (const entry of payload.related_work ?? []) {
       if (entry.relation_kind !== "delegated_session") continue;
       if (entry.parent_session_ref && familySessionIds.has(entry.parent_session_ref)) {
         add(entry.child_session_ref);
+      }
+      if (includeAncestors && entry.child_session_ref && familySessionIds.has(entry.child_session_ref)) {
+        add(entry.parent_session_ref);
       }
     }
     grew = familySessionIds.size > before;

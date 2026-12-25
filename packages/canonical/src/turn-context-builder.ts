@@ -315,8 +315,8 @@ export function buildTurnContext(
       created_at: atom.time_key,
     };
 
-    if (resultAtom) {
-      const output = asString(resultAtom.payload.output) ?? "";
+    if (resultAtom && typeof resultAtom.payload.output === "string") {
+      const output = resultAtom.payload.output;
       const maskedOutput = contextIndex.formatContextBodies === false ? undefined : applyMaskTemplates(output, "tool_output");
       toolCall.output = output;
       toolCall.output_preview = maskedOutput ? truncate(maskedOutput.canonical_text || output, 140) : undefined;

@@ -34,6 +34,7 @@ export async function runLiteShell(input: ShellLifetime & {
   onDiagnostic?: ReadDiagnosticSink;
   io: LiteShellIo;
   jsonLines: boolean;
+  includeDiagnostics?: boolean;
   directoryScope?: string;
   scan: (overrides?: Partial<ScanLiteHistoryOptions>) => Promise<LiveHistorySnapshot>;
 }): Promise<number> {
@@ -67,6 +68,7 @@ function reportShellDiagnostics(snapshot: LiveHistorySnapshot, io: LiteShellIo, 
 async function runJsonLinesShell(
   input: ShellLifetime & {
     io: LiteShellIo;
+    includeDiagnostics?: boolean;
     directoryScope?: string;
     scan: (overrides?: Partial<ScanLiteHistoryOptions>) => Promise<LiveHistorySnapshot>;
   },
@@ -105,7 +107,7 @@ async function runJsonLinesShell(
     try {
       const request = await normalizeShellQuery(parsed);
       const snapshot = await prepareQuerySnapshot(request, reader);
-      const result = executePreparedQuery(request, snapshot, input.directoryScope);
+      const result = executePreparedQuery(request, snapshot, input.directoryScope, Boolean(input.includeDiagnostics));
       input.io.stdout(`${JSON.stringify(result.payload)}\n`);
       if (result.hasOperationErrors) exitCode = 1;
     } catch (error) {
@@ -120,7 +122,12 @@ async function runJsonLinesShell(
 }
 
 async function runHumanShell(
-  input: ShellLifetime & { io: LiteShellIo; directoryScope?: string; scan: (overrides?: Partial<ScanLiteHistoryOptions>) => Promise<LiveHistorySnapshot> },
+  input: ShellLifetime & {
+    io: LiteShellIo;
+    includeDiagnostics?: boolean;
+    directoryScope?: string;
+    scan: (overrides?: Partial<ScanLiteHistoryOptions>) => Promise<LiveHistorySnapshot>;
+  },
   getSnapshot: () => Promise<LiveHistorySnapshot>,
   refresh: () => Promise<void>,
   reader: LiveHistoryReader,
@@ -223,7 +230,7 @@ async function runHumanShell(
           schema: QUERY_REQUEST_SCHEMA,
           operations: [{ id: "diagnose", kind: "diagnose", ...(since ? { since } : {}) }],
         }));
-        input.io.stdout(`${JSON.stringify(executePreparedQuery(request, snapshot, input.directoryScope).payload, null, 2)}\n`);
+        input.io.stdout(`${JSON.stringify(executePreparedQuery(request, snapshot, input.directoryScope, Boolean(input.includeDiagnostics)).payload, null, 2)}\n`);
         continue;
       }
       if (command === "trace") {
@@ -235,12 +242,12 @@ async function runHumanShell(
           schema: QUERY_REQUEST_SCHEMA,
           operations: [{ id: "trace", kind: "trace", ...(isTurn ? { turn_ref: ref } : { session_ref: ref }) }],
         }));
-        input.io.stdout(`${JSON.stringify(executePreparedQuery(request, snapshot, input.directoryScope).payload, null, 2)}\n`);
+        input.io.stdout(`${JSON.stringify(executePreparedQuery(request, snapshot, input.directoryScope, Boolean(input.includeDiagnostics)).payload, null, 2)}\n`);
         continue;
       }
       if (/^\s*(?:SELECT\b|--|\/\*)/iu.test(line)) {
         const request = await prepareQueryRequest(JSON.stringify({ schema: SQL_REQUEST_SCHEMA, operations: [{ id: "query", kind: "sql", sql: line }] }));
-        input.io.stdout(`${JSON.stringify(executePreparedQuery(request, await getSnapshot(), input.directoryScope).payload, null, 2)}\n`);
+        input.io.stdout(`${JSON.stringify(executePreparedQuery(request, await getSnapshot(), input.directoryScope, Boolean(input.includeDiagnostics)).payload, null, 2)}\n`);
         continue;
       }
       throw new Error(`Unknown shell command: ${command}. Type help.`);

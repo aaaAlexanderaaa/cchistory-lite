@@ -88,7 +88,11 @@ units without splitting surrogate pairs. Metadata/diagnostics add output bytes.
 Cite session/turn/message IDs and the read's `prepared_at` when freshness matters.
 A cursor error means the target or evidence changed: restart without the cursor.
 Legacy session/replies operations and `show` remain available but do not bound
-body text; compact `show session` omits reply bodies.
+body text; compact `show session --json` omits reply bodies (`assistant_replies_omitted: true`),
+while `show session <id> --full --json` includes full replies, tool summaries, and
+unanchored `delegated_instruction` / `assistant` messages and tools on turn-less delegated subagents
+(preserving `turn_count: 0`). `ls` also accepts `--since <window>`, `show` accepts `--dir` / `--no-dir`,
+and `export` accepts `--dir <path>` and `--session <ref>`.
 
 A one-shot batch uses the same operations:
 
@@ -108,7 +112,9 @@ discovered history on the machine and accepts `--dir` to narrow to one directory
 Project identity is not simply cwd. Inspect the top-level `read_status`:
 
 - `partial`: observed source/read losses, unknown directory attribution or
-  projection issues. Explain the relevant limitation; details remain in diagnostics.
+  projection issues. Explain the relevant limitation; default `--json` omits bulk `diagnostics.sources`
+  and `diagnostics.loss_audits` (SQL `v3` keeps a stratified sample of up to 20 audits with
+  `loss_audits_truncated`), and `--diagnostics` expands the full uncapped diagnostics.
 - `unverified`: intentionally limited scanning or observed-only diagnostics.
 - `no_known_gaps`: no observed gaps, not proof of an atomic or exhaustive native read.
 

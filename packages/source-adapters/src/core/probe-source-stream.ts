@@ -20,7 +20,7 @@ import { hasGrokBotStoreConversation } from "./probe-cursor-grok-overlap.js";
 import { streamSingleFileInputs, type CollectedFile } from "./probe-file-stream.js";
 import { buildPreviousSourceIndex, parseChangedSinceMs } from "./probe-incremental.js";
 import { hasAntigravitySqliteConversation, mergeAdapterBlobResult } from "./probe-session-merge.js";
-import { emitProbeProgress, isOpenCodeLegacySessionFile, selectTargetSourceFiles } from "./probe-targets.js";
+import { emitProbeProgress, isOpenCodeLegacySessionFile, selectTargetSourceFiles, targetRefMatchesSession } from "./probe-targets.js";
 import type {
   AdapterBlobResult,
   ExtractedSessionSeed,
@@ -322,7 +322,22 @@ async function* streamCollectedFileInputs(
     }
   }
   if (remainingFileLimit !== undefined) remainingFileLimit = Math.max(remainingFileLimit - files.length, 0);
-  if (source.platform === "antigravity" && !options.safe_mode && remainingFileLimit !== 0) {
+  const allAntigravityTargetsResolvedFromSqlite =
+    source.platform === "antigravity" &&
+    Boolean(options.target_session_refs?.length) &&
+    options.target_session_refs!.every((ref) =>
+      [...sqliteSessionIds].some((id) => targetRefMatchesSession(ref, `sess:antigravity:${id}`, id)),
+    );
+  const excludeAntigravityIds = new Set<string>([
+    ...sqliteSessionIds,
+    ...(options.exclude_antigravity_cascade_ids ?? []),
+  ]);
+  if (
+    source.platform === "antigravity" &&
+    !options.safe_mode &&
+    remainingFileLimit !== 0 &&
+    !allAntigravityTargetsResolvedFromSqlite
+  ) {
     emitProbeProgress(options, source, {
       stage: "live_probe_start",
       message: "Reading Antigravity live trajectory API",
@@ -330,7 +345,7 @@ async function* streamCollectedFileInputs(
     const liveCollection = await extractAntigravityLiveSeeds(source.base_dir, {
       limit: remainingFileLimit,
       sessionRefs: options.target_session_refs,
-      excludeCascadeIds: [...sqliteSessionIds],
+      excludeCascadeIds: [...excludeAntigravityIds],
     });
     if (liveCollection) {
       for (const [index, seed] of liveCollection.seeds.entries()) {

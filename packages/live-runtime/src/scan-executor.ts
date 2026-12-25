@@ -8,6 +8,7 @@ import type {
   Host,
   LossAuditRecord,
   SessionProjection,
+  SessionToolCallSummary,
   SourceDefinition,
   SourceFragment,
   SourceSyncPayload,
@@ -31,6 +32,7 @@ import {
   flattenRelatedWorkIndex,
   resolveContextTargets,
   selectPayloadContexts,
+  selectPayloadUnboundToolCalls,
 } from "./payload-materialization.js";
 import { buildProbeOptions, type PreparedSourceScan } from "./scan-planner.js";
 import type { QueryReadWork, SelectiveGroupPlan } from "./selective-query.js";
@@ -45,9 +47,18 @@ export async function scanSourceWithCollector(
   readPlan: SourceFileReadPlan,
   selectSessionFiles = false,
   work?: QueryReadWork,
+  probeExtras?: {
+    allowedSummarySessionIds?: readonly string[];
+    excludeAntigravityCascadeIds?: readonly string[];
+  },
 ): Promise<{ host: Host; payload: LiveSourcePayload }> {
-  if (selectSessionFiles && !options.readBudget) {
-    sourceFiles = await sourceAdapters.selectSourceSessionFiles(source, sourceFiles, options.sessionRefs!);
+  if (selectSessionFiles && options.sessionRefs?.length) {
+    const platformRefs = options.sessionRefs.filter(
+      (ref) => !ref.startsWith("sess:") || ref.startsWith(`sess:${source.platform}:`),
+    );
+    if (platformRefs.length > 0) {
+      sourceFiles = await sourceAdapters.selectSourceSessionFiles(source, sourceFiles, platformRefs);
+    }
   }
   const contextBuildMode =
     contextMode !== "none" ? "full" : options.retainConversationEvidence ? "evidence_only" : "summary_only";
@@ -58,6 +69,12 @@ export async function scanSourceWithCollector(
     },
     {
       ...buildProbeOptions(source, options),
+      ...(probeExtras?.allowedSummarySessionIds !== undefined
+        ? { allowed_summary_session_ids: probeExtras.allowedSummarySessionIds }
+        : {}),
+      ...(probeExtras?.excludeAntigravityCascadeIds !== undefined
+        ? { exclude_antigravity_cascade_ids: probeExtras.excludeAntigravityCascadeIds }
+        : {}),
       source_file_paths: { [source.id]: sourceFiles },
       source_file_plans: { [source.id]: readPlan },
     },
@@ -79,7 +96,9 @@ export async function scanSourceWithCollector(
   );
   return {
     host: probe.host,
-    payload: options.sessionRefs?.length ? filterLiveSourcePayloadBySessions(compacted, options.sessionRefs) : compacted,
+    payload: options.sessionRefs?.length
+      ? filterLiveSourcePayloadBySessions(compacted, options.sessionRefs, { includeAncestors: true })
+      : compacted,
   };
 }
 
@@ -100,6 +119,7 @@ export async function scanLogicalSessionGroups(
   const turnsById = new Map<string, UserTurnProjection>();
   const contextsByTurnId = new Map<string, TurnContextProjection>();
   const evidenceBySessionId = new Map<string, ConversationEvidence[]>();
+  const unboundToolCallsBySessionId = new Map<string, SessionToolCallSummary[]>();
   const askTurnsById = new Map<string, SourceSyncPayload["ask_user_question_turns"][number]>();
   const sessionRelationFragments: SourceFragment[] = [];
   const familyInventories: Array<ReturnType<typeof familyInventoryFromPayload>> = [];
@@ -163,6 +183,11 @@ export async function scanLogicalSessionGroups(
     for (const turn of groupPayload.turns) turnsById.set(turn.id, turn);
     for (const context of selectPayloadContexts(groupPayload, contextMode, resolveContextTargets(options))) {
       contextsByTurnId.set(context.turn_id, context);
+    }
+    const groupUnboundTools = selectPayloadUnboundToolCalls(groupPayload, contextMode, resolveContextTargets(options));
+    if (groupUnboundTools !== undefined) {
+      for (const session of groupPayload.sessions) unboundToolCallsBySessionId.set(session.id, []);
+      for (const tool of groupUnboundTools) unboundToolCallsBySessionId.get(tool.session_id)!.push(tool);
     }
     if (options.retainConversationEvidence) {
       const evidence = buildConversationEvidence(
@@ -267,6 +292,7 @@ export async function scanLogicalSessionGroups(
       turns,
       contexts: [...contextsByTurnId.values()],
       ...(options.retainConversationEvidence ? { conversation_evidence: [...evidenceBySessionId.values()].flat() } : {}),
+      ...(contextMode !== "none" ? { unbound_tool_calls: [...unboundToolCallsBySessionId.values()].flat() } : {}),
       ask_user_question_turns: [...askTurnsById.values()],
       loss_audits: lossAudits,
     },

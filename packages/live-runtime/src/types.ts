@@ -13,6 +13,7 @@ import type {
   SessionContributionProjection,
   SessionProjection,
   SessionRelatedWorkProjection,
+  SessionToolCallSummary,
   SourceFragment,
   SourceStatus,
   SourceSyncPayload,
@@ -153,6 +154,7 @@ export type LiveSourcePayload = Pick<
   session_contributions?: readonly SessionContributionProjection[];
   delegated_children?: readonly DelegatedChildProjection[];
   conversation_evidence?: ConversationEvidence[];
+  unbound_tool_calls?: SessionToolCallSummary[];
 };
 
 export interface LiveSnapshotData {
@@ -168,6 +170,7 @@ export interface LiveSnapshotData {
   ask_user_question_turns: AskUserQuestionTurn[];
   loss_audits: LossAuditRecord[];
   conversation_evidence?: ConversationEvidence[];
+  unbound_tool_calls?: SessionToolCallSummary[];
 }
 
 export type LiveSnapshotInputData = Omit<

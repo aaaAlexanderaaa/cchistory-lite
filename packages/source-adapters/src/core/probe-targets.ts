@@ -12,6 +12,7 @@ import {
   isAntigravityConversationDatabase,
   isAntigravityHistoryIndexFile,
 } from "../platforms/antigravity.js";
+import { antigravityNativeId } from "../platforms/antigravity/profiles.js";
 import { getPlatformAdapter } from "../platforms/registry.js";
 import { fileIdentityFromStats } from "./blob-capture.js";
 import { deriveSourceFileLogicalSessionKey, inspectSourceFileLogicalSessionMetadata } from "./session-grouping.js";
@@ -59,6 +60,21 @@ export async function selectTargetSourceFiles(
       selected.push(filePath);
       continue;
     }
+    if (source.platform === "antigravity") {
+      const rawId = isAntigravityConversationDatabase(filePath)
+        ? path.basename(filePath, ".db")
+        : (antigravityTranscriptId(filePath) ??
+            (path.basename(filePath) === "task.md"
+              ? filePath.replace(/\\/gu, "/").match(/\/brain\/([^/]+)\/task\.md$/u)?.[1]
+              : undefined));
+      if (rawId) {
+        const canonicalId = `sess:antigravity:${antigravityNativeId(filePath, rawId)}`;
+        if (sessionRefs.some((ref) => targetRefMatchesSession(ref, canonicalId, rawId))) {
+          selected.push(filePath);
+        }
+        continue;
+      }
+    }
     const metadata =
       source.platform === "codex" ||
       source.platform === "claude_code" ||
@@ -99,10 +115,8 @@ export function isMultiSessionContainer(platform: SourcePlatform, filePath: stri
   const basename = path.basename(filePath);
   if (
     platform === "antigravity" &&
-    (antigravityTranscriptId(filePath) ||
-      isAntigravityHistoryIndexFile(filePath) ||
-      isAntigravityBrainSourceFile(filePath) ||
-      isAntigravityConversationDatabase(filePath) ||
+    (isAntigravityHistoryIndexFile(filePath) ||
+      (isAntigravityBrainSourceFile(filePath) && basename !== "task.md") ||
       basename === "conversation_summaries.db")
   ) {
     return true;

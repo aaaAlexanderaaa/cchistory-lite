@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type {
   AskUserQuestionTurn,
+  ConversationEvidence,
   DelegatedChildProjection,
   DerivedCandidate,
   EvidenceReadOptions,
@@ -18,6 +19,7 @@ import type {
   SessionProjection,
   SessionRelatedWorkProjection,
   SessionSearchResult,
+  SessionToolCallSummary,
   SessionTraceReport,
   SourceFormatDriftWarning,
   SourceStatus,
@@ -44,11 +46,14 @@ import {
   collectionQueryTemplate,
   detectSourceFormatDrift,
   executeCanonicalQuery,
+  expandDelegatedSessionIds,
   filterProjectsByDirectoryScope,
   filterSessionsByDirectoryScope,
   filterTopLevelSessions,
   filterTurnsByDirectoryScope,
+  orderSessionsByLastMessage,
   prepareConversationEvidence,
+  reconcileProjectsForSessionSubset,
   resolveLatestTurnActivityAt,
   resolveSessionTokenUsage,
   resolveTurnUsage,
@@ -393,6 +398,20 @@ export class LiveHistorySnapshot {
     return session ? [...(this.sessionTurnBuckets().get(session.id) ?? [])] : [];
   }
 
+  listSessionUnboundMessages(sessionRef: string): ConversationEvidence[] {
+    const session = this.getSession(sessionRef);
+    if (!session || !this.data.conversation_evidence) return [];
+    return this.data.conversation_evidence.filter(
+      (message) => message.session_id === session.id && message.turn_id === null,
+    );
+  }
+
+  listSessionUnboundToolCalls(sessionRef: string): SessionToolCallSummary[] {
+    const session = this.getSession(sessionRef);
+    if (!session || !this.data.unbound_tool_calls) return [];
+    return this.data.unbound_tool_calls.filter((tool) => tool.session_id === session.id);
+  }
+
   search(options: LiveSearchOptions = {}): { results: TurnSearchResult[]; total: number } {
     return searchSnapshotTurns({
       data: this.data,
@@ -492,5 +511,62 @@ export class LiveHistorySnapshot {
 
   expandSessionFamilyIds(sessionId: string): string[] {
     return expandFamilySessionIds(sessionId, this.idx.familiesByParentId, this.data.related_work);
+  }
+
+  /**
+   * Build a consistent snapshot restricted to a subset of sessions (optionally
+   * expanding downward to delegated children), recomputing project counts and
+   * activity timestamps so the canonical projection contract stays intact.
+   */
+  subsetBySessions(
+    selectedSessionIds: ReadonlySet<string>,
+    options: { includeDelegatedChildren?: boolean } = {},
+  ): LiveHistorySnapshot {
+    const knownSessionIds = new Set(this.idx.sessionsById.keys());
+    const keepIds = options.includeDelegatedChildren
+      ? expandDelegatedSessionIds(
+          selectedSessionIds,
+          this.data.related_work,
+          this.data.delegated_children,
+          knownSessionIds,
+        )
+      : new Set([...selectedSessionIds].filter((id) => knownSessionIds.has(id)));
+    const turns = this.data.turns.filter((turn) => keepIds.has(turn.session_id));
+    const sessions = orderSessionsByLastMessage(
+      this.data.sessions.filter((session) => keepIds.has(session.id)),
+      turns,
+    );
+    const turnIds = new Set(turns.map((turn) => turn.id));
+    const contexts = this.data.contexts.filter((ctx) => turnIds.has(ctx.turn_id));
+    const relatedWork = this.data.related_work.filter((entry) => keepIds.has(entry.query_session_ref));
+    const sessionContributions = this.data.session_contributions.filter((entry) => keepIds.has(entry.session_ref));
+    const delegatedChildren = this.data.delegated_children.filter(
+      (entry) =>
+        keepIds.has(entry.parent_session_ref) &&
+        (!entry.child_session_ref || keepIds.has(entry.child_session_ref)),
+    );
+    const askUserQuestionTurns = this.data.ask_user_question_turns.filter((entry) => keepIds.has(entry.session_id));
+    const conversationEvidence = this.data.conversation_evidence?.filter((entry) => keepIds.has(entry.session_id));
+    const unboundToolCalls = this.data.unbound_tool_calls?.filter((entry) => keepIds.has(entry.session_id));
+    const projects = reconcileProjectsForSessionSubset(this.data.projects, sessions, turns);
+    const searchCandidates = this.searchCandidates.filter((candidate) => keepIds.has(candidate.session_ref));
+    return new LiveHistorySnapshot(
+      {
+        ...this.data,
+        projects,
+        sessions,
+        turns,
+        contexts,
+        related_work: relatedWork,
+        session_contributions: sessionContributions,
+        delegated_children: delegatedChildren,
+        ask_user_question_turns: askUserQuestionTurns,
+        ...(conversationEvidence !== undefined ? { conversation_evidence: conversationEvidence } : {}),
+        ...(unboundToolCalls !== undefined ? { unbound_tool_calls: unboundToolCalls } : {}),
+      },
+      searchCandidates,
+      this.limitedScan,
+      this.timeWindowPrunedFiles,
+    );
   }
 }

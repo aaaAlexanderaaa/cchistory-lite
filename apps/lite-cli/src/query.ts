@@ -1,3 +1,4 @@
+import type { LossAuditRecord } from "@cchistory/domain";
 import {
   compileSqlRequest, parseSqlRequest, SQL_REQUEST_SCHEMA, SQL_RESULT_SCHEMA,
   type CompiledSqlRequest,
@@ -189,10 +190,60 @@ export async function prepareQuerySnapshot(request: QueryRequest | CompiledSqlRe
   return reader.collection(conversation);
 }
 
+export const DEFAULT_LOSS_AUDIT_SAMPLE_LIMIT = 20;
+
+const LOSS_AUDIT_SEVERITY_PRIORITY: Record<LossAuditRecord["severity"], number> = {
+  error: 0,
+  warning: 1,
+  info: 2,
+};
+
+export function sampleRepresentativeLossAudits(
+  audits: readonly LossAuditRecord[],
+  max = DEFAULT_LOSS_AUDIT_SAMPLE_LIMIT,
+): { audits: LossAuditRecord[]; truncated: boolean; total: number } {
+  const total = audits.length;
+  if (total <= max) {
+    return { audits: [...audits], truncated: false, total };
+  }
+  const groups = new Map<string, { key: string; priority: number; items: LossAuditRecord[] }>();
+  for (const audit of audits) {
+    const priority = LOSS_AUDIT_SEVERITY_PRIORITY[audit.severity] ?? 2;
+    const key = `${audit.severity}\0${audit.source_id}\0${audit.diagnostic_code}\0${audit.loss_kind}`;
+    const existing = groups.get(key);
+    if (existing) {
+      existing.items.push(audit);
+    } else {
+      groups.set(key, { key, priority, items: [audit] });
+    }
+  }
+  const orderedGroups = [...groups.values()].sort((left, right) => {
+    if (left.priority !== right.priority) return left.priority - right.priority;
+    if (right.items.length !== left.items.length) return right.items.length - left.items.length;
+    return left.key.localeCompare(right.key);
+  });
+  const selected: LossAuditRecord[] = [];
+  let round = 0;
+  while (selected.length < max) {
+    let addedInRound = false;
+    for (const group of orderedGroups) {
+      if (round < group.items.length) {
+        selected.push(group.items[round]!);
+        addedInRound = true;
+        if (selected.length >= max) break;
+      }
+    }
+    if (!addedInRound) break;
+    round += 1;
+  }
+  return { audits: selected, truncated: true, total };
+}
+
 export function executeQuery(
   request: QueryRequest,
   snapshot: LiveHistorySnapshot,
   directoryScope?: string,
+  includeDiagnostics = false,
 ): QueryExecutionResult {
   let hasOperationErrors = false;
   const operations = request.operations.map((operation) => {
@@ -213,6 +264,16 @@ export function executeQuery(
       };
     }
   });
+  const directoryScopeDiagnostics = snapshot.getDirectoryScopeDiagnostics(directoryScope);
+  const diagnostics = includeDiagnostics
+    ? {
+        directory_scope: directoryScopeDiagnostics,
+        sources: snapshot.data.sources,
+        loss_audits: snapshot.data.loss_audits,
+      }
+    : directoryScopeDiagnostics?.unknown_directory_sessions
+      ? { directory_scope: directoryScopeDiagnostics }
+      : undefined;
   return {
     payload: {
       schema: QUERY_RESULT_SCHEMA,
@@ -222,7 +283,7 @@ export function executeQuery(
       read_status: snapshot.getReadStatus(directoryScope),
       operations,
       projection_issues: snapshot.projectionIssues,
-      diagnostics: { directory_scope: snapshot.getDirectoryScopeDiagnostics(directoryScope), sources: snapshot.data.sources, loss_audits: snapshot.data.loss_audits },
+      ...(diagnostics ? { diagnostics } : {}),
     },
     hasOperationErrors,
   };
@@ -235,19 +296,41 @@ export async function prepareQueryRequest(raw: string): Promise<QueryRequest | C
     ? await compileSqlRequest(parseSqlRequest(raw)) : parseQueryRequest(raw);
 }
 
-export function executePreparedQuery(request: QueryRequest | CompiledSqlRequest, snapshot: LiveHistorySnapshot, directoryScope?: string): QueryExecutionResult {
-  if (request.schema === QUERY_REQUEST_SCHEMA) return executeQuery(request, snapshot, directoryScope);
-  return sqlQueryResult({ identity: snapshot.readIdentity, readStatus: snapshot.getReadStatus(directoryScope), directoryScope, sourceIds: snapshot.data.sources.map(s => s.id),
-    directoryScopeDiagnostics: snapshot.getDirectoryScopeDiagnostics(directoryScope), projectionIssues: snapshot.projectionIssues, sources: snapshot.data.sources, lossAudits: snapshot.data.loss_audits },
-  request.operations.map(op => ({ id: op.id, result: snapshot.executeCollectionQuery(op.query, { directoryScope }) })));
+export function executePreparedQuery(
+  request: QueryRequest | CompiledSqlRequest,
+  snapshot: LiveHistorySnapshot,
+  directoryScope?: string,
+  includeDiagnostics = false,
+): QueryExecutionResult {
+  if (request.schema === QUERY_REQUEST_SCHEMA) return executeQuery(request, snapshot, directoryScope, includeDiagnostics);
+  return sqlQueryResult(
+    {
+      identity: snapshot.readIdentity,
+      readStatus: snapshot.getReadStatus(directoryScope),
+      directoryScope,
+      sourceIds: snapshot.data.sources.map(s => s.id),
+      directoryScopeDiagnostics: snapshot.getDirectoryScopeDiagnostics(directoryScope),
+      projectionIssues: snapshot.projectionIssues,
+      sources: snapshot.data.sources,
+      lossAudits: snapshot.data.loss_audits,
+    },
+    request.operations.map(op => ({ id: op.id, result: snapshot.executeCollectionQuery(op.query, { directoryScope }) })),
+    includeDiagnostics,
+  );
 }
 
-export function executeReadQuery(id: string, read: LiveQueryRead): QueryExecutionResult {
-  return sqlQueryResult(read, [{ id, result: read.result }]);
+export function executeReadQuery(id: string, read: LiveQueryRead, includeDiagnostics = false): QueryExecutionResult {
+  return sqlQueryResult(read, [{ id, result: read.result }], includeDiagnostics);
 }
 
-function sqlQueryResult(read: Pick<LiveQueryRead, "identity" | "readStatus" | "directoryScope" | "sourceIds" | "projectionIssues" | "sources" | "lossAudits" | "directoryScopeDiagnostics">,
-  operations: { id: string; result: LiveQueryRead["result"] }[]): QueryExecutionResult {
+function sqlQueryResult(
+  read: Pick<LiveQueryRead, "identity" | "readStatus" | "directoryScope" | "sourceIds" | "projectionIssues" | "sources" | "lossAudits" | "directoryScopeDiagnostics">,
+  operations: { id: string; result: LiveQueryRead["result"] }[],
+  includeDiagnostics = false,
+): QueryExecutionResult {
+  const lossSample = includeDiagnostics
+    ? { audits: [...read.lossAudits], truncated: false, total: read.lossAudits.length }
+    : sampleRepresentativeLossAudits(read.lossAudits);
   return {
     hasOperationErrors: false,
     payload: {
@@ -259,7 +342,12 @@ function sqlQueryResult(read: Pick<LiveQueryRead, "identity" | "readStatus" | "d
         return { id: op.id, kind: "sql", status: "ok", result };
       }),
       projection_issues: read.projectionIssues,
-      diagnostics: { directory_scope: read.directoryScopeDiagnostics ?? null, sources: read.sources, loss_audits: read.lossAudits },
+      diagnostics: {
+        directory_scope: read.directoryScopeDiagnostics ?? null,
+        sources: read.sources,
+        loss_audits: lossSample.audits,
+        ...(lossSample.truncated ? { loss_audits_truncated: true, loss_audits_total: lossSample.total } : {}),
+      },
     },
   };
 }

@@ -146,6 +146,8 @@ export async function runTraceCommand(options: {
     },
     rendered,
     snapshot,
+    undefined,
+    parsed.booleans.has("diagnostics"),
   );
 }
 

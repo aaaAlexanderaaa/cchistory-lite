@@ -12,7 +12,6 @@ import type { ReadDiagnosticSink } from "./diagnostics.js";
 import {
   buildLiveSnapshot,
   exactCanonicalSessionPlatforms,
-  filterLiveSourcePayloadBySessions,
   missingDelegatedChildSessionRefs,
   resolveContextTargets,
 } from "./payload-materialization.js";
@@ -201,6 +200,7 @@ async function withPreparedScan<T extends LiveHistorySnapshot | LiveQueryRead>(
             discoveredPrimaryFiles: files.length,
             readPlan: await sourceAdapters.createSourceFileReadPlan(source, selected, scanOptions.safeMode ?? false),
             selectionEvidence: [],
+            ...(inventory.unreadable_roots?.length ? { unreadableRoots: inventory.unreadable_roots } : {}),
             skippedSupplementalRoots: inventory.skipped_supplemental_roots,
           };
         });
@@ -247,10 +247,17 @@ async function scanResolvedSources(
     const nextPayloads: LiveSourcePayload[] = [];
     let nextHost: Host | undefined;
     let totalPrunedFiles = 0;
+    const explicitSourceSelection = Boolean(scanOptions.sourceRefs?.length || scanOptions.sourceRoots?.length);
+    let completelyUnreadableSources = 0;
+    let firstUnreadableError: { source: SourceDefinition; path: string; code: string; reason: string } | undefined;
     // Reuse this attempt's inventory, then scan one source at a time so raw
     // adapter payloads can be released promptly.
     for (const source of sources) {
       const plan = await getPlan(source, scanOptions);
+      if (plan.unreadableRoots?.length && plan.readPlan.files.length === 0) {
+        completelyUnreadableSources += 1;
+        firstUnreadableError ??= { source, ...plan.unreadableRoots[0]! };
+      }
       let result: Awaited<ReturnType<typeof scanSourceWithCollector>>;
       let sourcePrunedFiles = plan.prunedFiles?.length ?? 0;
       try {
@@ -276,6 +283,10 @@ async function scanResolvedSources(
               plan.readPlan,
               plan.selectSessionFiles,
               work,
+              {
+                allowedSummarySessionIds: plan.allowedSummarySessionIds,
+                excludeAntigravityCascadeIds: plan.excludeAntigravityCascadeIds,
+              },
             );
         for (const evidence of plan.selectionEvidence) await sourceAdapters.assertSourceFileReadPlanCurrent(evidence);
         if (selection) await sourceAdapters.assertSourceFileReadPlanCurrent(plan.readPlan);
@@ -335,10 +346,56 @@ async function scanResolvedSources(
           },
         };
       }
+      if (plan.unreadableRoots?.length) {
+        const now = new Date().toISOString();
+        const extraAudits: LossAuditRecord[] = plan.unreadableRoots.map((unreadable) => {
+          const digest = (prefix: string, ...parts: string[]) =>
+            `${prefix}-${createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 16)}`;
+          const blobRef = digest("blob", source.id, unreadable.path, "source-permission-denied");
+          return {
+            id: digest("loss", source.id, blobRef, "source_permission_denied"),
+            source_id: source.id,
+            stage_run_id: digest("stage-run", source.id, "capture"),
+            stage_kind: "capture",
+            diagnostic_code: "source_permission_denied",
+            severity: "warning",
+            scope_ref: blobRef,
+            loss_kind: "unknown_fragment",
+            detail: `Permission denied reading ${unreadable.path}: ${unreadable.reason}`,
+            blob_ref: blobRef,
+            created_at: now,
+          };
+        });
+        const permissionSummary = plan.unreadableRoots
+          .map((entry) => `Permission denied reading ${entry.path} (${entry.code})`)
+          .join("; ");
+        const combinedError = result.payload.source.error_message
+          ? `${result.payload.source.error_message}; ${permissionSummary}`
+          : permissionSummary;
+        result = {
+          ...result,
+          payload: {
+            ...result.payload,
+            source: {
+              ...result.payload.source,
+              sync_status: "error",
+              error_message: combinedError,
+            },
+            loss_audits: [...result.payload.loss_audits, ...extraAudits],
+          },
+        };
+      }
       nextPayloads.push(result.payload);
       // Watchdog backstop: breaches recorded inside adapter progress callbacks
       // surface here at the latest, before the next source starts.
       scanGuard.assertHealthy();
+    }
+    if (explicitSourceSelection && sources.length > 0 && completelyUnreadableSources === sources.length && firstUnreadableError) {
+      const err = new Error(
+        `Permission denied reading ${firstUnreadableError.source.display_name} (${firstUnreadableError.source.slot_id}) at ${firstUnreadableError.path}: ${firstUnreadableError.reason}`,
+      ) as NodeJS.ErrnoException;
+      err.code = firstUnreadableError.code;
+      throw err;
     }
     if (!nextHost) {
       const emptyProbe = await sourceAdapters.runSourceProbe(interpretSessionEvidence, {}, []);
@@ -365,12 +422,5 @@ async function scanResolvedSources(
     if (!session) throw new SessionReferenceNotFoundError(`Lite scan did not find requested session ${ref}.`);
     return session.id;
   });
-  return buildLiveSnapshot(
-    {
-      host,
-      sources: payloads.map((payload) => filterLiveSourcePayloadBySessions(payload, resolvedSessionRefs)),
-    },
-    limitedScan,
-    totalPrunedFiles,
-  );
+  return combined.subsetBySessions(new Set(resolvedSessionRefs), { includeDelegatedChildren: true });
 }

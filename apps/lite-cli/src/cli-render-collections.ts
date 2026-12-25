@@ -6,6 +6,7 @@
 import os from "node:os";
 import { formatRelativeTime } from "@cchistory/domain";
 import type {
+  ConversationEvidenceRole,
   ProjectIdentity,
   ProjectWithGitMetadata,
   SessionFamilyProjection,
@@ -43,7 +44,7 @@ import { JSON_SCHEMA, type LiteCliIo } from "./cli-types.js";
 
 export interface UnifiedSearchHit extends Omit<SessionSearchResult, "match_field"> {
   match_field: string;
-  matched_role?: "user" | "assistant";
+  matched_role?: ConversationEvidenceRole;
   matched_session_id?: string;
   message_id?: string;
   anchor?: string;

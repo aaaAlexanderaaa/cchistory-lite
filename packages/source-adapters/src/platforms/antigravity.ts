@@ -41,7 +41,12 @@ export interface AntigravityRoots {
 }
 
 export function isAntigravityConversationDatabase(filePath: string): boolean {
-  return path.basename(path.dirname(filePath)) === "conversations" && filePath.endsWith(".db");
+  const baseName = path.basename(filePath);
+  return (
+    path.basename(path.dirname(filePath)) === "conversations" &&
+    baseName.endsWith(".db") &&
+    baseName !== "conversation_summaries.db"
+  );
 }
 
 export function antigravityTranscriptId(filePath: string): string | undefined {

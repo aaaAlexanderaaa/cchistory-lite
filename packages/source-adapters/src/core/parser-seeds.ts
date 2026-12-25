@@ -141,9 +141,10 @@ export async function extractMultiSessionSeeds(
   targetSessionRefs?: readonly string[],
   budget?: SourceReadBudget,
   supplementalOptions?: SupplementalSourceRootsOptions,
+  allowedSummarySessionIds?: readonly string[],
 ): Promise<ExtractedSessionSeed[] | undefined> {
   if (source.platform === "antigravity" && path.basename(filePath) === "conversation_summaries.db") {
-    return extractAntigravitySummarySeeds(filePath, budget);
+    return extractAntigravitySummarySeeds(filePath, budget, allowedSummarySessionIds);
   }
   if (source.platform === "antigravity" && antigravityTranscriptId(filePath)) {
     return extractAntigravityTranscriptSeeds(filePath, fileBuffer);

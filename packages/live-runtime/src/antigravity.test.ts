@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
-import { cp, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { UNASSIGNED_PROJECT_KEY, compileSql, scanLiteHistory, type ScanLiteHistoryOptions } from "./index.js";
+import {
+  SessionReferenceNotFoundError,
+  UNASSIGNED_PROJECT_KEY,
+  compileSql,
+  scanLiteHistory,
+  type ScanLiteHistoryOptions,
+} from "./index.js";
 import { LiveHistoryReader } from "./history-reader.js";
 
 const fixtureRoot = fileURLToPath(new URL("../../../mock_data/fixtures/antigravity-sqlite/", import.meta.url));
@@ -114,5 +120,165 @@ test("Antigravity turn-less assistant and delegated sessions link to their proje
       snapshot.getUsageRollup("project").rows.find((row) => row.key === UNASSIGNED_PROJECT_KEY),
       undefined,
     );
+  }
+});
+
+test("cross-platform mixed sessionRefs scan resolves both platforms and throws SessionReferenceNotFoundError on miss", async () => {
+  const codexRoot = fileURLToPath(new URL("../../../mock_data/.codex/sessions", import.meta.url));
+  const codexBase = await scanLiteHistory({
+    homeDir: codexRoot,
+    sourceRefs: ["codex"],
+    sourceRoots: [{ sourceRef: "codex", baseDir: codexRoot }],
+    contextMode: "none",
+    safeMode: true,
+  });
+  const codexSession = codexBase.listTopLevelSessions()[0];
+  assert.ok(codexSession);
+
+  const mixed = await scanLiteHistory({
+    homeDir: fixtureRoot,
+    sourceRefs: ["antigravity", "codex"],
+    sourceRoots: [
+      { sourceRef: "antigravity", baseDir: fixtureRoot },
+      { sourceRef: "codex", baseDir: codexRoot },
+    ],
+    sessionRefs: [parent, codexSession.id],
+    contextMode: "full",
+    retainConversationEvidence: true,
+    safeMode: true,
+  });
+  assert.deepEqual(mixed.projectionIssues, []);
+  assert.ok(mixed.getSession(parent));
+  assert.ok(mixed.getSession(codexSession.id));
+
+  await assert.rejects(
+    () =>
+      scanLiteHistory({
+        homeDir: fixtureRoot,
+        sourceRefs: ["antigravity", "codex"],
+        sourceRoots: [
+          { sourceRef: "antigravity", baseDir: fixtureRoot },
+          { sourceRef: "codex", baseDir: codexRoot },
+        ],
+        sessionRefs: [parent, "sess:codex:nonexistent-session-id"],
+        contextMode: "none",
+        safeMode: true,
+      }),
+    SessionReferenceNotFoundError,
+  );
+});
+
+test("EPERM/EACCES on one source degrades to partial during default discovery and fails loudly when explicitly selected", async () => {
+  if (process.platform === "win32" || (typeof process.getuid === "function" && process.getuid() === 0)) {
+    return;
+  }
+  const home = await mkdtemp(path.join(os.tmpdir(), "cchistory-eperm-home-"));
+  const codexDir = path.join(home, ".codex", "sessions");
+  const agyDir = path.join(home, ".gemini", "antigravity");
+  try {
+    await mkdir(codexDir, { recursive: true });
+    await cp(fixtureRoot, agyDir, { recursive: true });
+    await chmod(codexDir, 0o000);
+
+    // Default multi-source discovery degrades unreadable codex to error while Antigravity succeeds.
+    const multi = await scanLiteHistory({
+      homeDir: home,
+      contextMode: "none",
+      safeMode: true,
+      scanGuardDeps: { readAvailableBytes: () => 1024 ** 3, readHeapBytes: () => 1024 ** 3 },
+    });
+    assert.ok(multi.getSession(parent), "readable Antigravity source must still project");
+    const codexStatus = multi.data.sources.find(s => s.slot_id === "codex");
+    assert.equal(codexStatus?.sync_status, "error");
+    assert.match(codexStatus?.error_message ?? "", /Permission denied/u);
+    assert.ok(multi.data.loss_audits.some(audit => audit.diagnostic_code === "source_permission_denied"));
+    const readStatus = multi.getReadStatus();
+    assert.equal(readStatus.status, "partial");
+    assert.ok(readStatus.source_error_count >= 1);
+
+    // Explicitly selecting only the unreadable source fails loudly with permission error.
+    await assert.rejects(
+      () =>
+        scanLiteHistory({
+          homeDir: home,
+          sourceRefs: ["codex"],
+          sourceRoots: [{ sourceRef: "codex", baseDir: codexDir }],
+          contextMode: "none",
+          safeMode: true,
+        }),
+      /Permission denied/u,
+    );
+  } finally {
+    await chmod(codexDir, 0o755).catch(() => {});
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("Antigravity R1 regressions: old-schema targeted parent keeps child, and targeted cwd-less child preserves inherited primary_project_id", async () => {
+  // P0-3: unmodified fixture summary DB lacks parent_conversation_id; targeted parent scan must still include delegated child.
+  const targetedParent = await scanLiteHistory({
+    ...options(fixtureRoot),
+    sessionRefs: [parent],
+    contextMode: "full",
+  });
+  assert.deepEqual(targetedParent.projectionIssues, []);
+  assert.equal(targetedParent.listDelegatedChildren(parent).length, 1);
+  assert.ok(targetedParent.listSessionRelatedWork(parent).some(entry => entry.child_session_ref === child));
+  assert.ok(targetedParent.getSession(child));
+
+  // P1-3: child session without own cwd inherits primary_project_id identically on targeted child scan vs full scan.
+  const root = await mkdtemp(path.join(os.tmpdir(), "antigravity-child-project-"));
+  try {
+    await cp(fixtureRoot, root, { recursive: true });
+    const encodeVarint = (n: number): Buffer => {
+      const out: number[] = [];
+      let v = n;
+      while (v >= 0x80) {
+        out.push((v & 0x7f) | 0x80);
+        v >>>= 7;
+      }
+      out.push(v);
+      return Buffer.from(out);
+    };
+    const lenField = (num: number, payload: Buffer | string): Buffer => {
+      const body = typeof payload === "string" ? Buffer.from(payload, "utf8") : payload;
+      return Buffer.concat([encodeVarint((num << 3) | 2), encodeVarint(body.length), body]);
+    };
+    const sumDb = new DatabaseSync(path.join(root, "conversation_summaries.db"));
+    try {
+      sumDb.exec(`
+        ALTER TABLE conversation_summaries ADD COLUMN workspace_uris TEXT;
+        ALTER TABLE conversation_summaries ADD COLUMN last_modified_time TEXT;
+        ALTER TABLE conversation_summaries ADD COLUMN parent_conversation_id TEXT;
+      `);
+      sumDb.prepare("UPDATE conversation_summaries SET workspace_uris = ?, last_modified_time = ? WHERE conversation_id = ?")
+        .run(JSON.stringify(["file:///workspace/alpha"]), "2026-12-24 10:00:00+00:00", cases.parent_id);
+      sumDb.prepare("UPDATE conversation_summaries SET workspace_uris = '[]', last_modified_time = ?, parent_conversation_id = ? WHERE conversation_id = ?")
+        .run("2026-12-24 10:05:00+00:00", cases.parent_id, cases.child_id);
+      sumDb.prepare("UPDATE conversation_summaries SET workspace_uris = ?, last_modified_time = ? WHERE conversation_id = ?")
+        .run(JSON.stringify(["file:///workspace/beta"]), "2026-10-01 00:00:00+00:00", cases.assistant_only_id);
+    } finally {
+      sumDb.close();
+    }
+    // Strip cwd from child's trajectory_metadata_blob, leaving only parent_id link.
+    const childDb = new DatabaseSync(path.join(root, "conversations", `${cases.child_id}.db`));
+    try {
+      childDb.prepare("UPDATE trajectory_metadata_blob SET data = ? WHERE id = 'main'").run(lenField(5, cases.parent_id));
+    } finally {
+      childDb.close();
+    }
+
+    const full = await scanLiteHistory({ ...options(root), contextMode: "full" });
+    const fullChild = full.getSession(child);
+    assert.ok(fullChild?.primary_project_id, "full scan should inherit primary_project_id for cwd-less child");
+    assert.equal(fullChild.working_directory, undefined);
+
+    const targetedChild = await scanLiteHistory({ ...options(root), sessionRefs: [child], contextMode: "full" });
+    assert.deepEqual(targetedChild.projectionIssues, []);
+    assert.deepEqual(targetedChild.listResolvedSessions().map(s => s.id), [child]);
+    assert.equal(targetedChild.getSession(child)?.working_directory, undefined);
+    assert.equal(targetedChild.getSession(child)?.primary_project_id, fullChild.primary_project_id);
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });

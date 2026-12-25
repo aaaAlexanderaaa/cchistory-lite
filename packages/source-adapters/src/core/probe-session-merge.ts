@@ -347,20 +347,29 @@ export function selectAntigravityTargetInputs(
 ): Map<string, SessionBuildInput> {
   const selected = new Set([...inputs.keys()].filter((id) => refs.some((ref) => targetRefMatchesSession(ref, id))));
   // Reconcile shared summary metadata before narrowing an explicitly recorded
-  // session family. File-local filtering can discard a child's title first.
+  // session family. Retain both descendants and direct ancestors so canonical
+  // project-link inheritance runs with the parent before final session subsetting.
+  const parentOf = (input: SessionBuildInput): string | undefined => {
+    for (const fragment of input.fragments) {
+      if (fragment.fragment_kind === "session_relation" && typeof fragment.payload.parent_uuid === "string") {
+        return `sess:antigravity:${fragment.payload.parent_uuid}`;
+      }
+    }
+    return undefined;
+  };
   let changed = true;
   while (changed) {
     changed = false;
     for (const [id, input] of inputs) {
-      if (selected.has(id)) continue;
-      if (
-        input.fragments.some(
-          (fragment) =>
-            fragment.fragment_kind === "session_relation" &&
-            typeof fragment.payload.parent_uuid === "string" &&
-            selected.has(`sess:antigravity:${fragment.payload.parent_uuid}`),
-        )
-      ) {
+      const parentId = parentOf(input);
+      if (selected.has(id)) {
+        if (parentId && inputs.has(parentId) && !selected.has(parentId)) {
+          selected.add(parentId);
+          changed = true;
+        }
+        continue;
+      }
+      if (parentId && selected.has(parentId)) {
         selected.add(id);
         changed = true;
       }

@@ -158,6 +158,14 @@ export function parseGenericConversationRecord(
   }
 
   if (!role && contentItems.length === 0) {
+    if (
+      context.source.platform === "antigravity" &&
+      (record.record_path_or_offset === "sqlite:trajectory_meta" ||
+        record.record_path_or_offset.startsWith("sqlite:conversation_summaries["))
+    ) {
+      fragments.push(helpers.createFragment(context, record, 0, "session_meta", timeKey, parsed));
+      return { fragments, lossAudits };
+    }
     fragments.push(helpers.createFragment(context, record, 0, "unknown", timeKey, parsed));
     lossAudits.push(
       helpers.createRecordLossAudit(
@@ -193,10 +201,11 @@ export function parseGenericConversationRecord(
     if (itemType === "tool_result" || itemType === "function_result" || itemType === "function_call_output") {
       const isError = helpers.asBoolean(item.is_error ?? item.isError);
       const durationMs = typeof item.duration_ms === "number" ? item.duration_ms : undefined;
+      const rawOutput = item.content ?? item.output ?? item.result ?? item.text;
       fragments.push(
         helpers.createFragment(context, record, localSeq++, "tool_result", timeKey, {
           call_id: helpers.asString(item.tool_use_id) ?? helpers.asString(item.call_id) ?? helpers.asString(item.id),
-          output: helpers.stringifyToolContent(item.content ?? item.output ?? item.result ?? item.text),
+          ...(rawOutput !== undefined ? { output: helpers.stringifyToolContent(rawOutput) } : {}),
           ...(isError !== undefined ? { is_error: isError } : {}),
           ...(durationMs !== undefined ? { duration_ms: durationMs } : {}),
         }),
@@ -206,6 +215,17 @@ export function parseGenericConversationRecord(
 
     const text = helpers.extractTextFromContentItem(item);
     if (text) {
+      if (item.origin_kind === "delegated_instruction") {
+        fragments.push(
+          helpers.createFragment(context, record, localSeq++, "text", timeKey, {
+            actor_kind: "system",
+            origin_kind: "delegated_instruction",
+            display_policy: "show",
+            text,
+          }),
+        );
+        continue;
+      }
       if (item.synthetic === true) {
         fragments.push(
           helpers.createFragment(context, record, localSeq++, "text", timeKey, {

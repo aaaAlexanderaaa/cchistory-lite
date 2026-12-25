@@ -1275,3 +1275,118 @@ test("[codex] handles out-of-order request revisions, compacted pairing, model-l
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("[codex] handles late-2026 response_item subtypes (additional_tools, configuration_update, compaction), input_image, and raw_response_completed without false loss audits", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cchistory-codex-f3-"));
+  try {
+    const codexDir = path.join(root, "sessions");
+    await mkdir(codexDir, { recursive: true });
+    const fakeEncrypted = "E".repeat(4096);
+    const fakeDataUri = `data:image/png;base64,${"A".repeat(2048)}`;
+    await writeFile(
+      path.join(codexDir, "rollout-2026-12-20T00-00-00-f3.jsonl"),
+      [
+        {
+          timestamp: "2026-12-20T00:00:00.000Z",
+          type: "session_meta",
+          payload: { id: "codex-f3-session", cwd: "/workspace/f3", model: "gpt-5.4" },
+        },
+        {
+          timestamp: "2026-12-20T00:00:01.000Z",
+          type: "response_item",
+          payload: { type: "additional_tools", id: "at_1", role: "developer", tools: [{ name: "mcp_a" }, { name: "mcp_b" }] },
+        },
+        {
+          timestamp: "2026-12-20T00:00:02.000Z",
+          type: "response_item",
+          payload: { type: "configuration_update", reasoning: { effort: "disabled" }, model: "gpt-5.5" },
+        },
+        {
+          timestamp: "2026-12-20T00:00:03.000Z",
+          type: "response_item",
+          payload: {
+            type: "message",
+            role: "user",
+            content: [
+              { type: "input_text", text: "Check this screenshot." },
+              { type: "input_image", image_url: fakeDataUri, detail: "high" },
+            ],
+          },
+        },
+        {
+          timestamp: "2026-12-20T00:00:04.000Z",
+          type: "response_item",
+          payload: {
+            type: "compaction",
+            id: "cmp_1",
+            encrypted_content: fakeEncrypted,
+            internal_chat_message_metadata_passthrough: { turn_id: "turn-cmp-1" },
+          },
+        },
+        {
+          timestamp: "2026-12-20T00:00:05.000Z",
+          type: "token_usage_record",
+          payload: {
+            response_id: "resp_guard_1",
+            model: "gpt-5.5",
+            usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 },
+          },
+        },
+        {
+          timestamp: "2026-12-20T00:00:05.010Z",
+          type: "event_msg",
+          payload: {
+            type: "raw_response_completed",
+            response_id: "resp_guard_1",
+            guardian: { parent_turn_id: "turn-cmp-1", model: "codex-auto-review", incomplete_error: false },
+            token_usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 },
+          },
+        },
+        {
+          timestamp: "2026-12-20T00:00:06.000Z",
+          type: "response_item",
+          payload: {
+            type: "message",
+            role: "assistant",
+            content: [{ type: "output_text", text: "Reviewed screenshot." }],
+          },
+        },
+      ]
+        .map((line) => JSON.stringify(line))
+        .join("\n") + "\n",
+      "utf8",
+    );
+
+    const source = createSourceDefinition("src-codex-f3", "codex", codexDir);
+    const [payload] = (await runSourceProbe({ source_ids: [source.id] }, [source])).sources;
+    assert.ok(payload);
+    assert.equal(payload.loss_audits.length, 0, `expected 0 loss audits, got ${JSON.stringify(payload.loss_audits)}`);
+    assert.equal(payload.turns.length, 1);
+
+    const additionalTools = payload.fragments.find((f) => f.payload.signal_kind === "additional_tools");
+    assert.equal(additionalTools?.payload.tool_count, 2);
+
+    const configUpdate = payload.fragments.find((f) => f.payload.signal_kind === "configuration_update");
+    assert.equal(configUpdate?.payload.reasoning_effort, "disabled");
+    assert.equal(payload.sessions[0]?.model, "gpt-5.5");
+
+    const imgFrag = payload.fragments.find((f) => f.payload.signal_kind === "input_image");
+    assert.equal(imgFrag?.payload.image_url_present, true);
+    assert.equal(imgFrag?.payload.image_url_is_data_uri, true);
+    assert.equal(imgFrag?.payload.image_url_bytes, fakeDataUri.length);
+    assert.equal(JSON.stringify(imgFrag?.payload).includes(fakeDataUri), false);
+
+    const compactionFrag = payload.fragments.find((f) => f.payload.source_event_type === "response_item.compaction");
+    assert.equal(compactionFrag?.payload.signal_kind, "context_compacted");
+    assert.equal(compactionFrag?.payload.turn_id, "turn-cmp-1");
+    assert.equal(compactionFrag?.payload.encrypted_content_bytes, fakeEncrypted.length);
+    assert.equal(JSON.stringify(compactionFrag?.payload).includes(fakeEncrypted), false);
+
+    // raw_response_completed must not double-count token_usage_record usage.
+    const events = payload.sessions[0]?.usage_events ?? [];
+    assert.equal(events.length, 1);
+    assert.equal(events[0]?.token_usage.total_tokens, 120);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

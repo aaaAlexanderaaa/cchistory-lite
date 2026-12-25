@@ -75,6 +75,12 @@ export interface ProbeOptions {
   /** Attempt-local reads and evidence versions; source_file_paths may select a subset for one group. */
   source_file_plans?: Readonly<Record<string, import("./file-read-plan.js").SourceFileReadPlan | undefined>>;
   target_session_refs?: readonly string[];
+  /** Pre-expanded canonical session allowlist for multi-session summary indexes (e.g. Antigravity conversation_summaries.db). */
+  allowed_summary_session_ids?: readonly string[];
+  /** Antigravity disk-backed cascade IDs already accounted for (including pruned ones), excluded from live trajectory polling. */
+  exclude_antigravity_cascade_ids?: readonly string[];
+  /** When true, defer missing target_session_refs validation to multi-source runtime orchestration. */
+  allow_missing_target_sessions?: boolean;
   previous_payloads?: Record<string, SourceSyncPayload | undefined>;
   /** Explicit host discovery context forwarded into supplemental root resolution and fork lookup. */
   discovery_context?: Pick<

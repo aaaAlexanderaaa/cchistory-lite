@@ -30,7 +30,7 @@ const SAFE: AgentFlagContract = {
 const DIAGNOSTICS: AgentFlagContract = {
   name: "--diagnostics",
   kind: "boolean",
-  summary: "Optional structured read progress, resource decisions and cache reuse on stderr; stdout is unchanged",
+  summary: "Expand full JSON diagnostics (sources, loss_audits) on stdout and emit structured read progress, resource decisions, and cache reuse JSONL on stderr",
 };
 const JSON_FLAG: AgentFlagContract = {
   name: "--json",
@@ -79,7 +79,7 @@ export function buildAgentCommands(): Record<string, AgentCommandContract> {
     ls: {
       name: "ls",
       summary: "Flat list of one collection, newest/most active first",
-      usage: "cchistory-lite ls [projects|sessions|families|sources] [--limit <n>|--all] [--with-git] [--envelope --host-id <name>] [--dir <path>] [options]",
+      usage: "cchistory-lite ls [projects|sessions|families|sources] [--since <window>] [--limit <n>|--all] [--with-git] [--envelope --host-id <name>] [--dir <path>] [options]",
       flags: [
         ...scanFlags,
         { name: "--complete", kind: "boolean", summary: "For ls sources only: scan history for counts" },
@@ -88,10 +88,11 @@ export function buildAgentCommands(): Record<string, AgentCommandContract> {
         { name: "--with-git", kind: "boolean", summary: "For ls projects only: run bounded offline-only read-only Git metadata inspection (remote, branch, HEAD, dirty files, ahead/behind)" },
         { name: "--envelope", kind: "boolean", summary: "For ls projects only: emit the shared read-only v1 JSON envelope (domain: projects, delta: null; exports all projects by default unless --limit is set)" },
         { name: "--host-id", kind: "value", summary: "For ls projects only: host identifier recorded in JSON or --envelope output (default: local hostname)" },
+        { name: "--since", kind: "value", summary: "Filter ls projects, sessions, or families by recent activity window (all, today, 24h, 7d, 30d, week, month, year, YYYY, YYYY-MM, YYYY-MM-DD, Nd, Nh)" },
         DIR,
         NO_DIR,
       ],
-      notes: "--dir and --no-dir apply to ls projects, sessions, and families. --with-git is opt-in and off by default. ls projects defaults to 20 rows in plain/JSON views (pass --all when exporting for merge-projects); --envelope exports all rows by default unless --limit is passed. ls sources always lists every selected adapter (no directory filter) without parsing history; --complete requests counted status.",
+      notes: "--dir and --no-dir apply to ls projects, sessions, and families. --since filters projects, sessions, and families by recent activity (ls projects --since pre-prunes older files with a 36h skew margin, so per-project counts reflect the scanned window). --with-git is opt-in and off by default. ls projects defaults to 20 rows in plain/JSON views (pass --all when exporting for merge-projects); --envelope exports all rows by default unless --limit is passed. ls sources always lists every selected adapter (no directory filter) without parsing history; --complete requests counted status.",
     },
     latest: {
       name: "latest",
@@ -133,11 +134,13 @@ export function buildAgentCommands(): Record<string, AgentCommandContract> {
     show: {
       name: "show",
       summary: "Full detail for exactly one project, session, turn, or source",
-      usage: "cchistory-lite show project|session|turn|source <ref> [--full|--compact] [options]",
+      usage: "cchistory-lite show project|session|turn|source <ref> [--full|--compact] [--dir <path>|--no-dir] [options]",
       flags: [
         ...scanFlags,
-        { name: "--full", kind: "boolean", summary: "For show session: print full user prompts, assistant replies, and tool call summaries for each turn" },
+        { name: "--full", kind: "boolean", summary: "For show session: print full user prompts, assistant replies, and tool call summaries for each turn (and unanchored messages/tools on turn-less delegated sessions)" },
         { name: "--compact", kind: "boolean", summary: "For show turn: truncate assistant replies to single-line previews" },
+        { ...DIR, summary: "Optional: restrict show project|session|turn lookup (exact or fuzzy) to sessions under one working directory (default: whole machine)" },
+        { ...NO_DIR, summary: "Explicitly disable directory scoping (already the default for show)" },
       ],
       notes: "An exact canonical session id (sess:<platform>:<id>) probes that session directly and bypasses the scan lock; fuzzy references scan with matching context. show turn prints full assistant replies by default.",
     },
@@ -303,7 +306,7 @@ export function buildAgentCommands(): Record<string, AgentCommandContract> {
     export: {
       name: "export",
       summary: "One-way canonical export; not a backup and cannot be imported",
-      usage: "cchistory-lite export --format jsonl|json|markdown [--out <file>|-] [options]",
+      usage: "cchistory-lite export --format jsonl|json|markdown [--out <file>|-] [--dir <path>] [--session <ref>] [options]",
       flags: [
         SOURCE_ROOT,
         SOURCE,
@@ -313,6 +316,9 @@ export function buildAgentCommands(): Record<string, AgentCommandContract> {
         { ...JSON_NO_CANONICAL, summary: "Accepted; export encoding comes from --format. =canonical is rejected." },
         { name: "--format", kind: "value", values: ["jsonl", "json", "markdown"], default: "jsonl", summary: "Export encoding" },
         { name: "--out", kind: "value", default: "-", summary: "Export destination; - writes stdout" },
+        { name: "--session", kind: "value", repeatable: true, summary: "Export only one or more selected sessions (exact canonical IDs bypass full scan)" },
+        { ...DIR, summary: "Optional: export only sessions under one working directory (default: whole machine)" },
+        { ...NO_DIR, summary: "Explicitly request whole-machine export (already the default for export)" },
       ],
     },
     tui: {

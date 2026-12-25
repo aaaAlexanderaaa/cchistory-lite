@@ -1,8 +1,10 @@
 /**
  * Role: Double-verified conservative lower-bound time-window archive pruning
- * for plain-text JSONL session files. A file is prunable only when BOTH its
- * filesystem mtime (including companions) AND its parsed content tail
- * timestamp are strictly older than `activityAfterMs - TIME_WINDOW_PRUNE_SKEW_MS`.
+ * for plain-text JSONL session files and Codex `.jsonl.zst` archives. A file is
+ * prunable only when BOTH its filesystem mtime (including companions) AND its
+ * independent content/index upper bound (parsed tail timestamp for `.jsonl`, or
+ * Codex `state_*.sqlite` `threads.updated_at` for `.jsonl.zst`) are strictly
+ * older than `activityAfterMs - TIME_WINDOW_PRUNE_SKEW_MS`.
  * Out of scope: Session family grouping, scan guards, and query filtering.
  */
 import { open, stat } from "node:fs/promises";
@@ -23,9 +25,11 @@ export const TIME_WINDOW_TAIL_READ_BYTES = 65_536;
 export const TIME_WINDOW_TAIL_MAX_LINES = 8;
 
 /**
- * Append-only plain-text JSONL platforms whose records carry per-entry
- * timestamps in their trailing lines. Compressed `.zst`, whole-file `.json`,
- * and SQLite containers are excluded and always fall back conservatively.
+ * Append-only JSONL platforms eligible for double-verified time-window pruning:
+ * plain-text `.jsonl` files are verified against trailing line timestamps, while
+ * packed Codex `.jsonl.zst` rollouts require an independent `state_*.sqlite`
+ * `threads.updated_at` bound. Whole-file `.json`, SQLite containers, and
+ * non-Codex compressed archives always fall back conservatively.
  */
 export const TIME_WINDOW_PRUNE_JSONL_PLATFORMS: ReadonlySet<SourcePlatform> = new Set([
   "codex",
@@ -60,11 +64,15 @@ export async function inspectFileActivityPruning(input: {
   filePath: string;
   activityAfterMs: number;
   companionPaths?: readonly string[];
+  codexStateUpdatedAtMs?: number;
 }): Promise<FileActivityPruningResult> {
+  const lowerPath = input.filePath.toLowerCase();
+  const isPlainJsonl = lowerPath.endsWith(".jsonl");
+  const isPackedCodex = input.platform === "codex" && lowerPath.endsWith(".jsonl.zst");
   if (
     !Number.isFinite(input.activityAfterMs) ||
     !TIME_WINDOW_PRUNE_JSONL_PLATFORMS.has(input.platform) ||
-    !input.filePath.toLowerCase().endsWith(".jsonl")
+    (!isPlainJsonl && !isPackedCodex)
   ) {
     return { prunable: false, reason: "unsupported_platform_or_format" };
   }
@@ -94,7 +102,11 @@ export async function inspectFileActivityPruning(input: {
     return { prunable: false, reason: "mtime_within_window", maxMtimeMs };
   }
 
-  const tailTimestampMs = await readJsonlTailMaxTimestampMs(input.filePath, primaryStats.size);
+  const tailTimestampMs = isPackedCodex
+    ? input.codexStateUpdatedAtMs !== undefined && Number.isFinite(input.codexStateUpdatedAtMs)
+      ? input.codexStateUpdatedAtMs
+      : undefined
+    : await readJsonlTailMaxTimestampMs(input.filePath, primaryStats.size);
   if (tailTimestampMs === undefined) {
     return { prunable: false, reason: "uncertain_tail", maxMtimeMs };
   }

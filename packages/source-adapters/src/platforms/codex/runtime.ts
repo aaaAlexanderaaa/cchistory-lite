@@ -136,6 +136,10 @@ export function parseCodexRecord(
           localSeq += 1;
           continue;
         }
+        if (itemType === "input_image") {
+          fragments.push(createCodexInputImageFragment(context, record, localSeq++, timeKey, item, helpers));
+          continue;
+        }
         localSeq = helpers.appendUnsupportedContentItem(
           context,
           record,
@@ -235,6 +239,55 @@ export function parseCodexRecord(
 
     if (payloadType === "tool_search_output") {
       fragments.push(createCodexToolSearchResultFragment(context, record, 0, timeKey, payload, helpers));
+      return { fragments, lossAudits };
+    }
+
+    if (payloadType === "additional_tools") {
+      fragments.push(
+        helpers.createFragment(context, record, 0, "unknown", timeKey, {
+          signal_kind: "additional_tools",
+          source_event_type: "response_item.additional_tools",
+          item_id: helpers.asString(payload.id),
+          role: helpers.asString(payload.role),
+          tool_count: helpers.asArray(payload.tools).length,
+        }),
+      );
+      return { fragments, lossAudits };
+    }
+
+    if (payloadType === "configuration_update") {
+      const model = helpers.asString(payload.model);
+      if (!isInheritedCodexRecord(record, draft) && model) {
+        draft.model = model;
+        fragments.push(helpers.createFragment(context, record, fragments.length, "model_signal", timeKey, { model }));
+      }
+      const reasoning = helpers.isObject(payload.reasoning) ? payload.reasoning : undefined;
+      fragments.push(
+        helpers.createFragment(context, record, fragments.length, "unknown", timeKey, {
+          signal_kind: "configuration_update",
+          source_event_type: "response_item.configuration_update",
+          reasoning_effort: helpers.asString(reasoning?.effort),
+          model,
+        }),
+      );
+      return { fragments, lossAudits };
+    }
+
+    if (payloadType === "compaction") {
+      const encryptedContent = helpers.asString(payload.encrypted_content);
+      const passthrough = helpers.isObject(payload.internal_chat_message_metadata_passthrough)
+        ? payload.internal_chat_message_metadata_passthrough
+        : undefined;
+      fragments.push(
+        helpers.createFragment(context, record, 0, "unknown", timeKey, {
+          signal_kind: "context_compacted",
+          source_event_type: "response_item.compaction",
+          item_id: helpers.asString(payload.id),
+          turn_id: helpers.asString(payload.turn_id) ?? helpers.asString(passthrough?.turn_id),
+          encrypted_content_present: encryptedContent !== undefined,
+          encrypted_content_bytes: encryptedContent ? encryptedContent.length : undefined,
+        }),
+      );
       return { fragments, lossAudits };
     }
   }
@@ -426,6 +479,7 @@ function isCodexLifecycleEventType(eventType: string): boolean {
     eventType === "exited_review_mode" ||
     eventType === "thread_rolled_back" ||
     eventType === "item_completed" ||
+    eventType === "raw_response_completed" ||
     eventType === "thread_settings_applied";
 }
 
@@ -594,6 +648,27 @@ function isCodexOpaqueReasoningItem(
 ): boolean {
   const itemType = helpers.asString(item.type);
   return itemType === "reasoning" && helpers.asString(item.encrypted_content) !== undefined;
+}
+
+function createCodexInputImageFragment(
+  context: FragmentBuildContextLike,
+  record: RawRecord,
+  seqNo: number,
+  timeKey: string,
+  item: Record<string, unknown>,
+  helpers: CodexParseRuntimeHelpers,
+): SourceFragment {
+  const imageUrl =
+    helpers.asString(item.image_url) ??
+    (helpers.isObject(item.image_url) ? helpers.asString(item.image_url.url) : undefined);
+  return helpers.createFragment(context, record, seqNo, "unknown", timeKey, {
+    signal_kind: "input_image",
+    source_event_type: "response_item.input_image",
+    detail: helpers.asString(item.detail),
+    image_url_present: imageUrl !== undefined,
+    image_url_is_data_uri: imageUrl?.startsWith("data:") ?? false,
+    image_url_bytes: imageUrl ? imageUrl.length : undefined,
+  });
 }
 
 function createCodexOpaqueReasoningFragment(

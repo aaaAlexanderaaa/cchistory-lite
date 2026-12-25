@@ -63,13 +63,36 @@ test("inspectFileActivityPruning prunes only when both mtime and tail content ti
     assert.equal(keptCorrupt.prunable, false);
     assert.equal(keptCorrupt.reason, "uncertain_tail");
 
-    // Unsupported format (.jsonl.zst / .sqlite / .json) -> safe fallback
+    // Codex .jsonl.zst requires BOTH old mtime AND an old state_*.sqlite bound; without a bound it falls back safely.
     const zstFile = path.join(dir, "old.jsonl.zst");
     await writeFile(zstFile, "compressed");
     await utimes(zstFile, oldDate, oldDate);
-    const keptZst = await inspectFileActivityPruning({ platform: "codex", filePath: zstFile, activityAfterMs: afterMs });
-    assert.equal(keptZst.prunable, false);
-    assert.equal(keptZst.reason, "unsupported_platform_or_format");
+    const keptZstUnindexed = await inspectFileActivityPruning({ platform: "codex", filePath: zstFile, activityAfterMs: afterMs });
+    assert.equal(keptZstUnindexed.prunable, false);
+    assert.equal(keptZstUnindexed.reason, "uncertain_tail");
+
+    const keptZstRecentIndex = await inspectFileActivityPruning({
+      platform: "codex",
+      filePath: zstFile,
+      activityAfterMs: afterMs,
+      codexStateUpdatedAtMs: Date.parse("2026-12-02T00:00:00.000Z"),
+    });
+    assert.equal(keptZstRecentIndex.prunable, false);
+    assert.equal(keptZstRecentIndex.reason, "tail_within_window");
+
+    const prunedZstIndexed = await inspectFileActivityPruning({
+      platform: "codex",
+      filePath: zstFile,
+      activityAfterMs: afterMs,
+      codexStateUpdatedAtMs: oldDate.getTime(),
+    });
+    assert.equal(prunedZstIndexed.prunable, true);
+    assert.equal(prunedZstIndexed.reason, "pruned");
+
+    // Non-Codex compressed / unsupported format (.json) -> safe fallback
+    const keptNonCodexZst = await inspectFileActivityPruning({ platform: "claude_code", filePath: zstFile, activityAfterMs: afterMs });
+    assert.equal(keptNonCodexZst.prunable, false);
+    assert.equal(keptNonCodexZst.reason, "unsupported_platform_or_format");
 
     // Kimi epoch-ms `createdAt` support
     const kimiFile = path.join(dir, "wire.jsonl");

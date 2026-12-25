@@ -21,6 +21,7 @@ import type {
   UsageCalendarPalette,
   UsageCalendarSnapshot,
   UsageCalendarTheme,
+  UsageDiagnosticsReport,
   UsageMatrixResult,
   UsageMatrixSort,
   UsagePricingConfig,
@@ -98,6 +99,7 @@ export interface StatsCommandDeps {
     text: string,
     snapshot: LiveHistorySnapshot | undefined,
     directoryScope?: string,
+    includeDiagnostics?: boolean,
   ) => void;
   jsonSchema: string;
 }
@@ -737,6 +739,20 @@ export async function runStatsCommand(options: {
       ? collectTurnDiagnosticRows(snapshot, resolvedRootSessions, breakdown, effectiveBreakdownFilters)
       : undefined;
 
+  const includeDiagnostics = parsed.booleans.has("diagnostics");
+  const includeFullUsageDiagnostics = includeDiagnostics || jsonMode === "canonical";
+  const usageDiagnosticsPayload = breakdown.diagnostics
+    ? includeFullUsageDiagnostics
+      ? breakdown.diagnostics
+      : summarizeUsageDiagnostics(breakdown.diagnostics)
+    : undefined;
+  const breakdownPayload =
+    dimensions.length === 0 && !diagnosticView && !anomaliesOnly
+      ? !includeFullUsageDiagnostics && breakdown.diagnostics
+        ? { ...breakdown, diagnostics: usageDiagnosticsPayload }
+        : breakdown
+      : undefined;
+
   const payload: Record<string, unknown> = {
     schema: jsonSchema,
     kind: "stats",
@@ -746,7 +762,7 @@ export async function runStatsCommand(options: {
     ...(breakdown.digest_merge ? { digest_merge: breakdown.digest_merge } : {}),
     ...(breakdown.efficiency ? { efficiency: breakdown.efficiency } : {}),
     ...(breakdown.quota_pace ? { quota_pace: breakdown.quota_pace } : {}),
-    ...(breakdown.diagnostics ? { diagnostics: breakdown.diagnostics } : {}),
+    ...(usageDiagnosticsPayload ? { usage_diagnostics: usageDiagnosticsPayload } : {}),
     ...(diagnosticView === "family" && breakdown.diagnostics ? { families: breakdown.diagnostics.families } : {}),
     ...(diagnosticView === "tool" && breakdown.diagnostics
       ? { tool_patterns: breakdown.diagnostics.tool_patterns, loops: breakdown.diagnostics.loops }
@@ -754,7 +770,7 @@ export async function runStatsCommand(options: {
     ...(turnRows ? { turns: turnRows } : {}),
     ...(anomaliesOnly && breakdown.diagnostics ? { anomalies: breakdown.diagnostics.anomalies } : {}),
     ...(matrix ? { matrix } : {}),
-    ...(dimensions.length === 0 && !diagnosticView && !anomaliesOnly ? { breakdown } : {}),
+    ...(breakdownPayload ? { breakdown: breakdownPayload } : {}),
     ...(explainPricing
       ? {
           model_resolutions: breakdown.model_resolutions,
@@ -805,7 +821,39 @@ export async function runStatsCommand(options: {
         columns: io.columns ?? 120,
       });
 
-  emitOutput(io, jsonMode, payload, rendered, snapshot, sessionIds || noLocal ? undefined : directoryScope);
+  emitOutput(
+    io,
+    jsonMode,
+    payload,
+    rendered,
+    snapshot,
+    sessionIds || noLocal ? undefined : directoryScope,
+    includeDiagnostics,
+  );
+}
+
+const DEFAULT_USAGE_DIAGNOSTICS_PREVIEW_LIMIT = 5;
+
+function summarizeUsageDiagnostics(diag: UsageDiagnosticsReport): Record<string, unknown> {
+  const familiesTruncated = diag.families.length > DEFAULT_USAGE_DIAGNOSTICS_PREVIEW_LIMIT;
+  const toolPatternsTruncated = diag.tool_patterns.length > DEFAULT_USAGE_DIAGNOSTICS_PREVIEW_LIMIT;
+  const loopsTruncated = diag.loops.length > DEFAULT_USAGE_DIAGNOSTICS_PREVIEW_LIMIT;
+  const anomaliesTruncated = diag.anomalies.length > DEFAULT_USAGE_DIAGNOSTICS_PREVIEW_LIMIT;
+  const truncated = familiesTruncated || toolPatternsTruncated || loopsTruncated || anomaliesTruncated;
+  return {
+    generated_at: diag.generated_at,
+    cache_distribution: diag.cache_distribution,
+    role_split: diag.role_split,
+    families_total: diag.families.length,
+    tool_patterns_total: diag.tool_patterns.length,
+    loops_total: diag.loops.length,
+    anomalies_total: diag.anomalies.length,
+    families: diag.families.slice(0, DEFAULT_USAGE_DIAGNOSTICS_PREVIEW_LIMIT),
+    tool_patterns: diag.tool_patterns.slice(0, DEFAULT_USAGE_DIAGNOSTICS_PREVIEW_LIMIT),
+    loops: diag.loops.slice(0, DEFAULT_USAGE_DIAGNOSTICS_PREVIEW_LIMIT),
+    anomalies: diag.anomalies.slice(0, DEFAULT_USAGE_DIAGNOSTICS_PREVIEW_LIMIT),
+    ...(truncated ? { truncated: true } : {}),
+  };
 }
 
 function collectTurnDiagnosticRows(

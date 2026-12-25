@@ -1447,4 +1447,4 @@ export * from "./source-format-drift.js";
 export * from "./report.js";
 
 export type { QueryCollection, QueryValue, QueryValueType, QueryColumn, QueryPredicate, LogicalQuery, CanonicalQueryResult } from "./query.js";
-export type { ConversationEvidence, EvidenceReadOptions, ReadStatus } from "./conversation-evidence.js";
+export type { ConversationEvidence, ConversationEvidenceRole, EvidenceReadOptions, ReadStatus, SessionToolCallSummary } from "./conversation-evidence.js";

@@ -1,6 +1,35 @@
 # Project work
 
-## Current work — 2026-12-12 Recall and usage correctness
+## Current work — 2026-12-25 Usage friction remediation
+
+Owner direction & decisions (verbatim, 2026-12-25):
+> cchistory-lite最近一个月的所有使用，有什么摩擦？你去翻一翻这个项目的所有历史会话，以及所有主机最近调用cchistory-lite 的对应的session的详情，给我做个汇总
+>
+> 我认为这些确实是比较严重的摩擦，需要好好设计然后修复
+>
+> 1. 选项A，但loss_audits需要保留关键样本，最好不是直接完全返回空数组。可以保留有代表性的样本（比如不超过20条）
+> 2. 选项A
+> 3. 选项B
+
+Three-perspective pre-code judgment:
+- **Executor**: Preserve all six product invariants (zero-store, read-only SQLite/sources, one-way layering, canonical semantics, parse-boundary adapters, zero fake `UserTurn` synthesis for delegated subagents). Keep `auditProjectionConsistency` at 0 issues.
+- **Collaborator**: Ship all four code slices (`Antigravity` read-only `conversation_summaries.db` pre-indexing + exact-probe deadlock removal + `--limit-files` recency ordering; `show session --full --json` + delegated subagent observability + Antigravity tool status decoding + cross-platform mixed `query`; default `--json` diagnostics slimming + bounded stratified v3 `loss_audits` + `stderr` hygiene + Antigravity false-warning elimination + `stats` `usage_diagnostics` collision fix; `EPERM` single-source graceful skip + `EPIPE` clean exit 0 + `ls --since` + `show --dir`/`--no-dir` + `export --dir`/`--session`), plus host-side skill mount and `am4` legacy CLI unlink.
+- **Architect**: Keep Antigravity pre-indexing strictly in `packages/source-adapters/src/platforms/antigravity/{summary-index.ts,plan-selection.ts}` (read-only metadata facts only, with bidirectional parent/child family closure, WAL-aware mtime, unindexed `.db` lightweight header probing, and graceful fallback when `conversation_summaries.db` or `parent_conversation_id` is absent); keep scan planning in `packages/live-runtime` and canonical projection subsetting (`expandDelegatedSessionIds`, `reconcileProjectsForSessionSubset`) in `packages/canonical`.
+
+Status: **implemented and verified** (working tree ready for owner commit/push/release approval).
+
+Verification (2026-12-25, Wave 1 + Plan C F1–F4b):
+- `pnpm run build:lite` passed across all 6 workspace packages.
+- `pnpm test` (`verify:lite`) passed across all 6 workspace packages plus `verify-lite-boundaries.mjs` and pricing tests with zero projection issues.
+- `pnpm run verify:governance` passed (14 JS tests, 5 Python tests, 5 architecture rules across 286 rule-file matches, `check_docs.py`: 44 docs, 23 adapters).
+- `pnpm run verify:lite-artifact -- --skip-build` passed (standalone tarball and local npm install).
+- Multi-host packaged-artifact verification (`amm`, `am4`, `ve4-sp`, `t-4`):
+  - `amm`: `ls sessions --dir <repo> --json` 59.71s → ~4.5s; `show session sess:antigravity:51dc7508 --full --json` 50.16s → ~1.1s; `ls sessions --no-dir --since 7d` 67.1s → 26.4s (Antigravity 51.6s → 20.3s via F4b selective `step_payload`; Codex pruned 117/117 `.jsonl.zst` via F4a; warnings 223 → 0); `stats --no-dir --since 24h --by source,model --json` 3.41 MB → 57 KB (F2); `show session <codex-id> --dir <wrong> --json` exit `2` / `reference_not_found` (F1).
+  - `am4`: `ls sessions --no-dir --since 7d` 33.3s → 21.5s (Codex 19.7s → 7.9s with 886/887 `.jsonl.zst` pruned; warnings 576 → 0); `stats --no-dir --since 7d --by source,model --json` 3.97 MB → 53 KB; `show session <codex-id> --dir <wrong> --json` exit `2` / `reference_not_found`.
+  - `ve4-sp`: `ls sessions --no-dir --since 30d` 1.59s, warnings 35 → 0; `stats --no-dir --since 30d --by source,model --json` 26.9 KB; `show session <codex-id> --dir <wrong> --json` exit `2` / `reference_not_found`.
+- Closed-loop fresh-context Blind Review: Wave 1 R1 → R2 passed (**Go**); Plan C R3 → R4 passed (**Go**, closing both P1 findings in `state-index.ts` plus all 3 P2 findings with regression tests and 0 new issues).
+
+## Previous work — 2026-12-12 Recall and usage correctness
 
 Owner direction (verbatim, 2026-12-12):
 > 我授权6.3 astra max 改仓库，你把前3次发现的问题给它，让它按自己的理解和思考去做修复

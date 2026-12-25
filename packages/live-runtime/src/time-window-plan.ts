@@ -16,26 +16,34 @@ export async function pruneLogicalSessionGroupsByTimeWindow(input: {
   activityAfterMs: number;
   safeMode: boolean;
   sourceAdapters: typeof import("@cchistory/source-adapters");
+  fileSessionKeys?: ReadonlyMap<string, string>;
 }): Promise<{
   retainedGroups: LogicalSessionScanGroup[];
   prunedFiles: string[];
 }> {
-  const { source, groups, activityAfterMs, safeMode, sourceAdapters } = input;
+  const { source, groups, activityAfterMs, safeMode, sourceAdapters, fileSessionKeys } = input;
   if (!sourceAdapters.TIME_WINDOW_PRUNE_JSONL_PLATFORMS.has(source.platform) || groups.length === 0) {
     return { retainedGroups: [...groups], prunedFiles: [] };
   }
   const adapter = sourceAdapters.listPlatformAdapters().find((entry) => entry.platform === source.platform);
+  const allFiles = groups.flatMap((group) => group.files);
+  const codexStateIndex =
+    source.platform === "codex" && allFiles.some((filePath) => filePath.toLowerCase().endsWith(".jsonl.zst"))
+      ? sourceAdapters.inspectCodexStateUpdatedAtIndex(allFiles, source.base_dir)
+      : undefined;
   const evaluations = await mapPool(groups, SAMPLE_RANK_CONCURRENCY, async (group) => {
     for (const filePath of group.files) {
       const companions =
         !safeMode && adapter?.getCompanionEvidencePaths
           ? await adapter.getCompanionEvidencePaths(source.base_dir, filePath)
           : [];
+      const codexStateUpdatedAtMs = codexStateIndex?.lookupUpdatedAtMs(filePath, fileSessionKeys?.get(filePath));
       const verdict = await sourceAdapters.inspectFileActivityPruning({
         platform: source.platform,
         filePath,
         activityAfterMs,
         companionPaths: companions,
+        codexStateUpdatedAtMs,
       });
       if (!verdict.prunable) return { group, prunable: false };
     }

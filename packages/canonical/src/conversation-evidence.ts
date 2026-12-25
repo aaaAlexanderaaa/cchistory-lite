@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { boundary, excerpt, locateAnchor, matchOffset, validateAnchor } from "./evidence-anchor.js";
-import { applyMaskTemplates, stableId, type ConversationAtom, type ConversationEvidence, type EvidenceReadOptions, type SessionProjection,
+import { applyMaskTemplates, stableId, type ConversationAtom, type ConversationEvidence, type ConversationEvidenceRole, type EvidenceReadOptions, type SessionProjection,
   type SessionSearchResult, type TurnSearchResult, type ProjectIdentity, type SessionRelatedWorkProjection, type TurnContextProjection, type UserTurnProjection } from "@cchistory/domain";
 import { compareTurnsByChronology } from "./read-order.js";
 import { filterSessionsByDirectoryScope } from "./directory-scope.js";
@@ -29,12 +29,22 @@ export function buildConversationEvidence(turns: readonly UserTurnProjection[], 
   const projected = new Set(messages.map(message => message.message_id));
   const sessionIds = new Set(sessions.map(session => session.id));
   for (const atom of atoms) {
-    if (atom.actor_kind !== "assistant" || atom.content_kind !== "text" || atom.display_policy === "hide" || !sessionIds.has(atom.session_ref)) continue;
-    const messageId = stableId("assistant-reply", atom.source_id, atom.session_ref, atom.id);
-    if (projected.has(messageId) || typeof atom.payload.text !== "string") continue;
-    projected.add(messageId);
-    messages.push({ message_id: messageId, session_id: atom.session_ref, turn_id: null, role: "assistant",
-      created_at: atom.time_key, text: applyMaskTemplates(atom.payload.text, "assistant_reply").canonical_text });
+    if (atom.content_kind !== "text" || atom.display_policy === "hide" || !sessionIds.has(atom.session_ref)) continue;
+    if (atom.actor_kind === "assistant") {
+      const messageId = stableId("assistant-reply", atom.source_id, atom.session_ref, atom.id);
+      if (projected.has(messageId) || typeof atom.payload.text !== "string") continue;
+      projected.add(messageId);
+      messages.push({ message_id: messageId, session_id: atom.session_ref, turn_id: null, role: "assistant",
+        created_at: atom.time_key, text: applyMaskTemplates(atom.payload.text, "assistant_reply").canonical_text });
+    } else if (atom.origin_kind === "delegated_instruction") {
+      const messageId = stableId("delegated-instruction", atom.source_id, atom.session_ref, atom.id);
+      if (projected.has(messageId) || typeof atom.payload.text !== "string") continue;
+      const maskedText = applyMaskTemplates(atom.payload.text, "user_message").canonical_text.trim();
+      if (!maskedText) continue;
+      projected.add(messageId);
+      messages.push({ message_id: messageId, session_id: atom.session_ref, turn_id: null, role: "delegated_instruction",
+        created_at: atom.time_key, text: maskedText });
+    }
   }
   // Stable order preserves canonical turn/reply order for equal source timestamps.
   return messages.sort((a, b) => a.created_at.localeCompare(b.created_at));
@@ -155,6 +165,7 @@ function rankMessages(input: ConversationSearchInput) {
   const now = input.sessions.reduce((latest, session) => Math.max(latest, Date.parse(session.updated_at) || 0), 0);
   const matches = new Map<string, { message: ConversationEvidence; score: number; parentSessionId: string }>();
   for (const message of input.messages) {
+    if (message.role !== "user" && message.role !== "assistant") continue;
     const parent = root(message.session_id);
     if (!scoped.has(message.session_id) || !scoped.has(parent) || !top.has(parent)) continue;
     if (allowedSources) {
@@ -179,7 +190,7 @@ export function searchConversationEvidence(input: ConversationSearchInput) {
   validateEvidenceBudget(input);
   const { ranked, plan } = rankMessages(input);
   const offset = input.offset ?? 0, limit = input.limit ?? 20, maxChars = input.max_chars ?? DEFAULT_EVIDENCE_CHARS;
-  const results: Array<{ session_id: string; matched_session_id: string; turn_id: string | null; message_id: string; role: "user" | "assistant";
+  const results: Array<{ session_id: string; matched_session_id: string; turn_id: string | null; message_id: string; role: ConversationEvidenceRole;
     created_at: string; text: string; anchor: string; last_anchor?: string; start: number; end: number; total_chars: number; truncated: boolean }> = [];
   let remaining = maxChars;
   for (const [, { message, parentSessionId: sessionId }] of ranked.slice(offset, offset + limit)) {

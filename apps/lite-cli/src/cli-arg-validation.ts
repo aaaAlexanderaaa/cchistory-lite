@@ -77,7 +77,7 @@ export function validateCommandOptions(parsed: ParsedArgs): void {
   } else if (parsed.command === "inventory") {
     for (const name of ["home", "dir", "agent", "since", "host-id"]) allowedValues.add(name);
   } else if (parsed.command === "ls") {
-    for (const name of ["limit", "dir", "host-id"]) allowedValues.add(name);
+    for (const name of ["limit", "dir", "host-id", "since"]) allowedValues.add(name);
   } else if (parsed.command === "latest") {
     allowedValues.add("dir");
   } else if (parsed.command === "sample") {
@@ -86,6 +86,8 @@ export function validateCommandOptions(parsed: ParsedArgs): void {
     allowedValues.add("dir");
   } else if (parsed.command === "search") {
     for (const name of ["limit", "offset", "project", "dir", "content", "group-by"]) allowedValues.add(name);
+  } else if (parsed.command === "show") {
+    allowedValues.add("dir");
   } else if (parsed.command === "stats") {
     for (const name of [
       "project",
@@ -184,7 +186,7 @@ export function validateCommandOptions(parsed: ParsedArgs): void {
       "calendar-palette",
     ]) allowedValues.add(name);
   } else if (parsed.command === "export") {
-    for (const name of ["format", "out"]) allowedValues.add(name);
+    for (const name of ["format", "out", "dir", "session"]) allowedValues.add(name);
   } else if (parsed.command === "query" || parsed.command === "shell") {
     for (const name of ["request", "dir"]) allowedValues.add(name);
     if (parsed.command === "shell") { allowedValues.delete("request"); allowedValues.add("idle-timeout"); }
@@ -293,6 +295,9 @@ export function validateCommandOptions(parsed: ParsedArgs): void {
   }
   if (parsed.values.has("dir") && parsed.command === "ls" && (parsed.positionals[0] ?? "projects") === "sources") {
     throw invalidDirectoryScopeFlag("--dir", "ls", "sources");
+  }
+  if (parsed.values.has("since") && parsed.command === "ls" && lsTarget === "sources") {
+    throw new UsageError("--since is not valid for ls sources.");
   }
   if (parsed.values.has("dir") && parsed.command === "tree" && (parsed.positionals[0] ?? "projects") !== "projects") {
     throw new UsageError("--dir is only valid for tree projects.");

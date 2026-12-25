@@ -99,7 +99,9 @@ export async function runSourceProbe(
     }
   }
 
-  const targetRefs = options.target_session_refs?.filter((ref) => ref.trim().length > 0) ?? [];
+  const targetRefs = options.allow_missing_target_sessions
+    ? []
+    : (options.target_session_refs?.filter((ref) => ref.trim().length > 0) ?? []);
   for (const targetRef of targetRefs) {
     if (
       !payloads.some((payload) =>

@@ -159,13 +159,30 @@ for conversation evidence without system messages or tool-call projections; and 
 and assistant text masking altogether while sharing the exact token-usage attribution rules.
 Linking, ordering, tool usage summaries, and session-family accounting remain canonical work.
 
-For windowed CLI `stats` reads (`--since` / `--start` / `--from` without `--project` or
+For windowed CLI `stats`, `report`, and `ls --since` reads (`--since` / `--start` / `--from` without `--project` or
 `--session`), runtime passes `activityAfterMs` to `time-window-plan.ts` and
-`source-adapters/src/core/time-window-pruning.ts`. A plain-text JSONL session family (including
-fork parents, delegated children, and companion files) is pruned only when BOTH OS `mtime` and a
-64 KiB content tail timestamp precede `activityAfterMs - 36 h`; pruned files stay registered in
-`selectionEvidence` so mid-scan mutations fall back automatically to an unpruned read, and
-`read_status` reports `unverified` (`observed_diagnostics`) whenever files were pruned. See
+`source-adapters/src/core/time-window-pruning.ts`. A connected session family (including
+fork parents, delegated children, and companion files) is pruned only when BOTH OS `mtime` and an
+independent upper bound (64 KiB trailing JSONL timestamps for plain-text `.jsonl`, or native Codex
+`state_*.sqlite` `threads.updated_at` via `codex/state-index.ts` for packed `.jsonl.zst`, failing
+open if any state database is unreadable or outside the Codex home) precede `activityAfterMs - 36 h`;
+pruned files stay registered in `selectionEvidence` so mid-scan mutations fall back automatically
+to an unpruned read, and `read_status` reports `unverified` (`observed_diagnostics`) whenever files
+were pruned. For Antigravity stores carrying a native `conversation_summaries.db`,
+`antigravity/summary-index.ts` performs a single read-only pre-index pass (exposing workspace URIs,
+bidirectional `parent_conversation_id` family closure, `max(summary, db, wal)` timestamps, and
+lightweight metadata probing for unindexed `.db` files) so `scan-planner.ts` narrows targeted
+session reads, `--dir` scopes, and `--since` windows before ScanGuard memory estimation without
+creating any persistent store; stores lacking `conversation_summaries.db` or its
+`parent_conversation_id` column fall back to ordinary file discovery, while legacy files
+(`state.vscdb`, `entries.json`, `Conversation_*_History.md`) remain included and unfiltered
+alongside narrowed SQLite sessions. Antigravity SQLite (`antigravity/sqlite.ts`) selectively reads
+`step_payload` inside SQLite only for conversation replies (`14`/`15`/`82`), subagent `101`
+delegated instructions, non-zero `step_format`, and unknown future step types (omitting multi-MB
+tool `132` and non-subagent lifecycle payloads with lazy fallback when metadata lacks a tool call
+or fails to decode), decodes `steps.status` (`3`/`5` done, `6`/`7` canceled/error + `error_details`)
+into paired `tool_result` records, and projects subagent `step_type = 101` `agent_message` steps
+into `delegated_instruction` evidence without synthesizing `UserTurn`s. See
 [2026-12-05 M2 scan speed benchmarks](docs/research/2026-12-05-m2-scan-speed.md).
 
 Sources are scanned one at a time so each raw payload is released before the next begins.
@@ -247,12 +264,15 @@ Additional runtime policies include:
   capped at 512 MiB. Unavailable macOS telemetry stays unknown; heap admission still applies.
   All empirical multipliers, diagnostic thresholds, cache bounds, and upstream spec constants are
   indexed in [`docs/contracts/empirical-constants.md`](docs/contracts/empirical-constants.md).
-- **Source-root guarding** (`assertLiteSourceRoot`): refuses any path containing a `.cchistory`
+- **Source-root guarding and unreadable-source isolation** (`assertLiteSourceRoot`, `path-utils.ts`, `scan-orchestration.ts`): refuses any path containing a `.cchistory`
   segment, any `cchistory.sqlite`, any path overlapping `~/.cchistory`, and any Full bundle root
   (a directory holding both `manifest.json` and `payloads`). Explicit source roots, `--digest`
   inputs, and `--export-digest` outputs fail fast; auto-discovered supplemental roots that fail
   the guard are skipped individually with a `supplemental_root_skipped` warning audit so one bad
-  config path never aborts the rest of the scan.
+  config path never aborts the rest of the scan. During default multi-source discovery, a single
+  `EPERM`/`EACCES` source root is recorded as `sync_status: "error"` with a `source_permission_denied`
+  audit (`read_status.status: "partial"`) while sibling readable sources continue; if every
+  explicitly requested `--source`/`--source-root` is unreadable, the scan fails loudly.
 - **Multi-root deduplication and digest I/O** (`usage-digest-io.ts`, `live-runtime/src/index.ts`):
   repeatable `--source-root <slot>=<path>` overrides scan rotated archive directories in one
   pass and deduplicate overlapping native sessions before snapshot materialization. Optional
@@ -303,8 +323,15 @@ of potentially changing positional IDs. An anchor is checked only within the req
 target. A continuation cursor still binds the whole ordered target to its revision.
 Canonical `conversation-evidence.ts` owns evidence ordering, content-bound cursors, bounded
 Unicode text pages and conversation search with delegated hits grouped under their parent.
-Messages retain the child session and turn IDs. Visible assistant messages without
-a canonical user turn retain a message ID and explicit null turn ID; no turn is invented. `read-status.ts` summarizes observed losses,
+Messages retain the child session and turn IDs. Visible assistant messages and subagent
+`delegated_instruction` records without a canonical user turn retain a message ID and explicit
+null turn ID; no turn is invented. Turn-less sessions also retain `unbound_tool_calls` when full
+context is requested (`show session --full`), and default `--json` responses omit bulk
+`diagnostics.sources` and `diagnostics.loss_audits` while preserving `read_status`,
+`projection_issues`, `diagnostics.format_drift`, and non-zero `diagnostics.directory_scope`
+(SQL `query-result/v3` keeps its `diagnostics` wrapper with a stratified representative sample of
+at most 20 `loss_audits` plus `loss_audits_truncated` / `loss_audits_total`; `--diagnostics`
+restores full uncapped diagnostics and emits structured stderr JSONL). `read-status.ts` summarizes observed losses,
 unknown directory attribution, projection issues and intentionally limited reads. SQL coverage
 still describes execution on a snapshot; it does not certify native-source completeness.
 These are additive agent operations; the legacy authored search and detail output remain.

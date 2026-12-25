@@ -257,7 +257,8 @@
               "role": {
                 "enum": [
                   "user",
-                  "assistant"
+                  "assistant",
+                  "delegated_instruction"
                 ]
               },
               "start": {

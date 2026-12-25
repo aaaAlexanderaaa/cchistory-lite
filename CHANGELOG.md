@@ -7,6 +7,35 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Read-only Antigravity `conversation_summaries.db` pre-indexing (`packages/source-adapters/src/platforms/antigravity/summary-index.ts`) with bidirectional `parent_conversation_id` family closure, multi-store identity handling, unindexed `.db` lightweight header probing, and `max(summary, db, wal)` time-window pruning to accelerate `--dir`, `--since`, and targeted session scans without creating any store.
+- Delegated subagent observability on `show session` (`--full`, `--json`, and Markdown export) without fabricating `UserTurn`s: added `ConversationEvidenceRole = "delegated_instruction"`, Antigravity SQLite `step_type = 101` (`agent_message`) extraction, and `unbound_tool_calls` for turn-less sessions (`turn_count: 0`, `turn_id: null`).
+- High-frequency CLI ergonomics: `ls --since <window>` (for `projects`, `sessions`, `families`), `show` compatibility with `--dir` / `--no-dir`, and `export --dir <path>` / `--session <ref>` (with targeted exact-ID fast path).
+- Stratified representative `loss_audits` capping (`<=20`, prioritizing `error > warning > info` across `(source_id, diagnostic_code, loss_kind)`) with optional `loss_audits_truncated` and `loss_audits_total` in `cchistory-lite-query-result/v3`.
+- Double-verified time-window pruning for packed Codex `.jsonl.zst` rollouts (`packages/source-adapters/src/platforms/codex/state-index.ts`) using read-only `state_*.sqlite` `threads.updated_at` paired with OS `mtime` (failing open whenever any state DB is unreadable or outside the Codex home).
+
+### Changed
+
+- Default `--json` outputs (`cchistory-lite/v2`, `cchistory-lite-canonical/v1`, `cchistory-lite-query-result/v2`) now omit bulk `diagnostics.sources` and `diagnostics.loss_audits` while preserving `read`, `read_status`, `projection_issues`, `diagnostics.format_drift`, and non-zero `diagnostics.directory_scope`; pass `--diagnostics` to include full uncapped diagnostics.
+- `--limit-files <n>` now selects the newest `n` files by descending `max(mtime, wal.mtime)` and deprioritizes Antigravity `conversation_summaries.db` below session files.
+- Renamed `stats --json` usage diagnostics payload field from `diagnostics` to `usage_diagnostics` so it never collides with scan diagnostics, and capped default `usage_diagnostics` (and nested `breakdown.diagnostics`) arrays to top-5 previews with `*_total` counters and `truncated: true` (`--diagnostics` / `--json=canonical` expand `usage_diagnostics` in full; `--anomalies` and `--by family|tool` emit full top-level arrays).
+- Suppressed plain-text `Scan guard warning` lines on `stderr` in `--json` mode unless `--diagnostics` is passed (which emits structured `cchistory-lite-diagnostic/v1` JSONL).
+- Antigravity SQLite seed extraction (`antigravity/sqlite.ts`) now skips fetching multi-MB `step_payload` blobs inside SQLite for `step_type = 132` tool calls and non-subagent empty-system lifecycle steps (with lazy fallback when metadata lacks a tool call or fails to decode) and stops base64-encoding discarded lifecycle payloads into `rawJson`.
+
+### Fixed
+
+- Mapped `SessionReferenceNotFoundError` in CLI error handling to `code: "reference_not_found"` and exit code `2` (parity across exact-ID `--dir` mismatches on Codex and Antigravity).
+- Handled late-2026 Codex `response_item` subtypes (`additional_tools`, `configuration_update`, `compaction` preserving `context_compacted` boundaries without copying `encrypted_content`), `input_image` content items (without copying base64 data URIs), and `event_msg:raw_response_completed` lifecycle notifications without false-positive loss audits or token double-counting.
+
+- Removed three exact-probe bottlenecks on Antigravity stores (`!options.readBudget` guard in `scan-executor.ts`, single-session `.db`/transcript misclassified as multi-session containers in `probe-targets.ts`, and blanket Antigravity skip exemptions + unnecessary live language-server probing when disk SQLite resolves all targets).
+- Fixed `show session <id> --full --json` dropping `assistant_replies`; default non-`--full` JSON now emits `assistant_replies_omitted: true` instead of a misleading `assistant_replies: []`.
+- Decoded Antigravity SQLite `steps.status` (`3`/`5` done, `6`/`7` canceled/error) and `error_details` protobuf into paired `tool_result` records so Antigravity tool calls report real `success` / `error` status instead of staying `[pending]`.
+- Fixed cross-platform mixed batch `query --request` failing when `sessionRefs` spanned multiple platforms by scoping `target_session_refs` per platform and validating missing targets after cross-source merge (`SessionReferenceNotFoundError`).
+- Eliminated Antigravity false-positive `antigravity_unhandled_record` warnings from `step_type = 17` (`CHECKPOINT`) and empty `sqlite:trajectory_meta` / `sqlite:conversation_summaries[...]` metadata records, and downgraded non-loss `unanchored_generation` / `missing_step_timestamp` diagnostics to `info`.
+- Isolated single-source `EPERM` / `EACCES` permission errors during default multi-source discovery (`sync_status: "error"`, `source_permission_denied`, `read_status: "partial"`) while still failing loudly when every explicitly selected `--source` / `--source-root` is unreadable.
+- Handled `EPIPE` on `stdout` / `stderr` so piping CLI output to `head` or similar tools exits cleanly with code `0`.
+
 ## [0.10.1] - 2026-12-15
 
 ### Added

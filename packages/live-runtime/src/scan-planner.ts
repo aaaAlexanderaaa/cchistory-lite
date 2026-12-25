@@ -44,6 +44,9 @@ export interface PreparedSourceScan {
   groups?: readonly LogicalSessionScanGroup[];
   fallbackFiles?: readonly string[];
   prunedFiles?: readonly string[];
+  allowedSummarySessionIds?: readonly string[];
+  excludeAntigravityCascadeIds?: readonly string[];
+  unreadableRoots?: ReadonlyArray<{ path: string; code: string; reason: string }>;
   skippedSupplementalRoots?: ReadonlyArray<{ path: string; reason: string }>;
 }
 
@@ -70,11 +73,15 @@ export function buildProbeOptions(
   targetSessionRefs: readonly string[] | undefined = options.sessionRefs,
 ) {
   const effectiveHomeDir = options.homeDir ?? os.homedir();
+  const scopedTargetRefs = targetSessionRefs?.filter(
+    (ref) => !ref.startsWith("sess:") || ref.startsWith(`sess:${source.platform}:`),
+  );
   return {
     source_ids: [source.id],
     retain_raw_records: false,
     read_budget: options.readBudget,
-    target_session_refs: targetSessionRefs,
+    target_session_refs: scopedTargetRefs,
+    allow_missing_target_sessions: true,
     limit_files_per_source: options.limitFiles,
     safe_mode: options.safeMode,
     discovery_context: {
@@ -144,15 +151,19 @@ export async function prepareSourceScan(
   let discoveredPrimaryFiles: number;
   let groups: readonly LogicalSessionScanGroup[] | undefined;
   const selectionEvidence = new Set<SourceFileReadPlan>();
+  let unreadableRoots: ReadonlyArray<{ path: string; code: string; reason: string }> | undefined;
   let skippedSupplementalRoots: ReadonlyArray<{ path: string; reason: string }> | undefined;
   let prunedFiles: readonly string[] | undefined;
+  let allowedSummarySessionIds: readonly string[] | undefined;
+  let excludeAntigravityCascadeIds: readonly string[] | undefined;
   const allowTimeWindowPrune =
     options.activityAfterMs !== undefined &&
     Number.isFinite(options.activityAfterMs) &&
     !options.sample &&
     !options.sessionRefs?.length;
   if (adapter?.projectionBoundary === "logical_session") {
-    ({ files, groups, discoveredPrimaryFiles, skippedSupplementalRoots } = await prepareLogicalSessionGroups(
+    let fileSessionKeys: ReadonlyMap<string, string> | undefined;
+    ({ files, groups, fileSessionKeys, discoveredPrimaryFiles, unreadableRoots, skippedSupplementalRoots } = await prepareLogicalSessionGroups(
       source,
       options,
       adapters,
@@ -172,6 +183,7 @@ export async function prepareSourceScan(
         activityAfterMs: options.activityAfterMs!,
         safeMode: options.safeMode ?? false,
         sourceAdapters: adapters,
+        fileSessionKeys,
       });
       if (pruned.prunedFiles.length > 0) {
         selectionEvidence.add(
@@ -190,26 +202,97 @@ export async function prepareSourceScan(
       buildListSourceFilesOptions(source, options),
     );
     files = inventory.files;
+    unreadableRoots = inventory.unreadable_roots;
     skippedSupplementalRoots = inventory.skipped_supplemental_roots;
     discoveredPrimaryFiles = files.length;
-    if (options.directoryScope) {
-      files = files.filter((file) => sourceFileMayBeInDirectoryScope(adapters, source, file, options.directoryScope!));
-    }
-    if (options.sample) files = await selectSampleSourceFiles(source, files, options.sample.perSource, adapters);
-    if (allowTimeWindowPrune && files.length > 0) {
-      const pruned = await pruneSourceFilesByTimeWindow({
-        source,
-        files,
-        activityAfterMs: options.activityAfterMs!,
-        safeMode: options.safeMode ?? false,
-        sourceAdapters: adapters,
-      });
-      if (pruned.prunedFiles.length > 0) {
-        selectionEvidence.add(
-          await adapters.createSourceFileReadPlan(source, pruned.prunedFiles, options.safeMode ?? false),
-        );
-        prunedFiles = pruned.prunedFiles;
-        files = pruned.retainedFiles;
+    if (source.platform === "antigravity") {
+      const requestedSessionRefs = options.sessionRefs?.filter((ref) => ref.trim().length > 0);
+      const contextTargetRef =
+        !requestedSessionRefs?.length && options.contextTarget?.kind === "session"
+          ? options.contextTarget.ref
+          : undefined;
+      const needsSummaryNarrowing = Boolean(
+        (options.sample && options.directoryScope) ||
+          requestedSessionRefs?.length ||
+          contextTargetRef ||
+          options.directoryScope ||
+          allowTimeWindowPrune,
+      );
+      if (!needsSummaryNarrowing) {
+        excludeAntigravityCascadeIds = adapters.collectAntigravityDiskConversationIds(files);
+        if (options.sample) {
+          const nonSummaryFiles = files.filter((filePath) => !adapters.isAntigravitySummaryDatabase(filePath));
+          const sampleCandidates = nonSummaryFiles.length > 0 ? nonSummaryFiles : files;
+          files = await selectSampleSourceFiles(source, sampleCandidates, options.sample.perSource, adapters);
+        }
+      } else {
+        const summaryIndex = adapters.inspectAntigravitySummaryIndex(files);
+        if (summaryIndex) {
+          excludeAntigravityCascadeIds = summaryIndex.allDiskConversationIds;
+          if (options.sample) {
+            if (options.directoryScope) {
+              const scoped = await adapters.selectAntigravityPlanFiles({
+                files,
+                index: summaryIndex,
+                directoryScope: options.directoryScope,
+              });
+              if (scoped) {
+                files = scoped.selectedFiles;
+                allowedSummarySessionIds = scoped.allowedSummarySessionIds;
+              }
+            }
+            const nonSummaryFiles = files.filter((filePath) => !adapters.isAntigravitySummaryDatabase(filePath));
+            const sampleCandidates = nonSummaryFiles.length > 0 ? nonSummaryFiles : files;
+            files = await selectSampleSourceFiles(source, sampleCandidates, options.sample.perSource, adapters);
+          } else {
+            const antigravityPlan = await adapters.selectAntigravityPlanFiles({
+              files,
+              index: summaryIndex,
+              sessionRefs: requestedSessionRefs?.length ? requestedSessionRefs : undefined,
+              contextTargetRef,
+              directoryScope: options.directoryScope,
+              activityAfterMs: allowTimeWindowPrune ? options.activityAfterMs : undefined,
+            });
+            if (antigravityPlan) {
+              files = antigravityPlan.selectedFiles;
+              allowedSummarySessionIds = antigravityPlan.allowedSummarySessionIds;
+              if (antigravityPlan.prunedByTimeWindow && antigravityPlan.prunedFiles.length > 0) {
+                selectionEvidence.add(
+                  await adapters.createSourceFileReadPlan(source, antigravityPlan.prunedFiles, options.safeMode ?? false),
+                );
+                prunedFiles = antigravityPlan.prunedFiles;
+              }
+            }
+          }
+        } else {
+          excludeAntigravityCascadeIds = adapters.collectAntigravityDiskConversationIds(files);
+          if (options.sample) {
+            const nonSummaryFiles = files.filter((filePath) => !adapters.isAntigravitySummaryDatabase(filePath));
+            const sampleCandidates = nonSummaryFiles.length > 0 ? nonSummaryFiles : files;
+            files = await selectSampleSourceFiles(source, sampleCandidates, options.sample.perSource, adapters);
+          }
+        }
+      }
+    } else {
+      if (options.directoryScope) {
+        files = files.filter((file) => sourceFileMayBeInDirectoryScope(adapters, source, file, options.directoryScope!));
+      }
+      if (options.sample) files = await selectSampleSourceFiles(source, files, options.sample.perSource, adapters);
+      if (allowTimeWindowPrune && files.length > 0) {
+        const pruned = await pruneSourceFilesByTimeWindow({
+          source,
+          files,
+          activityAfterMs: options.activityAfterMs!,
+          safeMode: options.safeMode ?? false,
+          sourceAdapters: adapters,
+        });
+        if (pruned.prunedFiles.length > 0) {
+          selectionEvidence.add(
+            await adapters.createSourceFileReadPlan(source, pruned.prunedFiles, options.safeMode ?? false),
+          );
+          prunedFiles = pruned.prunedFiles;
+          files = pruned.retainedFiles;
+        }
       }
     }
   }
@@ -217,8 +300,12 @@ export async function prepareSourceScan(
   const readPlan = await adapters.createSourceFileReadPlan(source, selectedFiles, options.safeMode ?? false);
   // Some source-level identity lookups read whole JSON files. Budget all their
   // candidates before doing that work; retain the probe's existing targeting rule.
+  // Antigravity is narrowed above via conversation_summaries.db when present, and
+  // falls back to whole-source scanning when no summary index exists so parent/child
+  // relationships in small fixtures stay intact.
   const selectSessionFiles =
     adapter?.projectionBoundary !== "logical_session" &&
+    source.platform !== "antigravity" &&
     !options.directoryScope &&
     !options.sample &&
     Boolean(options.sessionRefs?.length);
@@ -230,6 +317,9 @@ export async function prepareSourceScan(
     groups,
     fallbackFiles: groups ? files : undefined,
     ...(prunedFiles ? { prunedFiles } : {}),
+    ...(allowedSummarySessionIds !== undefined ? { allowedSummarySessionIds } : {}),
+    ...(excludeAntigravityCascadeIds !== undefined ? { excludeAntigravityCascadeIds } : {}),
+    ...(unreadableRoots?.length ? { unreadableRoots } : {}),
     skippedSupplementalRoots,
   };
 }
@@ -294,7 +384,9 @@ async function prepareLogicalSessionGroups(
 ): Promise<{
   files: readonly string[];
   groups?: readonly LogicalSessionScanGroup[];
+  fileSessionKeys?: ReadonlyMap<string, string>;
   discoveredPrimaryFiles: number;
+  unreadableRoots?: ReadonlyArray<{ path: string; code: string; reason: string }>;
   skippedSupplementalRoots?: ReadonlyArray<{ path: string; reason: string }>;
 }> {
   const inventory = await sourceAdapters.inspectSourceFileInventory(
@@ -304,6 +396,7 @@ async function prepareLogicalSessionGroups(
     buildListSourceFilesOptions(source, options),
   );
   const listedFiles = inventory.files;
+  const unreadableRoots = inventory.unreadable_roots;
   const skippedSupplementalRoots = inventory.skipped_supplemental_roots;
   let files = options.directoryScope
     ? listedFiles.filter((filePath) =>
@@ -322,7 +415,7 @@ async function prepareLogicalSessionGroups(
     files = await selectSampleSourceFiles(source, files, options.sample.perSource, sourceAdapters);
   }
   if (files.length === 0) {
-    return { files: [], discoveredPrimaryFiles: listedFiles.length, skippedSupplementalRoots };
+    return { files: [], discoveredPrimaryFiles: listedFiles.length, unreadableRoots, skippedSupplementalRoots };
   }
 
   const filesByGroup = new Map<
@@ -337,6 +430,7 @@ async function prepareLogicalSessionGroups(
   >();
   const requestedSessionRefs = options.sessionRefs?.filter((ref) => ref.trim().length > 0) ?? [];
   const inspectedFiles = await inspectGroupFiles(files, Boolean(options.directoryScope || requestedSessionRefs.length > 0));
+  const fileSessionKeys = new Map<string, string>();
   // Isolate files whose session key could not be read cheaply (oversized line 1
   // or transient read error) into singleton groups instead of discarding grouping
   // for the entire source. If a parsed session id later collides with a known
@@ -353,6 +447,7 @@ async function prepareLogicalSessionGroups(
       continue;
     }
     const key = metadata.sessionKey;
+    fileSessionKeys.set(filePath, key);
     const group = filesByGroup.get(key);
     if (group) {
       group.files.push(filePath);
@@ -459,8 +554,8 @@ async function prepareLogicalSessionGroups(
   }));
 
   if (selectedGroupFiles.length === 0) {
-    return { files: [], discoveredPrimaryFiles: listedFiles.length, skippedSupplementalRoots };
+    return { files: [], discoveredPrimaryFiles: listedFiles.length, unreadableRoots, skippedSupplementalRoots };
   }
 
-  return { files, groups: selectedGroupFiles, discoveredPrimaryFiles: listedFiles.length, skippedSupplementalRoots };
+  return { files, groups: selectedGroupFiles, fileSessionKeys, discoveredPrimaryFiles: listedFiles.length, unreadableRoots, skippedSupplementalRoots };
 }

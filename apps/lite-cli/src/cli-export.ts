@@ -7,9 +7,9 @@
 import { lstat, open, realpath, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { resolveLiteSources, type LiveHistorySnapshot } from "@cchistory/live-runtime";
-import { value } from "./cli-args.js";
-import { reportProjectionIssues } from "./cli-terminal.js";
+import { LiveHistorySnapshot, resolveLiteSources } from "@cchistory/live-runtime";
+import { resolveDirectoryScope, value, values } from "./cli-args.js";
+import { reportProjectionIssues, requireSession } from "./cli-terminal.js";
 import {
   EXPORT_SCHEMA,
   UsageError,
@@ -19,17 +19,23 @@ import {
 } from "./cli-types.js";
 
 export async function runExport(parsed: ParsedArgs, snapshot: LiveHistorySnapshot, io: LiteCliIo): Promise<void> {
-  reportProjectionIssues(snapshot, io);
   const format = value(parsed, "format") ?? "jsonl";
   if (format !== "jsonl" && format !== "json" && format !== "markdown") {
     throw new UsageError(`export format must be jsonl, json, or markdown; received ${JSON.stringify(format)}.`);
   }
+  const directoryScope = resolveDirectoryScope(parsed, io);
+  const sessionRefs = values(parsed, "session");
+  const exportSnapshot =
+    sessionRefs.length > 0 || directoryScope
+      ? filterExportSnapshot(snapshot, { sessionRefs, directoryScope })
+      : snapshot;
+  reportProjectionIssues(exportSnapshot, io);
   const destination = value(parsed, "out") ?? "-";
   if (destination === "-") {
     if (format === "jsonl") {
-      for (const row of iterateJsonlRows(snapshot)) io.stdout(`${JSON.stringify(row)}\n`);
+      for (const row of iterateJsonlRows(exportSnapshot)) io.stdout(`${JSON.stringify(row)}\n`);
     } else {
-      io.stdout(formatExport(snapshot, format));
+      io.stdout(formatExport(exportSnapshot, format));
     }
     return;
   }
@@ -38,16 +44,40 @@ export async function runExport(parsed: ParsedArgs, snapshot: LiveHistorySnapsho
   if (format === "jsonl") {
     const handle = await open(outputPath, "w");
     try {
-      for (const row of iterateJsonlRows(snapshot)) {
+      for (const row of iterateJsonlRows(exportSnapshot)) {
         await handle.write(`${JSON.stringify(row)}\n`);
       }
     } finally {
       await handle.close();
     }
   } else {
-    await writeFile(outputPath, formatExport(snapshot, format), "utf8");
+    await writeFile(outputPath, formatExport(exportSnapshot, format), "utf8");
   }
   io.stdout(`Wrote one-way ${format} export to ${outputPath}\n`);
+}
+
+function filterExportSnapshot(
+  snapshot: LiveHistorySnapshot,
+  filters: { sessionRefs: readonly string[]; directoryScope?: string },
+): LiveHistorySnapshot {
+  const scopedSessionIds = filters.directoryScope
+    ? new Set(snapshot.listResolvedSessions({ directoryScope: filters.directoryScope }).map((session) => session.id))
+    : undefined;
+  const selectedSessionIds = new Set<string>();
+  if (filters.sessionRefs.length > 0) {
+    for (const ref of filters.sessionRefs) {
+      const session = requireSession(snapshot, ref);
+      if (scopedSessionIds && !scopedSessionIds.has(session.id)) {
+        throw new UsageError(`Session not found in directory scope: ${ref}.`, "reference_not_found");
+      }
+      selectedSessionIds.add(session.id);
+    }
+  } else if (scopedSessionIds) {
+    for (const id of scopedSessionIds) selectedSessionIds.add(id);
+  }
+  return snapshot.subsetBySessions(selectedSessionIds, {
+    includeDelegatedChildren: filters.sessionRefs.length === 0 && Boolean(filters.directoryScope),
+  });
 }
 
 export async function assertSafeExportDestination(
@@ -181,7 +211,13 @@ function formatExport(snapshot: LiveHistorySnapshot, format: "json" | "markdown"
         }
       } else {
         for (const msg of sessionEvidence) {
-          lines.push(`#### ${msg.created_at} · ${msg.role === "user" ? "User" : "Assistant"}`, "", msg.text, "");
+          const roleLabel =
+            msg.role === "delegated_instruction"
+              ? "Delegated instruction"
+              : msg.role === "user"
+                ? "User"
+                : "Assistant";
+          lines.push(`#### ${msg.created_at} · ${roleLabel}`, "", msg.text, "");
         }
       }
     }

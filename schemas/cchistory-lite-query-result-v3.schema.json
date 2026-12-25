@@ -209,6 +209,13 @@
         "loss_audits": {
           "type": "array"
         },
+        "loss_audits_truncated": {
+          "type": "boolean"
+        },
+        "loss_audits_total": {
+          "type": "integer",
+          "minimum": 0
+        },
         "directory_scope": {
           "type": [
             "object",

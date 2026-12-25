@@ -265,7 +265,11 @@ export function auditProjectionConsistency(input: ProjectionAuditInput): Project
     evidenceIds.add(key);
     if (!sessionIds.has(message.session_id)) issues.push({ code: "missing-session", entity: "evidence", id: message.message_id, detail: "conversation evidence points at a missing session" });
     const turn = message.turn_id === null ? undefined : turnsById.get(message.turn_id);
-    if (message.turn_id === null ? message.role !== "assistant" : !turn || turn.session_id !== message.session_id) issues.push({ code: "evidence-turn-mismatch", entity: "evidence", id: message.message_id,
+    if (
+      message.turn_id === null
+        ? message.role !== "assistant" && message.role !== "delegated_instruction"
+        : !turn || turn.session_id !== message.session_id
+    ) issues.push({ code: "evidence-turn-mismatch", entity: "evidence", id: message.message_id,
       detail: "conversation evidence must resolve to its own turn and session" });
   }
   return issues;

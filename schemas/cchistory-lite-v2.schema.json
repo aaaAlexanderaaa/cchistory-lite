@@ -105,6 +105,7 @@
         "format_drift": { "type": "array", "items": { "$ref": "#/$defs/formatDriftWarning" } }
       }
     },
+    "usage_diagnostics": { "type": "object" },
     "host_id": { "$ref": "#/$defs/nullableString" },
     "sources": { "type": "array", "items": { "$ref": "#/$defs/source" } },
     "projects": { "type": "array", "items": { "$ref": "#/$defs/project" } },

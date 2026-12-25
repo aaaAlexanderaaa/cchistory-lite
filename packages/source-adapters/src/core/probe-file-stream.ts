@@ -311,6 +311,7 @@ export async function* streamSingleFileInputs(
               options.read_budget,
               options.retain_raw_records !== false,
               supplementalOptions,
+              options.allowed_summary_session_ids,
             )
           : capturedBlobIsStreaming(capturedBlob)
             ? await processStreamingJsonlBlob(source, sourceFormatProfile, filePath, capturedBlob, options)
@@ -329,6 +330,7 @@ export async function* streamSingleFileInputs(
                     count,
                     count_unit: "sessions",
                   }),
+                options.allowed_summary_session_ids,
               )
         : []);
     const sessionsById = new Map<string, SessionBuildInput>();

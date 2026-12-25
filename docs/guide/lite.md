@@ -98,13 +98,13 @@ roots before probing them.
 
 ```text
 sources
-ls [projects|sessions|families|sources] [--limit <n>|--all] [--with-git] [--envelope --host-id <name>] [--dir <path>]
+ls [projects|sessions|families|sources] [--since <window>] [--limit <n>|--all] [--with-git] [--envelope --host-id <name>] [--dir <path>]
 latest [sessions|turns] [N] [--dir <path>]
 sample [N] [--dir <path>] [--no-dir]
 tree [projects|project <ref>|session <ref>] [--dir <path>]
 search <query> [--content conversation|prompts] [--prompts-only] [--group-by session|message]
        [--project <ref>] [--source <ref>] [--dir <path>] [--no-dir] [--limit <n>] [--offset <n>]
-show project|session|turn|source <ref> [--full] [--compact]
+show project|session|turn|source <ref> [--full] [--compact] [--dir <path>] [--no-dir]
 stats [--by source|project|model|host|role|session|family|tool|turn|hour|hour_of_day|day|week|month[,...]]
       [--project <ref>] [--session <ref>] [--model <pattern>] [--host <id>] [--role <role>] [--anomalies]
       [--since <window>] [--start <time>] [--end <time>] [--from <time>] [--to <time>] [--tz <zone>]
@@ -125,7 +125,7 @@ merge-projects <file1.json> <file2.json> [...] [--json] [--envelope --host-id <n
 query --request <file|-> | --sql <text> | --sql-file <file|-> [--params <JSON-array>] [--complete]
       [--dir <path>] [--no-dir]
 shell [--dir <path>] [--no-dir] [--idle-timeout <seconds>]
-export --format jsonl|json|markdown [--out <file>|-]
+export --format jsonl|json|markdown [--dir <path>] [--no-dir] [--session <ref>] [--out <file>|-]
 tui [--dir <path>] [--no-dir] [--stats] [--calendar] [--since <window>] [--start <time>] [--end <time>]
     [--digest <file|dir>] [--no-local] [--host <id>] [--role <role>]
     [--calendar-by <mode>] [--calendar-metric <metric>] [--calendar-fill stipple|scaled|full]
@@ -137,7 +137,10 @@ agent [skill|guide]
 ```
 
 Use `--json` for compact `cchistory-lite/v2` read output, or
-`--json=canonical` for full `cchistory-lite-canonical/v1` evidence. Each one-shot
+`--json=canonical` for full `cchistory-lite-canonical/v1` evidence. By default `--json`
+omits bulk `diagnostics.sources` and `diagnostics.loss_audits` (SQL `v3` caps `loss_audits`
+to at most 20 stratified representatives); pass `--diagnostics` to include full `diagnostics`
+on stdout and structured diagnostic events on stderr. Each one-shot
 history command performs a fresh canonical scan (sources is metadata-only unless --complete); use `query` to batch agent reads into
 one scan, `shell` to keep one directory-scoped snapshot in memory, or the TUI
 to amortize a scan across interactive browsing. `--json`, `query`, `shell`, and the
@@ -164,7 +167,12 @@ per session.
 `show turn <ref>` wraps and displays the complete assistant replies by default
 together with the session's `Resume` command and tool call statuses (`--compact`
 switches back to single-line reply previews). `show session <ref> --full` prints
-every turn's complete prompt, assistant replies, and tool calls in order.
+every turn's complete prompt, assistant replies, and tool calls in order (and with
+`--json`, returns full `assistant_replies`, `tool_summaries`, plus unanchored
+`messages` and `tool_summaries` on turn-less delegated subagent sessions).
+`show` accepts optional `--dir <path>` to restrict lookup to one directory; `ls`
+accepts `--since <window>` to filter by recent activity; `export` accepts `--dir <path>`
+and repeatable `--session <ref>` to export a consistent subset.
 
 `stats` defaults to whole-machine scope (`--dir` narrows to one directory). Time
 windows use `--start <time>` and `--end <time>` (existing `--from` and `--to`
@@ -184,7 +192,7 @@ call count, a gap-filled time trend sparkline, a 24-hour `00–23` clock activit
 strip, and max-normalized 1/8th-block comparison bars with share `%` and cache-hit
 rates in rollup tables (adapting to terminal width and degrading cleanly under
 `NO_COLOR=1` or non-TTY output). JSON `stats` responses include additive
-`efficiency`, `quota_pace`, `calendar` (when `--calendar` is requested), and
+`efficiency`, `quota_pace`, `usage_diagnostics` (capped to top-5 preview entries per array with `*_total` counts by default; pass `--diagnostics` or `--json=canonical` to expand `usage_diagnostics` in full, or `--anomalies` / `--by family|tool` for full top-level arrays), `calendar` (when `--calendar` is requested), and
 `digest_merge` (when digests are loaded) fields.
 
 For multi-host reviews and rotated archive backups, `stats --export-digest`

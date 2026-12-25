@@ -154,8 +154,13 @@ error lines on stdout and leave the shell available for subsequent commands.
 - **Find an answer, then read**: in shell, send
   `{"kind":"search","query":"<q>","content":"conversation"}` and then
   `{"kind":"read","turn_ref":"<turn_id>"}`. If the hit has a null turn ID,
-  read `matched_session_id` with `session_ref`. Legacy `show session --json`
-  omits reply bodies; bounded reads return both questions and answers.
+  read `matched_session_id` with `session_ref`. Default `show session --json`
+  omits reply bodies (`assistant_replies_omitted: true`); pass `--full` for
+  complete replies, tool summaries, and turn-less delegated subagent messages,
+  or prefer `read` for bounded agent output. Default `--json` omits bulk
+  `diagnostics.sources` and `diagnostics.loss_audits` (SQL `v3` returns a
+  stratified sample of at most 20 `loss_audits`); pass `--diagnostics` for full
+  diagnostics and structured stderr JSONL.
 - **Export a share-safe annual/audit report**: run `cchistory-lite report [output.html]`
   (default 365-day Chinese report; pass `--lang en`, `--all-time`, `--start`/`--end`,
   `--with-inventory`, `--anonymize`, or `--digest <dir> --no-local`) for a single-file offline HTML

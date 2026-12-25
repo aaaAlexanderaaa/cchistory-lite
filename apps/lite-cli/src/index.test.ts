@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { access, cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { PassThrough } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
@@ -1671,13 +1673,22 @@ test("Lite CLI warns on large aggregate estimates while returning readable histo
     } }),
   });
   const sourceArgs = ["--source-root", `codex=${codexRoot}`, "--source", "codex", "--safe"];
-  for (const args of [["sources", "--complete"], ["sources", "--complete", "--json"], ["sample", "1", "--no-dir"]]) {
+  for (const args of [["sources", "--complete"], ["sample", "1", "--no-dir"]]) {
     const captured = ioForScan();
     assert.equal(await runLiteCli([...args, ...sourceArgs], captured.io), 0, captured.stderr.join(""));
     assert.ok(captured.stdout.join("").length > 0);
     assert.match(captured.stderr.join(""), /Scan guard warning:.*proceeding/);
     assert.doesNotMatch(captured.stderr.join(""), /Refusing to scan/);
   }
+  const jsonClean = ioForScan();
+  assert.equal(await runLiteCli(["sources", "--complete", "--json", ...sourceArgs], jsonClean.io), 0, jsonClean.stderr.join(""));
+  assert.equal(jsonClean.stderr.join(""), "");
+  assert.equal((JSON.parse(jsonClean.stdout.join("")) as { kind: string }).kind, "sources");
+
+  const jsonDiag = ioForScan();
+  assert.equal(await runLiteCli(["sources", "--complete", "--json", "--diagnostics", ...sourceArgs], jsonDiag.io), 0);
+  const diagLines = jsonDiag.stderr.join("").trim().split("\n").map(line => JSON.parse(line) as { kind?: string; decision?: string });
+  assert.ok(diagLines.some(entry => entry.kind === "budget" && entry.decision === "preflight_warning"));
 });
 
 test("Lite CLI maps scan guard refusals and aborts to exit 1 with distinct structured codes", async () => {
@@ -1747,29 +1758,39 @@ test("Lite CLI maps scan guard refusals and aborts to exit 1 with distinct struc
   }
 });
 
-test("Lite CLI prints a one-line scan guard warning on stderr and proceeds", async () => {
+test("Lite CLI prints a one-line scan guard warning on stderr in human mode and keeps JSON stderr clean without --diagnostics", async () => {
   const tempHome = await mkdtemp(path.join(os.tmpdir(), "cchistory-lite-guard-warn-"));
   try {
-    const warned = captureIo(tempHome, undefined, {
-      scan: async (options: ScanLiteHistoryOptions) => {
-        options.onScanGuardEvent?.({
-          type: "warn",
-          assessment: {
-            status: "warn",
-            profile: "light",
-            estimatedBytes: 600,
-            availableBytes: 1000,
-            scannedBytes: 150,
-            detail: "synthetic",
-          },
-        });
-        return getCodexSnapshot();
-      },
-    });
-    assert.equal(await runLiteCli(["sources", "--complete", "--json"], warned.io), 0);
-    assert.match(warned.stderr.join(""), /Scan guard warning/);
-    assert.doesNotMatch(warned.stderr.join(""), /CCHISTORY_SCAN_GUARD=0/);
-    assert.equal((JSON.parse(warned.stdout.join("")) as { kind: string }).kind, "sources");
+    const makeWarnScan = () => async (options: ScanLiteHistoryOptions) => {
+      options.onScanGuardEvent?.({
+        type: "warn",
+        assessment: {
+          status: "warn",
+          profile: "light",
+          estimatedBytes: 600,
+          availableBytes: 1000,
+          scannedBytes: 150,
+          detail: "synthetic",
+        },
+      });
+      return getCodexSnapshot();
+    };
+    const humanWarned = captureIo(tempHome, undefined, { scan: makeWarnScan() });
+    assert.equal(await runLiteCli(["sources", "--complete"], humanWarned.io), 0);
+    assert.match(humanWarned.stderr.join(""), /Scan guard warning/);
+    assert.doesNotMatch(humanWarned.stderr.join(""), /CCHISTORY_SCAN_GUARD=0/);
+
+    const jsonClean = captureIo(tempHome, undefined, { scan: makeWarnScan() });
+    assert.equal(await runLiteCli(["sources", "--complete", "--json"], jsonClean.io), 0);
+    assert.equal(jsonClean.stderr.join(""), "");
+    assert.equal((JSON.parse(jsonClean.stdout.join("")) as { kind: string }).kind, "sources");
+
+    const jsonDiag = captureIo(tempHome, undefined, { scan: makeWarnScan() });
+    assert.equal(await runLiteCli(["sources", "--complete", "--json", "--diagnostics"], jsonDiag.io), 0);
+    const diagEvent = JSON.parse(jsonDiag.stderr.join("").trim()) as { schema?: string; kind?: string; decision?: string };
+    assert.equal(diagEvent.schema, "cchistory-lite-diagnostic/v1");
+    assert.equal(diagEvent.kind, "budget");
+    assert.equal(diagEvent.decision, "preflight_warning");
   } finally {
     await rm(tempHome, { recursive: true, force: true });
   }
@@ -2089,6 +2110,9 @@ test("Lite CLI agent contract flags match the parser in both directions", async 
       if (name === "ls" && ["--with-git", "--envelope", "--host-id"].includes(flag)) {
         argv = ["ls", "projects", ...flagArgs(flag)];
       }
+      if (name === "show" && flag === "--dir") {
+        argv = ["show", ...tail, "--dir", session.working_directory ?? repoRoot];
+      }
       if (name === "stats" && flag === "--no-local") {
         argv = ["stats", "--digest", tempDigestFile, "--no-local"];
       }
@@ -2200,6 +2224,568 @@ test("Lite CLI dead-end flags and unknown adapters teach the next command", asyn
   assert.match(unknown.stderr.join(""), /Registered slots:/);
   assert.match(unknown.stderr.join(""), /claude_code/);
   assert.match(unknown.stderr.join(""), /not a single project folder/);
+});
+
+test("Lite CLI show session --full --json returns replies and tools, non-full marks assistant_replies_omitted, and delegated subagents expose unanchored messages/tools", async () => {
+  const snapshot = await getCodexSnapshot();
+  const sessionWithReplies = snapshot
+    .listResolvedSessions()
+    .find((session) =>
+      snapshot.listSessionTurns(session.id).some((turn) => (snapshot.getTurnContext(turn.id)?.assistant_replies.length ?? 0) > 0),
+    );
+  assert.ok(sessionWithReplies);
+
+  const fullRun = captureIo(repoRoot, undefined, { scan: async () => snapshot });
+  assert.equal(await runLiteCli(["show", "session", sessionWithReplies.id, "--full", "--json"], fullRun.io), 0);
+  const fullPayload = JSON.parse(fullRun.stdout.join("")) as {
+    turns: Array<{ context?: { assistant_replies?: unknown[]; assistant_replies_omitted?: boolean } }>;
+    diagnostics?: unknown;
+  };
+  assert.ok(fullPayload.turns.some((t) => (t.context?.assistant_replies?.length ?? 0) > 0), "--full --json must return populated assistant_replies");
+  assert.equal(fullPayload.diagnostics, undefined, "default --json omits bulk diagnostics");
+
+  const compactRun = captureIo(repoRoot, undefined, { scan: async () => snapshot });
+  assert.equal(await runLiteCli(["show", "session", sessionWithReplies.id, "--json"], compactRun.io), 0);
+  const compactPayload = JSON.parse(compactRun.stdout.join("")) as {
+    turns: Array<{ context?: { assistant_replies?: unknown[]; assistant_replies_omitted?: boolean } }>;
+  };
+  assert.ok(
+    compactPayload.turns.some((t) => t.context?.assistant_replies_omitted === true && t.context.assistant_replies === undefined),
+    "default show session --json marks omitted replies instead of empty array",
+  );
+
+  // Antigravity turn-less delegated subagent shows Turns 0 + delegated_instruction + assistant + tool_summaries.
+  const agyFixture = path.join(repoRoot, "mock_data", "fixtures", "antigravity-sqlite");
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), "cchistory-cli-subagent-"));
+  try {
+    await cp(agyFixture, tempRoot, { recursive: true });
+    const fixtureCases = JSON.parse(await readFile(path.join(tempRoot, "cases.json"), "utf8")) as {
+      parent_id: string;
+      child_id: string;
+    };
+    const encodeVarint = (n: number): Buffer => {
+      const out: number[] = [];
+      let v = n;
+      while (v >= 0x80) { out.push((v & 0x7f) | 0x80); v >>>= 7; }
+      out.push(v);
+      return Buffer.from(out);
+    };
+    const lenField = (num: number, payload: Buffer | string): Buffer => {
+      const body = typeof payload === "string" ? Buffer.from(payload, "utf8") : payload;
+      return Buffer.concat([encodeVarint((num << 3) | 2), encodeVarint(body.length), body]);
+    };
+    const varintField = (num: number, val: number): Buffer =>
+      Buffer.concat([encodeVarint((num << 3) | 0), encodeVarint(val)]);
+    const tsField = (seconds: number): Buffer => varintField(1, seconds);
+
+    const childDb = new DatabaseSync(path.join(tempRoot, "conversations", `${fixtureCases.child_id}.db`));
+    try {
+      childDb.exec("ALTER TABLE steps ADD COLUMN status INTEGER; ALTER TABLE steps ADD COLUMN error_details BLOB");
+      childDb.exec("DELETE FROM steps; DELETE FROM gen_metadata");
+      const subMeta = Buffer.concat([lenField(5, fixtureCases.parent_id), lenField(8, lenField(1, "research")), varintField(17, 1)]);
+      childDb.prepare("UPDATE trajectory_metadata_blob SET data = ? WHERE id = 'main'").run(subMeta);
+      const delegatedPayload = lenField(114, Buffer.concat([lenField(3, "agent_message"), lenField(4, lenField(4, "Inspect delegated prompt."))]));
+      const toolMeta = Buffer.concat([
+        lenField(1, tsField(1_770_000_000)),
+        lenField(4, Buffer.concat([lenField(1, "sub-1"), lenField(2, "read_file"), lenField(3, '{"path":"README.md"}')])),
+      ]);
+      const replyPayload = lenField(20, lenField(8, "Delegated findings summary."));
+      const ins = childDb.prepare("INSERT INTO steps(idx, step_type, step_format, metadata, step_payload, status) VALUES (?, ?, 0, ?, ?, ?)");
+      ins.run(0, 101, lenField(1, tsField(1_769_999_990)), delegatedPayload, 3);
+      ins.run(1, 50, toolMeta, Buffer.alloc(0), 3);
+      ins.run(2, 15, lenField(1, tsField(1_770_000_010)), replyPayload, 3);
+    } finally {
+      childDb.close();
+    }
+
+    const subJson = captureIo(tempRoot);
+    assert.equal(
+      await runLiteCli(
+        ["show", "session", `sess:antigravity:${fixtureCases.child_id}`, "--full", "--json", "--source", "antigravity", "--source-root", `antigravity=${tempRoot}`, "--safe"],
+        subJson.io,
+      ),
+      0,
+      subJson.stderr.join(""),
+    );
+    const parsedSub = JSON.parse(subJson.stdout.join("")) as {
+      session: { turn_count: number };
+      projection_issues: unknown[];
+      messages?: Array<{ role: string; text: string }>;
+      tool_summaries?: Array<{ tool_name: string; status: string }>;
+    };
+    assert.equal(parsedSub.session.turn_count, 0);
+    assert.deepEqual(parsedSub.projection_issues, []);
+    assert.ok(parsedSub.messages?.some((m) => m.role === "delegated_instruction" && m.text.includes("Inspect delegated prompt.")));
+    assert.ok(parsedSub.messages?.some((m) => m.role === "assistant" && m.text.includes("Delegated findings summary.")));
+    assert.ok(parsedSub.tool_summaries?.some((t) => t.tool_name === "read_file" && t.status === "success"));
+
+    const subText = captureIo(tempRoot);
+    assert.equal(
+      await runLiteCli(
+        ["show", "session", `sess:antigravity:${fixtureCases.child_id}`, "--full", "--source", "antigravity", "--source-root", `antigravity=${tempRoot}`, "--safe"],
+        subText.io,
+      ),
+      0,
+    );
+    assert.match(subText.stdout.join(""), /Turns\s+0/);
+    assert.match(subText.stdout.join(""), /Delegated instruction/);
+    assert.match(subText.stdout.join(""), /Delegated findings summary\./);
+    assert.match(subText.stdout.join(""), /read_file \[success\]/);
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("Lite CLI --json slimming, --diagnostics opt-in, bounded stratified v3 loss_audits, and stats usage_diagnostics", async () => {
+  const base = await getCodexSnapshot();
+  // Synthesize 35 loss audits across multiple codes/severities to test v3 stratification.
+  const syntheticAudits = Array.from({ length: 35 }, (_, idx) => ({
+    id: `loss-${idx}`,
+    source_id: idx < 30 ? "src-a" : "src-b",
+    stage_run_id: "stage-1",
+    stage_kind: "extract_records" as const,
+    diagnostic_code: idx === 34 ? "critical_parse_error" : idx < 30 ? "noisy_warning" : "secondary_warning",
+    severity: (idx === 34 ? "error" : idx < 33 ? "warning" : "info") as "error" | "warning" | "info",
+    scope_ref: `rec-${idx}`,
+    loss_kind: "unknown_fragment" as const,
+    detail: `Synthetic audit ${idx}`,
+    created_at: "2026-08-01T00:00:00Z",
+  }));
+  const noisy = new LiveHistorySnapshot({ ...base.data, loss_audits: syntheticAudits });
+
+  // 1. v2 CLI command omits diagnostics by default and emits full diagnostics with --diagnostics.
+  const slim = captureIo(repoRoot, undefined, { scan: async () => noisy });
+  assert.equal(await runLiteCli(["ls", "sessions", "--no-dir", "--json"], slim.io), 0);
+  const slimPayload = JSON.parse(slim.stdout.join("")) as { diagnostics?: unknown; read_status: { loss_warning_count: number } };
+  assert.equal(slimPayload.diagnostics, undefined);
+  assert.equal(slimPayload.read_status.loss_warning_count, 34);
+
+  const verbose = captureIo(repoRoot, undefined, { scan: async () => noisy });
+  assert.equal(await runLiteCli(["ls", "sessions", "--no-dir", "--json", "--diagnostics"], verbose.io), 0);
+  const verbosePayload = JSON.parse(verbose.stdout.join("")) as { diagnostics?: { loss_audits?: unknown[]; sources?: unknown[] } };
+  assert.equal(verbosePayload.diagnostics?.loss_audits?.length, 35);
+  assert.ok((verbosePayload.diagnostics?.sources?.length ?? 0) > 0);
+
+  // 2. query --sql (v3) keeps diagnostics wrapper, caps loss_audits <=20 prioritizing error & diverse groups, and --diagnostics uncapped.
+  const sqlSlim = captureIo(repoRoot, undefined, { scan: async () => noisy });
+  assert.equal(await runLiteCli(["query", "--sql", "SELECT id FROM sessions LIMIT 2", "--no-dir"], sqlSlim.io), 0);
+  const sqlSlimPayload = JSON.parse(sqlSlim.stdout.join("")) as {
+    diagnostics: { loss_audits: Array<{ diagnostic_code: string }>; loss_audits_truncated?: boolean; loss_audits_total?: number };
+  };
+  assert.equal(sqlSlimPayload.diagnostics.loss_audits.length, 20);
+  assert.equal(sqlSlimPayload.diagnostics.loss_audits_truncated, true);
+  assert.equal(sqlSlimPayload.diagnostics.loss_audits_total, 35);
+  assert.equal(sqlSlimPayload.diagnostics.loss_audits[0]?.diagnostic_code, "critical_parse_error");
+  assert.ok(sqlSlimPayload.diagnostics.loss_audits.some((a) => a.diagnostic_code === "secondary_warning"));
+
+  const sqlFull = captureIo(repoRoot, undefined, { scan: async () => noisy });
+  assert.equal(await runLiteCli(["query", "--sql", "SELECT id FROM sessions LIMIT 2", "--no-dir", "--diagnostics"], sqlFull.io), 0);
+  const sqlFullPayload = JSON.parse(sqlFull.stdout.join("")) as {
+    diagnostics: { loss_audits: unknown[]; loss_audits_truncated?: boolean };
+  };
+  assert.equal(sqlFullPayload.diagnostics.loss_audits.length, 35);
+  assert.equal(sqlFullPayload.diagnostics.loss_audits_truncated, undefined);
+
+  // 3. stats --json preserves usage_diagnostics without collision with scan diagnostics.
+  const statsRun = captureIo(repoRoot, undefined, { scan: async () => noisy });
+  assert.equal(await runLiteCli(["stats", "--json", "--diagnostics"], statsRun.io), 0);
+  const statsPayload = JSON.parse(statsRun.stdout.join("")) as { usage_diagnostics?: unknown; diagnostics?: { loss_audits?: unknown[] } };
+  assert.ok(statsPayload.usage_diagnostics, "stats usage_diagnostics must survive alongside --diagnostics");
+  assert.equal(statsPayload.diagnostics?.loss_audits?.length, 35);
+});
+
+test("Lite CLI supports ls --since, show --dir/--no-dir, export --dir/--session, cross-platform batch query, and EPIPE clean exit", async () => {
+  const snapshot = await getCodexSnapshot();
+  const sessions = snapshot.listResolvedSessions();
+  assert.ok(sessions.length >= 2);
+  const targetSession = sessions[0]!;
+  const targetDir = sessions.find((s) => s.working_directory)?.working_directory;
+  assert.ok(targetDir);
+
+  // ls --since filters sessions and rejects --since on ls sources.
+  const lsRecent = captureIo(repoRoot, undefined, { scan: async () => snapshot });
+  assert.equal(await runLiteCli(["ls", "sessions", "--no-dir", "--since", "2020-01-01", "--json"], lsRecent.io), 0);
+  const lsRecentPayload = JSON.parse(lsRecent.stdout.join("")) as { total: number };
+  assert.ok(lsRecentPayload.total > 0);
+
+  const lsFuture = captureIo(repoRoot, undefined, { scan: async () => snapshot });
+  assert.equal(await runLiteCli(["ls", "sessions", "--no-dir", "--since", "2099-01-01", "--json"], lsFuture.io), 0);
+  assert.equal((JSON.parse(lsFuture.stdout.join("")) as { total: number }).total, 0);
+
+  const lsSourcesSince = captureIo(repoRoot);
+  assert.equal(await runLiteCli(["ls", "sources", "--since", "7d"], lsSourcesSince.io), 2);
+
+  // show accepts --no-dir and --dir without usage error.
+  const showNoDir = captureIo(repoRoot, undefined, { scan: async () => snapshot });
+  assert.equal(await runLiteCli(["show", "session", targetSession.id, "--no-dir", "--json"], showNoDir.io), 0);
+  const showWithDir = captureIo(repoRoot, undefined, { scan: async () => snapshot });
+  assert.equal(await runLiteCli(["show", "session", targetSession.id, "--dir", targetDir, "--json"], showWithDir.io), 0);
+
+  // export --session exports only the requested session; export --dir scopes to matching working directories.
+  const exportOne = captureIo(repoRoot, undefined, { scan: async () => snapshot });
+  assert.equal(await runLiteCli(["export", "--format", "json", "--session", targetSession.id, "--out", "-"], exportOne.io), 0);
+  const exportedOne = JSON.parse(exportOne.stdout.join("")) as { sessions: Array<{ id: string }> };
+  assert.deepEqual(exportedOne.sessions.map((s) => s.id), [targetSession.id]);
+
+  const exportDir = captureIo(repoRoot, undefined, { scan: async () => snapshot });
+  assert.equal(await runLiteCli(["export", "--format", "json", "--dir", "/definitely/unmatched/dir", "--out", "-"], exportDir.io), 0);
+  const exportedEmpty = JSON.parse(exportDir.stdout.join("")) as { sessions: unknown[] };
+  assert.equal(exportedEmpty.sessions.length, 0);
+
+  // Cross-platform mixed query --request reading both antigravity and codex in one batch.
+  const agyFixture = path.join(repoRoot, "mock_data", "fixtures", "antigravity-sqlite");
+  const agyCases = JSON.parse(await readFile(path.join(agyFixture, "cases.json"), "utf8")) as { parent_id: string };
+  const mixedRequest = JSON.stringify({
+    schema: "cchistory-lite-query/v2",
+    operations: [
+      { id: "agy", kind: "read", session_ref: `sess:antigravity:${agyCases.parent_id}`, max_chars: 2000 },
+      { id: "cdx", kind: "read", session_ref: targetSession.id, max_chars: 2000 },
+    ],
+  });
+  const mixedRun = captureIo(repoRoot, undefined, { readStdin: async () => mixedRequest });
+  assert.equal(
+    await runLiteCli(
+      [
+        "query",
+        "--request",
+        "-",
+        "--no-dir",
+        "--source",
+        "antigravity",
+        "--source",
+        "codex",
+        "--source-root",
+        `antigravity=${agyFixture}`,
+        "--source-root",
+        `codex=${codexRoot}`,
+        "--safe",
+      ],
+      mixedRun.io,
+    ),
+    0,
+    mixedRun.stderr.join(""),
+  );
+  const mixedPayload = JSON.parse(mixedRun.stdout.join("")) as { operations: Array<{ id: string; status: string }> };
+  assert.deepEqual(mixedPayload.operations.map((o) => [o.id, o.status]), [["agy", "ok"], ["cdx", "ok"]]);
+
+  // Subprocess EPIPE exits cleanly with status 0 and no Node stack trace when downstream closes stdout early.
+  if (process.platform !== "win32") {
+    const binPath = path.join(repoRoot, "apps", "lite-cli", "dist", "bin.js");
+    const pipeCheck = spawnSync("bash", ["-o", "pipefail", "-c", `"${process.execPath}" "${binPath}" agent guide | head -n 2`], {
+      encoding: "utf8",
+    });
+    assert.equal(pipeCheck.status, 0, `expected exit 0 on EPIPE, got ${pipeCheck.status}: ${pipeCheck.stderr}`);
+    assert.equal(pipeCheck.stderr.trim(), "");
+    assert.match(pipeCheck.stdout, /# CC History Lite for Agents/);
+  }
+});
+
+test("Lite CLI R1 regressions: export subset projection contract, show --dir parity, canonical clean output, UTF-16 preview, and stratified loss audits", async () => {
+  const agyFixture = path.join(repoRoot, "mock_data", "fixtures", "antigravity-sqlite");
+  const agyCases = JSON.parse(await readFile(path.join(agyFixture, "cases.json"), "utf8")) as {
+    parent_id: string;
+    child_id: string;
+    assistant_only_id: string;
+  };
+  const parentId = `sess:antigravity:${agyCases.parent_id}`;
+  const childId = `sess:antigravity:${agyCases.child_id}`;
+
+  const tempAgy = await mkdtemp(path.join(os.tmpdir(), "cchistory-cli-r1-"));
+  try {
+    await cp(agyFixture, tempAgy, { recursive: true });
+    const encodeVarint = (n: number): Buffer => {
+      const out: number[] = [];
+      let v = n;
+      while (v >= 0x80) {
+        out.push((v & 0x7f) | 0x80);
+        v >>>= 7;
+      }
+      out.push(v);
+      return Buffer.from(out);
+    };
+    const lenField = (num: number, payload: Buffer | string): Buffer => {
+      const body = typeof payload === "string" ? Buffer.from(payload, "utf8") : payload;
+      return Buffer.concat([encodeVarint((num << 3) | 2), encodeVarint(body.length), body]);
+    };
+    const varintField = (num: number, val: number): Buffer =>
+      Buffer.concat([encodeVarint((num << 3) | 0), encodeVarint(val)]);
+    const tsField = (seconds: number): Buffer => varintField(1, seconds);
+
+    const { DatabaseSync } = await import("node:sqlite");
+    const sumDb = new DatabaseSync(path.join(tempAgy, "conversation_summaries.db"));
+    try {
+      sumDb.exec(`
+        ALTER TABLE conversation_summaries ADD COLUMN workspace_uris TEXT;
+        ALTER TABLE conversation_summaries ADD COLUMN last_modified_time TEXT;
+        ALTER TABLE conversation_summaries ADD COLUMN parent_conversation_id TEXT;
+      `);
+      sumDb.prepare("UPDATE conversation_summaries SET workspace_uris = ?, last_modified_time = ? WHERE conversation_id = ?")
+        .run(JSON.stringify(["file:///workspace/alpha"]), "2026-12-24 10:00:00+00:00", agyCases.parent_id);
+      sumDb.prepare("UPDATE conversation_summaries SET workspace_uris = '[]', last_modified_time = ?, parent_conversation_id = ? WHERE conversation_id = ?")
+        .run("2026-12-24 10:05:00+00:00", agyCases.parent_id, agyCases.child_id);
+      sumDb.prepare("UPDATE conversation_summaries SET workspace_uris = ?, last_modified_time = ? WHERE conversation_id = ?")
+        .run(JSON.stringify(["file:///workspace/beta"]), "2026-10-01 00:00:00+00:00", agyCases.assistant_only_id);
+    } finally {
+      sumDb.close();
+    }
+
+    // Make parent cwd=/workspace/alpha and child a cwd-less turn-less subagent with a 238-char + emoji delegated instruction.
+    const parentDb = new DatabaseSync(path.join(tempAgy, "conversations", `${agyCases.parent_id}.db`));
+    try {
+      parentDb.prepare("UPDATE trajectory_metadata_blob SET data = ? WHERE id = 'main'")
+        .run(lenField(1, lenField(1, "/workspace/alpha")));
+    } finally {
+      parentDb.close();
+    }
+    const childDb = new DatabaseSync(path.join(tempAgy, "conversations", `${agyCases.child_id}.db`));
+    try {
+      childDb.exec("DELETE FROM steps; DELETE FROM gen_metadata");
+      childDb.prepare("UPDATE trajectory_metadata_blob SET data = ? WHERE id = 'main'")
+        .run(Buffer.concat([lenField(5, agyCases.parent_id), lenField(8, lenField(1, "research")), varintField(17, 1)]));
+      const emojiText = `${"a".repeat(238)}😀tail`;
+      const delegatedPayload = lenField(114, Buffer.concat([lenField(3, "agent_message"), lenField(4, lenField(4, emojiText))]));
+      childDb.prepare("INSERT INTO steps(idx, step_type, step_format, metadata, step_payload) VALUES (0, 101, 0, ?, ?)")
+        .run(lenField(1, tsField(1_770_000_000)), delegatedPayload);
+    } finally {
+      childDb.close();
+    }
+
+    const agyFlags = ["--source", "antigravity", "--source-root", `antigravity=${tempAgy}`, "--safe"];
+
+    // P0-2a: export --format json --session <parent> on the multi-session committed fixture recomputes project counts (5->4 turns, 2->1 sessions) with 0 projection_issues.
+    const expCommitted = captureIo(repoRoot);
+    assert.equal(
+      await runLiteCli(
+        ["export", "--format", "json", "--session", parentId, "--out", "-", "--source", "antigravity", "--source-root", `antigravity=${agyFixture}`, "--safe"],
+        expCommitted.io,
+      ),
+      0,
+    );
+    assert.equal(expCommitted.stderr.join(""), "");
+    const expCommittedPayload = JSON.parse(expCommitted.stdout.join("")) as {
+      projection_issues: unknown[];
+      sessions: Array<{ id: string }>;
+      projects: Array<{ committed_turn_count: number; candidate_turn_count: number; session_count: number }>;
+      related_work: Array<{ query_session_ref: string; direction: string }>;
+    };
+    assert.deepEqual(expCommittedPayload.projection_issues, []);
+    assert.deepEqual(expCommittedPayload.sessions.map(s => s.id), [parentId]);
+    assert.equal(expCommittedPayload.projects[0]?.committed_turn_count, 4);
+    assert.equal(expCommittedPayload.projects[0]?.candidate_turn_count, 0);
+    assert.equal(expCommittedPayload.projects[0]?.session_count, 1);
+    assert.ok(expCommittedPayload.related_work.length > 0 && expCommittedPayload.related_work.every(rel => rel.query_session_ref === parentId));
+
+    // P0-2b: export --format json --session <parent> on candidate-linked workspace project also has 0 projection_issues and accurate counts.
+    const expSession = captureIo(repoRoot);
+    assert.equal(await runLiteCli(["export", "--format", "json", "--session", parentId, "--out", "-", ...agyFlags], expSession.io), 0);
+    assert.equal(expSession.stderr.join(""), "");
+    const expSessionPayload = JSON.parse(expSession.stdout.join("")) as {
+      projection_issues: unknown[];
+      sessions: Array<{ id: string }>;
+      projects: Array<{ committed_turn_count: number; candidate_turn_count: number; session_count: number }>;
+      related_work: Array<{ query_session_ref: string; direction: string }>;
+    };
+    assert.deepEqual(expSessionPayload.projection_issues, []);
+    assert.deepEqual(expSessionPayload.sessions.map(s => s.id), [parentId]);
+    assert.equal(
+      (expSessionPayload.projects[0]?.committed_turn_count ?? 0) + (expSessionPayload.projects[0]?.candidate_turn_count ?? 0),
+      4,
+    );
+    assert.equal(expSessionPayload.projects[0]?.session_count, 1);
+    assert.ok(expSessionPayload.related_work.every(rel => rel.query_session_ref === parentId));
+
+    // P0-2b: export --format json --dir /workspace/alpha retains parent AND cwd-less delegated child with 0 projection_issues.
+    const expDir = captureIo(repoRoot);
+    assert.equal(await runLiteCli(["export", "--format", "json", "--dir", "/workspace/alpha", "--out", "-", ...agyFlags], expDir.io), 0);
+    assert.equal(expDir.stderr.join(""), "");
+    const expDirPayload = JSON.parse(expDir.stdout.join("")) as {
+      projection_issues: unknown[];
+      sessions: Array<{ id: string }>;
+    };
+    assert.deepEqual(expDirPayload.projection_issues, []);
+    assert.deepEqual(new Set(expDirPayload.sessions.map(s => s.id)), new Set([parentId, childId]));
+
+    // P1-4: show session <exact|short> --dir /definitely/wrong/dir fails consistently with exit 2 on Antigravity & Codex.
+    const wrongAgyExact = captureIo(repoRoot);
+    assert.equal(await runLiteCli(["show", "session", parentId, "--dir", "/definitely/wrong/dir", "--json", ...agyFlags], wrongAgyExact.io), 2);
+    const wrongAgyShort = captureIo(repoRoot);
+    assert.equal(await runLiteCli(["show", "session", agyCases.parent_id.slice(0, 8), "--dir", "/definitely/wrong/dir", "--json", ...agyFlags], wrongAgyShort.io), 2);
+    const showSourceDir = captureIo(repoRoot);
+    assert.equal(await runLiteCli(["show", "source", "antigravity", "--dir", "/workspace/alpha", "--json", ...agyFlags], showSourceDir.io), 2);
+
+    const codexSnapshot = await scanLiteHistory({
+      homeDir: repoRoot,
+      sourceRefs: ["codex"],
+      sourceRoots: [{ sourceRef: "codex", baseDir: codexRoot }],
+      safeMode: true,
+    });
+    const codexSession = codexSnapshot.listResolvedSessions()[0]!;
+    const wrongCodexExact = captureIo(repoRoot, undefined, { scan: async () => codexSnapshot });
+    assert.equal(await runLiteCli(["show", "session", codexSession.id, "--dir", "/definitely/wrong/dir", "--json"], wrongCodexExact.io), 2);
+
+    // P2-3 #3: show session --json=canonical must not leak internal "full" field.
+    const showCanonical = captureIo(repoRoot);
+    assert.equal(await runLiteCli(["show", "session", parentId, "--json=canonical", ...agyFlags], showCanonical.io), 0);
+    const canonicalPayload = JSON.parse(showCanonical.stdout.join("")) as Record<string, unknown>;
+    assert.equal("full" in canonicalPayload, false, "canonical session_detail must not leak internal full flag");
+
+    // P2-3 #4: show session --json preview truncates surrogate pair cleanly without lone high surrogates.
+    const showChildCompact = captureIo(repoRoot);
+    assert.equal(await runLiteCli(["show", "session", childId, "--json", ...agyFlags], showChildCompact.io), 0);
+    const childCompactPayload = JSON.parse(showChildCompact.stdout.join("")) as {
+      messages?: Array<{ text_preview?: string; text_truncated?: boolean }>;
+    };
+    const preview = childCompactPayload.messages?.[0]?.text_preview ?? "";
+    assert.equal(childCompactPayload.messages?.[0]?.text_truncated, true);
+    assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/u.test(preview), false, "preview must not split UTF-16 surrogate pair");
+  } finally {
+    await rm(tempAgy, { recursive: true, force: true });
+  }
+
+  // P2-3 #5: sampleRepresentativeLossAudits must group by severity so info in an error bucket never outranks another bucket's warning.
+  const { sampleRepresentativeLossAudits } = await import("./query.js");
+  const mkAudit = (id: string, source_id: string, severity: "error" | "warning" | "info") => ({
+    id,
+    source_id,
+    stage_run_id: "sr-1",
+    stage_kind: "extract_records" as const,
+    diagnostic_code: "dup_code",
+    severity,
+    scope_ref: id,
+    loss_kind: "unknown_fragment" as const,
+    detail: id,
+    created_at: "2026-12-25T00:00:00.000Z",
+  });
+  const sampled = sampleRepresentativeLossAudits(
+    [
+      mkAudit("e1", "src-a", "error"),
+      mkAudit("i1", "src-a", "info"),
+      mkAudit("i2", "src-a", "info"),
+      mkAudit("w1", "src-b", "warning"),
+    ],
+    2,
+  );
+  assert.deepEqual(sampled.audits.map(a => a.id), ["e1", "w1"]);
+});
+
+test("F1/F2: SessionReferenceNotFoundError exits 2 with reference_not_found and stats --json bounds usage_diagnostics by default", async () => {
+  const snapshot = await getCodexSnapshot();
+  const realCodexSession = snapshot.listResolvedSessions().find((s) => s.working_directory);
+  assert.ok(realCodexSession);
+
+  // F1a: missing exact canonical codex session ref exits 2 with reference_not_found.
+  const missingRef = captureIo(repoRoot);
+  assert.equal(
+    await runLiteCli(
+      ["show", "session", "sess:codex:00000000-0000-0000-0000-000000000000", "--source-root", `codex=${codexRoot}`, "--no-dir", "--json"],
+      missingRef.io,
+    ),
+    2,
+  );
+  const missingPayload = JSON.parse(missingRef.stderr.join("")) as { error: { code: string } };
+  assert.equal(missingPayload.error.code, "reference_not_found");
+
+  // F1b: real exact codex session ref under non-matching --dir exits 2 with reference_not_found (parity with Antigravity).
+  const wrongDir = captureIo(repoRoot);
+  assert.equal(
+    await runLiteCli(
+      ["show", "session", realCodexSession.id, "--source-root", `codex=${codexRoot}`, "--dir", "/definitely-not-matching-workspace", "--json"],
+      wrongDir.io,
+    ),
+    2,
+  );
+  const wrongDirPayload = JSON.parse(wrongDir.stderr.join("")) as { error: { code: string } };
+  assert.equal(wrongDirPayload.error.code, "reference_not_found");
+
+  // F2: stats --json bounds usage_diagnostics arrays to <=5 by default while exposing *_total + truncated,
+  // and full arrays remain available via --diagnostics, --anomalies, --by tool, or --json=canonical.
+  const fakeSnapshot = Object.create(snapshot) as LiveHistorySnapshot;
+  const baseBreakdown = snapshot.getUsageBreakdown();
+  const baseDiag = baseBreakdown.diagnostics!;
+  const synthAnomalies = Array.from({ length: 12 }, (_, idx) => ({
+    id: `anom-${idx}`,
+    kind: "cache_miss_cliff" as const,
+    severity: "medium" as const,
+    session_id: realCodexSession.id,
+    title: `Synthetic anomaly ${idx}`,
+    detail: `Detail ${idx}`,
+    created_at: "2026-08-01T00:00:00Z",
+    impact_cost_usd: 0.1,
+    impact_tokens: 1000,
+    evidence: {},
+  }));
+  const synthTools = Array.from({ length: 9 }, (_, idx) => ({
+    tool_name: `tool_${idx}`,
+    target_signature: `sig_${idx}`,
+    sample: `sample_${idx}`,
+    exec_count: 3,
+    error_count: 0,
+    session_count: 1,
+    total_duration_ms: 10,
+    total_output_bytes: 100,
+    loop_clusters: 0,
+    max_cluster_execs: 0,
+    bloat_count: 0,
+  }));
+  fakeSnapshot.getUsageBreakdown = (opts) => {
+    const bd = snapshot.getUsageBreakdown(opts);
+    return {
+      ...bd,
+      diagnostics: {
+        ...(bd.diagnostics ?? baseDiag),
+        anomalies: synthAnomalies as unknown as typeof baseDiag.anomalies,
+        tool_patterns: synthTools as unknown as typeof baseDiag.tool_patterns,
+      },
+    };
+  };
+
+  const slimMatrix = captureIo(repoRoot, undefined, { scan: async () => fakeSnapshot });
+  assert.equal(await runLiteCli(["stats", "--no-dir", "--by", "source,model", "--json"], slimMatrix.io), 0);
+  const slimPayload = JSON.parse(slimMatrix.stdout.join("")) as {
+    usage_diagnostics: {
+      anomalies: unknown[];
+      anomalies_total: number;
+      tool_patterns: unknown[];
+      tool_patterns_total: number;
+      truncated?: boolean;
+    };
+  };
+  assert.equal(slimPayload.usage_diagnostics.anomalies.length, 5);
+  assert.equal(slimPayload.usage_diagnostics.anomalies_total, 12);
+  assert.equal(slimPayload.usage_diagnostics.tool_patterns.length, 5);
+  assert.equal(slimPayload.usage_diagnostics.tool_patterns_total, 9);
+  assert.equal(slimPayload.usage_diagnostics.truncated, true);
+
+  // Plain stats --json also compacts breakdown.diagnostics so it does not duplicate unbounded arrays.
+  const slimDefault = captureIo(repoRoot, undefined, { scan: async () => fakeSnapshot });
+  assert.equal(await runLiteCli(["stats", "--no-dir", "--json"], slimDefault.io), 0);
+  const slimDefaultPayload = JSON.parse(slimDefault.stdout.join("")) as {
+    breakdown: { diagnostics: { anomalies: unknown[]; tool_patterns: unknown[]; truncated?: boolean } };
+  };
+  assert.equal(slimDefaultPayload.breakdown.diagnostics.anomalies.length, 5);
+  assert.equal(slimDefaultPayload.breakdown.diagnostics.tool_patterns.length, 5);
+  assert.equal(slimDefaultPayload.breakdown.diagnostics.truncated, true);
+
+  // --anomalies returns full top-level anomalies while keeping usage_diagnostics compact.
+  const anomRun = captureIo(repoRoot, undefined, { scan: async () => fakeSnapshot });
+  assert.equal(await runLiteCli(["stats", "--no-dir", "--anomalies", "--json"], anomRun.io), 0);
+  const anomPayload = JSON.parse(anomRun.stdout.join("")) as {
+    anomalies: unknown[];
+    usage_diagnostics: { tool_patterns: unknown[]; tool_patterns_total: number };
+  };
+  assert.equal(anomPayload.anomalies.length, 12);
+  assert.equal(anomPayload.usage_diagnostics.tool_patterns.length, 5);
+  assert.equal(anomPayload.usage_diagnostics.tool_patterns_total, 9);
+
+  // --diagnostics returns full uncapped usage_diagnostics.
+  const diagRun = captureIo(repoRoot, undefined, { scan: async () => fakeSnapshot });
+  assert.equal(await runLiteCli(["stats", "--no-dir", "--by", "source,model", "--diagnostics", "--json"], diagRun.io), 0);
+  const diagPayload = JSON.parse(diagRun.stdout.join("")) as {
+    usage_diagnostics: { anomalies: unknown[]; tool_patterns: unknown[]; truncated?: boolean };
+  };
+  assert.equal(diagPayload.usage_diagnostics.anomalies.length, 12);
+  assert.equal(diagPayload.usage_diagnostics.tool_patterns.length, 9);
+  assert.equal(diagPayload.usage_diagnostics.truncated, undefined);
 });
 
 function captureIo(

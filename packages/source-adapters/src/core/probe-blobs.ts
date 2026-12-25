@@ -71,6 +71,7 @@ export async function processPathBackedSqliteBlob(
   budget?: SourceReadBudget,
   retainRawRecords = true,
   onSession?: (count: number) => void,
+  allowedSummarySessionIds?: readonly string[],
 ): Promise<AdapterBlobResult[]> {
   return (
     (await tryProcessPathOpenedContainer(
@@ -83,6 +84,8 @@ export async function processPathBackedSqliteBlob(
       budget,
       retainRawRecords,
       onSession,
+      undefined,
+      allowedSummarySessionIds,
     )) ?? []
   );
 }
@@ -98,6 +101,7 @@ async function tryProcessPathOpenedContainer(
   retainRawRecords = true,
   onSession?: (count: number) => void,
   supplementalOptions?: SupplementalSourceRootsOptions,
+  allowedSummarySessionIds?: readonly string[],
 ): Promise<AdapterBlobResult[] | undefined> {
   const blobId = blob.id;
 
@@ -192,6 +196,7 @@ async function tryProcessPathOpenedContainer(
           targetSessionRefs,
           budget,
           supplementalOptions,
+          allowedSummarySessionIds,
         );
   if (!multiSessionSeeds) {
     return undefined;
@@ -269,6 +274,7 @@ export async function processBlob(
   budget?: SourceReadBudget,
   retainRawRecords = true,
   supplementalOptions?: SupplementalSourceRootsOptions,
+  allowedSummarySessionIds?: readonly string[],
 ): Promise<AdapterBlobResult[]> {
   const { blob, fileBuffer } = capturedBlob;
   const pathOpened = await tryProcessPathOpenedContainer(
@@ -282,6 +288,7 @@ export async function processBlob(
     retainRawRecords,
     undefined,
     supplementalOptions,
+    allowedSummarySessionIds,
   );
   if (pathOpened) {
     return pathOpened;

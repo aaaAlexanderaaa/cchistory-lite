@@ -17,6 +17,7 @@ import {
   QueryValidationError,
   ScanGuardAbortedError,
   ScanGuardRefusedError,
+  SessionReferenceNotFoundError,
   type LiveHistorySnapshot,
 } from "@cchistory/live-runtime";
 import {
@@ -48,6 +49,7 @@ export function output(
   text: string,
   snapshot: LiveHistorySnapshot | undefined,
   directoryScope?: string,
+  includeDiagnostics = false,
 ): void {
   if (!snapshot) {
     if (jsonMode === "none") {
@@ -78,12 +80,38 @@ export function output(
     io.stdout(shouldColorize(io) ? text : stripAnsi(text));
     return;
   }
-  const selectedPayload = jsonMode === "compact" ? compactPayload(payload, snapshot) : payload;
-  io.stdout(`${JSON.stringify({ ...selectedPayload, read: { ...snapshot.readIdentity,
-    scope: { directory: directoryScope ?? null, source_ids: snapshot.data.sources.map(s => s.id) } },
-    read_status: snapshot.getReadStatus(directoryScope), projection_issues: snapshot.projectionIssues,
-    diagnostics: { directory_scope: scope, sources: snapshot.data.sources, loss_audits: snapshot.data.loss_audits,
-      ...(snapshot.formatDriftWarnings.length > 0 ? { format_drift: snapshot.formatDriftWarnings } : {}) } }, null, 2)}\n`);
+  let selectedPayload: Record<string, unknown>;
+  if (jsonMode === "compact") {
+    selectedPayload = compactPayload(payload, snapshot);
+  } else if (payload.kind === "session_detail" && "full" in payload) {
+    const { full: _full, ...canonicalPayload } = payload;
+    selectedPayload = canonicalPayload;
+  } else {
+    selectedPayload = payload;
+  }
+  const slimDiagnostics: Record<string, unknown> = {};
+  if (scope?.unknown_directory_sessions) slimDiagnostics.directory_scope = scope;
+  if (snapshot.formatDriftWarnings.length > 0) slimDiagnostics.format_drift = snapshot.formatDriftWarnings;
+  const diagnostics = includeDiagnostics
+    ? {
+        directory_scope: scope,
+        sources: snapshot.data.sources,
+        loss_audits: snapshot.data.loss_audits,
+        ...(snapshot.formatDriftWarnings.length > 0 ? { format_drift: snapshot.formatDriftWarnings } : {}),
+      }
+    : Object.keys(slimDiagnostics).length > 0
+      ? slimDiagnostics
+      : undefined;
+  io.stdout(`${JSON.stringify({
+    ...selectedPayload,
+    read: {
+      ...snapshot.readIdentity,
+      scope: { directory: directoryScope ?? null, source_ids: snapshot.data.sources.map(s => s.id) },
+    },
+    read_status: snapshot.getReadStatus(directoryScope),
+    projection_issues: snapshot.projectionIssues,
+    ...(diagnostics ? { diagnostics } : {}),
+  }, null, 2)}\n`);
 }
 
 export function reportProjectionIssues(snapshot: LiveHistorySnapshot, io: LiteCliIo): void {
@@ -258,13 +286,15 @@ export function buildErrorPayload(error: unknown, message = error instanceof Err
   }
   const code = error instanceof UsageError
     ? error.code
-    : error instanceof QueryRequestError || error instanceof QueryValidationError
-      ? error.code
-      : error instanceof ScanGuardRefusedError
-        ? "scan_guard_refused"
-        : error instanceof ScanGuardAbortedError
-          ? "scan_guard_aborted"
-          : "scan_failed";
+    : error instanceof SessionReferenceNotFoundError
+      ? "reference_not_found"
+      : error instanceof QueryRequestError || error instanceof QueryValidationError
+        ? error.code
+        : error instanceof ScanGuardRefusedError
+          ? "scan_guard_refused"
+          : error instanceof ScanGuardAbortedError
+            ? "scan_guard_aborted"
+            : "scan_failed";
   return {
     schema: ERROR_JSON_SCHEMA,
     kind: "error",

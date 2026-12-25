@@ -12,6 +12,8 @@ import type {
   ConversationAtom,
   ParsedSessionMetadata,
   RawRecord,
+  SessionProjection,
+  SessionToolCallSummary,
   SessionUsageEvent,
   SourceFragment,
   UsageToolStatus,
@@ -24,6 +26,8 @@ import {
   extractStopReasonFromPayload,
   extractTokenUsageFromPayload,
   isObject,
+  stableId,
+  truncate,
 } from "@cchistory/domain";
 
 export const MAX_TOOL_SUMMARIES_PER_CALL = 16;
@@ -332,6 +336,80 @@ function extractSpawnedSubagentRef(
     }
   }
   return undefined;
+}
+
+export function buildSessionUnboundToolCalls(params: {
+  sessions: readonly SessionProjection[];
+  turns: readonly UserTurnProjection[];
+  atoms: readonly ConversationAtom[];
+  edges: readonly AtomEdge[];
+}): SessionToolCallSummary[] {
+  const { sessions, turns, atoms, edges } = params;
+  const sessionIds = new Set(sessions.map((session) => session.id));
+  if (sessionIds.size === 0 || atoms.length === 0) return [];
+  const turnOwnedAtomIds = new Set<string>();
+  for (const turn of turns) {
+    for (const atomId of turn.lineage.atom_refs) turnOwnedAtomIds.add(atomId);
+  }
+  const atomById = new Map<string, ConversationAtom>();
+  const toolCallByCallId = new Map<string, ConversationAtom>();
+  for (const atom of atoms) {
+    atomById.set(atom.id, atom);
+    if (atom.content_kind === "tool_call") {
+      const callId = asString(atom.payload.call_id);
+      if (callId && !toolCallByCallId.has(callId)) toolCallByCallId.set(callId, atom);
+    }
+  }
+  const resultAtomByToolAtomId = new Map<string, ConversationAtom>();
+  for (const edge of edges) {
+    if (edge.edge_kind !== "tool_result_for") continue;
+    const resultAtom = atomById.get(edge.from_atom_id);
+    if (resultAtom && !resultAtomByToolAtomId.has(edge.to_atom_id)) {
+      resultAtomByToolAtomId.set(edge.to_atom_id, resultAtom);
+    }
+  }
+  for (const atom of atoms) {
+    if (atom.content_kind !== "tool_result") continue;
+    const callId = asString(atom.payload.call_id);
+    if (!callId) continue;
+    const matchedCall = toolCallByCallId.get(callId);
+    if (matchedCall && !resultAtomByToolAtomId.has(matchedCall.id)) {
+      resultAtomByToolAtomId.set(matchedCall.id, atom);
+    }
+  }
+  const summaries: SessionToolCallSummary[] = [];
+  for (const atom of atoms) {
+    if (
+      atom.content_kind !== "tool_call" ||
+      atom.display_policy === "hide" ||
+      !sessionIds.has(atom.session_ref) ||
+      turnOwnedAtomIds.has(atom.id)
+    ) {
+      continue;
+    }
+    const resultAtom = resultAtomByToolAtomId.get(atom.id);
+    const statusInfo = detectToolResultStatus(resultAtom);
+    const durationMs = resolveToolCallDurationMs(atom, resultAtom);
+    const inputJson = JSON.stringify(atom.payload.input ?? {});
+    const maskedInput = applyMaskTemplates(inputJson, "tool_input").canonical_text || inputJson;
+    const outputText = resultAtom ? asString(resultAtom.payload.output) : undefined;
+    const outputBytes = outputText !== undefined ? Buffer.byteLength(outputText, "utf8") : undefined;
+    const maskedError = statusInfo.errorMessage
+      ? applyMaskTemplates(statusInfo.errorMessage, "tool_output").canonical_text || statusInfo.errorMessage
+      : undefined;
+    summaries.push({
+      session_id: atom.session_ref,
+      id: stableId("tool-call", atom.source_id, atom.session_ref, atom.id),
+      tool_name: asString(atom.payload.tool_name) ?? "tool_call",
+      status: statusInfo.status,
+      ...(durationMs !== undefined ? { duration_ms: durationMs } : {}),
+      input_summary: truncate(maskedInput, 140),
+      ...(outputBytes !== undefined ? { output_bytes: outputBytes } : {}),
+      ...(maskedError ? { error_message: maskedError } : {}),
+      created_at: atom.time_key,
+    });
+  }
+  return summaries;
 }
 
 export function buildSessionUsageEvents(params: {

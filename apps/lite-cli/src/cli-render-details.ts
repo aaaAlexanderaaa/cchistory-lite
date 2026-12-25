@@ -6,11 +6,13 @@
 import os from "node:os";
 import { formatRelativeTime } from "@cchistory/domain";
 import type {
+  ConversationEvidence,
   LossAuditRecord,
   ProjectIdentity,
   SessionFamilyProjection,
   SessionProjection,
   SessionRelatedWorkProjection,
+  SessionToolCallSummary,
   SourceFormatDriftWarning,
   SourceStatus,
   TurnContextProjection,
@@ -77,11 +79,15 @@ export function renderSessionDetail(
     family?: SessionFamilyProjection;
     related_work: SessionRelatedWorkProjection[];
     turns: Array<{ turn: UserTurnProjection; context: TurnContextProjection | undefined }>;
+    messages?: readonly ConversationEvidence[];
+    tool_calls?: readonly SessionToolCallSummary[];
   },
   io: LiteCliIo,
   full = false,
 ): string {
   const { session, turns } = detail;
+  const unanchoredMessages = detail.messages ?? [];
+  const unanchoredTools = detail.tool_calls ?? [];
   const now = (io.now ?? Date.now)();
   const columns = Math.max(40, io.columns ?? 100);
   const source = snapshot.getSource(session.source_id);
@@ -140,11 +146,42 @@ export function renderSessionDetail(
           lines.push(styleMeta(`  Tools (${context.tool_calls.length}):`));
           for (const tool of context.tool_calls) {
             const dur = tool.duration_ms ? ` ${tool.duration_ms}ms` : "";
-            lines.push(styleDashRow(`    - ${tool.tool_name} [${tool.status}]${dur}  ${singleLine(tool.input_summary, Math.max(24, columns - 28))}`));
+            const err = tool.error_message ? ` (${singleLine(tool.error_message, 60)})` : "";
+            lines.push(styleDashRow(`    - ${tool.tool_name} [${tool.status}]${dur}  ${singleLine(tool.input_summary, Math.max(24, columns - 28))}${err}`));
           }
         }
       } else {
         lines.push(paint(ANSI.bold, `  ${singleLine(turn.canonical_text, Math.max(30, columns - 2))}`));
+      }
+    }
+  }
+  if (unanchoredMessages.length > 0 || unanchoredTools.length > 0) {
+    const sectionTitle =
+      turns.length === 0
+        ? `Session evidence (${unanchoredMessages.length} messages, ${unanchoredTools.length} tools · no canonical UserTurns${full ? " · full conversation" : " · pass --full for full text and tools"})`
+        : `Session-level evidence (${unanchoredMessages.length} messages, ${unanchoredTools.length} tools · outside canonical turns)`;
+    lines.push("", sectionTitle);
+    for (const msg of unanchoredMessages) {
+      const roleLabel = msg.role === "delegated_instruction" ? "Delegated instruction" : "Assistant";
+      lines.push(styleDashRow(`- ${msg.created_at}  ${roleLabel}`));
+      if (full) {
+        for (const paragraph of (msg.text || "(empty)").split(/\r?\n/u)) {
+          if (!paragraph.trim()) {
+            lines.push("");
+            continue;
+          }
+          lines.push(...wrapHumanText(paragraph, columns, "    ", "    "));
+        }
+      } else {
+        lines.push(paint(ANSI.bold, `  ${singleLine(msg.text || "(empty)", Math.max(30, columns - 2))}`));
+      }
+    }
+    if (full && unanchoredTools.length > 0) {
+      lines.push(styleMeta(`  Tools (${unanchoredTools.length}):`));
+      for (const tool of unanchoredTools) {
+        const dur = tool.duration_ms ? ` ${tool.duration_ms}ms` : "";
+        const err = tool.error_message ? ` (${singleLine(tool.error_message, 60)})` : "";
+        lines.push(styleDashRow(`    - ${tool.tool_name} [${tool.status}]${dur}  ${singleLine(tool.input_summary, Math.max(24, columns - 28))}${err}`));
       }
     }
   }

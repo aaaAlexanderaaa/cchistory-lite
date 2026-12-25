@@ -110,17 +110,18 @@ export async function runQueryCommand(parsed: ParsedArgs, io: LiteCliIo): Promis
   const request = await prepareQueryRequest(requestPath ? raw : JSON.stringify({
     schema: SQL_REQUEST_SCHEMA, operations: [{ id: "query", kind: "sql", sql: raw, params, complete: parsed.booleans.has("complete") }],
   }));
+  const includeDiagnostics = parsed.booleans.has("diagnostics");
   if (request.schema === SQL_REQUEST_SCHEMA && request.operations.length === 1 && !io.scan) {
     const operation = request.operations[0]!;
     const read = await scanLiteQuery(operation.query, buildScanOptions(parsed, io, "none", true));
-    const result = executeReadQuery(operation.id, read);
+    const result = executeReadQuery(operation.id, read, includeDiagnostics);
     io.stdout(`${JSON.stringify(result.payload, null, 2)}\n`);
     return 0;
   }
   const reader = new LiveHistoryReader(overrides => scan(parsed, io, overrides?.contextMode ?? "none", true, overrides));
   try {
     const snapshot = await prepareQuerySnapshot(request, reader);
-    const result = executePreparedQuery(request, snapshot, resolveDirectoryScope(parsed, io));
+    const result = executePreparedQuery(request, snapshot, resolveDirectoryScope(parsed, io), includeDiagnostics);
     io.stdout(`${JSON.stringify(result.payload, null, 2)}\n`);
     return result.hasOperationErrors ? 1 : 0;
   } finally { reader.close(); }
@@ -159,7 +160,7 @@ export function buildScanOptions(
       if (event.type === "warn") {
         if (parsed.booleans.has("diagnostics")) io.stderr(JSON.stringify({ schema: "cchistory-lite-diagnostic/v1",
           kind: "budget", decision: "preflight_warning", assessment: event.assessment }) + "\n");
-        else io.stderr(`${formatScanGuardWarning(event.assessment)}\n`);
+        else if (!json) io.stderr(`${formatScanGuardWarning(event.assessment)}\n`);
       }
     },
     onDiagnostic: parsed.booleans.has("diagnostics")
@@ -218,16 +219,49 @@ export async function runShowWithContext(parsed: ParsedArgs, io: LiteCliIo, json
     snapshot = await scan(parsed, io, "full", jsonMode !== "none", {
       sessionRefs: [ref],
       limitFiles: undefined,
+      retainConversationEvidence: true,
       // Skip the queue, retaining resource admission for the selected read.
       scanGuard: { profile: "full", bypass: true },
     });
   } else {
-    snapshot = await scan(parsed, io, "matching", jsonMode !== "none", { contextTarget: { kind, ref } });
+    snapshot = await scan(parsed, io, "matching", jsonMode !== "none", {
+      contextTarget: { kind, ref },
+      ...(kind === "session" ? { retainConversationEvidence: true } : {}),
+    });
   }
   runShow(parsed, snapshot, io, jsonMode);
 }
 
+export function resolveListSinceBounds(
+  parsed: ParsedArgs,
+  io: LiteCliIo,
+): { after_ts?: number; before_ts?: number } | undefined {
+  if (parsed.command !== "ls") return undefined;
+  const sinceRaw = value(parsed, "since");
+  if (!sinceRaw) return undefined;
+  try {
+    const trimmed = sinceRaw.trim();
+    const isClosedCalendarRange = /^\d{4}(?:-\d{2})?$/u.test(trimmed);
+    const timeZone = resolveUsageTimezone();
+    const nowMs = (io.now ?? Date.now)();
+    const bounds = parseDateOrRelativeStart(trimmed, {
+      timezone: timeZone,
+      week_mode: "rolling_7d",
+      now_ms: nowMs,
+    });
+    return {
+      after_ts: bounds.after_ts,
+      before_ts: isClosedCalendarRange ? bounds.before_ts : undefined,
+    };
+  } catch (error) {
+    throw new UsageError(error instanceof Error ? error.message : String(error));
+  }
+}
+
 export function resolveStatsScanActivityAfterMs(parsed: ParsedArgs, io: LiteCliIo): number | undefined {
+  if (parsed.command === "ls") {
+    return resolveListSinceBounds(parsed, io)?.after_ts;
+  }
   if (parsed.command !== "stats" && parsed.command !== "report") return undefined;
   const allTime = parsed.booleans.has("all-time");
   if (parsed.command === "report" && allTime) return undefined;

@@ -430,7 +430,7 @@ function buildTurnDisplayItems(
 
 function turnSnippet(entry: LiteVisibleEntry, columnWidth: number): string {
   const start = entry.match_start ?? 0;
-  const text = entry.evidence?.role === "assistant"
+  const text = entry.evidence && entry.evidence.role !== "user"
     ? entry.evidence.text.slice(start, start + Math.max(200, columnWidth * 2))
     : entry.turn ? pickUserTurnText(entry) : entry.evidence.text;
   return tameBrowseMarkup(text) || "(empty ask)";

@@ -44,11 +44,21 @@ export async function selectSampleSourceFiles(
 }
 
 async function fileModifiedAt(filePath: string): Promise<string> {
+  let maxMtime = 0;
   try {
-    return (await stat(filePath)).mtime.toISOString();
+    maxMtime = (await stat(filePath)).mtimeMs;
   } catch {
     return "1970-01-01T00:00:00.000Z";
   }
+  if (/\.(?:sqlite|vscdb|db)$/iu.test(filePath)) {
+    try {
+      const walMtime = (await stat(`${filePath}-wal`)).mtimeMs;
+      if (walMtime > maxMtime) maxMtime = walMtime;
+    } catch {
+      // Missing WAL file is normal for checkpointed SQLite files.
+    }
+  }
+  return new Date(maxMtime).toISOString();
 }
 
 function grokSampleParentPath(

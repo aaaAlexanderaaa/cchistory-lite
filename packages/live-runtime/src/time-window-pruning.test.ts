@@ -391,3 +391,180 @@ test("time-window archive pruning retains older Pi delegated child transcripts a
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("F4a: time-window pruning skips double-verified Codex .jsonl.zst via state_*.sqlite while keeping unindexed, stale-index, recent-mtime, and forked archives", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { zstdCompressSync } = await import("node:zlib");
+  const root = await mkdtemp(path.join(os.tmpdir(), "cchistory-tw-codex-zst-"));
+  try {
+    const codexHome = path.join(root, ".codex");
+    const sessionsDir = path.join(codexHome, "sessions", "2026", "09", "01");
+    await mkdir(sessionsDir, { recursive: true });
+
+    const oldDate = new Date("2026-09-01T10:00:00.000Z");
+    const recentDate = new Date("2026-12-03T10:00:00.000Z");
+    const afterMs = Date.parse("2026-12-01T00:00:00.000Z");
+
+    const writeZst = async (name: string, lines: string, mtime: Date): Promise<string> => {
+      const target = path.join(sessionsDir, name);
+      await writeFile(target, zstdCompressSync(Buffer.from(lines, "utf8")));
+      await utimes(target, mtime, mtime);
+      return target;
+    };
+
+    // 1. Strictly old .jsonl.zst (mtime < cutoff AND state_5.sqlite updated_at < cutoff) -> pruned
+    const oldIndexedPath = await writeZst(
+      "rollout-2026-09-01T10-00-00-zst-old-indexed.jsonl.zst",
+      codexRolloutLines({ sessionId: "zst-old-indexed", ts: oldDate.toISOString(), cwd: "/workspace/a", prompt: "old1", reply: "r1", tokens: 1000 }),
+      oldDate,
+    );
+
+    // 2. Paginated old .jsonl.zst matched via threads.id (rollout_path points to sibling page) -> pruned
+    await writeZst(
+      "rollout-2026-09-01T10-05-00-zst-old-paged_page2.jsonl.zst",
+      codexRolloutLines({ sessionId: "zst-old-paged", ts: oldDate.toISOString(), cwd: "/workspace/a", prompt: "old2", reply: "r2", tokens: 1100 }),
+      oldDate,
+    );
+
+    // 3. Old .jsonl.zst NOT listed in state_5.sqlite -> MUST be retained conservatively
+    await writeZst(
+      "rollout-2026-09-01T10-10-00-zst-unindexed.jsonl.zst",
+      codexRolloutLines({ sessionId: "zst-unindexed", ts: oldDate.toISOString(), cwd: "/workspace/a", prompt: "unidx", reply: "r3", tokens: 1200 }),
+      oldDate,
+    );
+
+    // 4. Old mtime .jsonl.zst whose state_5.sqlite updated_at is RECENT -> MUST be retained
+    const dbRecentPath = await writeZst(
+      "rollout-2026-09-01T10-15-00-zst-db-recent.jsonl.zst",
+      codexRolloutLines({ sessionId: "zst-db-recent", ts: recentDate.toISOString(), cwd: "/workspace/a", prompt: "dbrec", reply: "r4", tokens: 300 }),
+      oldDate,
+    );
+
+    // 5. Recent mtime .jsonl.zst whose state_5.sqlite updated_at is OLD -> MUST be retained
+    const mtimeRecentPath = await writeZst(
+      "rollout-2026-09-01T10-20-00-zst-mtime-recent.jsonl.zst",
+      codexRolloutLines({ sessionId: "zst-mtime-recent", ts: recentDate.toISOString(), cwd: "/workspace/a", prompt: "mtrec", reply: "r5", tokens: 400 }),
+      recentDate,
+    );
+
+    // 6. Old indexed .jsonl.zst fork parent of a recent plain .jsonl fork child -> MUST be retained
+    const forkParentZst = await writeZst(
+      "rollout-2026-09-01T10-25-00-zst-fork-parent.jsonl.zst",
+      codexRolloutLines({ sessionId: "zst-fork-parent", ts: oldDate.toISOString(), cwd: "/workspace/a", prompt: "fp", reply: "r6", tokens: 1500 }),
+      oldDate,
+    );
+    const forkChildJsonl = path.join(sessionsDir, "rollout-2026-12-03T10-00-00-zst-fork-child.jsonl");
+    await writeFile(
+      forkChildJsonl,
+      codexRolloutLines({ sessionId: "zst-fork-child", ts: recentDate.toISOString(), cwd: "/workspace/a", prompt: "fc", reply: "r7", tokens: 500, forkFrom: "zst-fork-parent" }),
+      "utf8",
+    );
+    await utimes(forkChildJsonl, recentDate, recentDate);
+
+    // Create native Codex state_5.sqlite at ~/.codex/state_5.sqlite
+    const stateDb = new DatabaseSync(path.join(codexHome, "state_5.sqlite"));
+    try {
+      stateDb.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, updated_at INTEGER, updated_at_ms INTEGER)");
+      const insert = stateDb.prepare("INSERT INTO threads(id, rollout_path, updated_at, updated_at_ms) VALUES (?, ?, ?, ?)");
+      const oldSec = Math.floor(oldDate.getTime() / 1000);
+      const recentSec = Math.floor(recentDate.getTime() / 1000);
+      insert.run("zst-old-indexed", oldIndexedPath.slice(0, -4), oldSec, oldDate.getTime());
+      insert.run("zst-old-paged", path.join(sessionsDir, "rollout-2026-09-01T10-00-00-zst-old-paged.jsonl"), oldSec, oldDate.getTime());
+      insert.run("zst-db-recent", dbRecentPath.slice(0, -4), recentSec, recentDate.getTime());
+      insert.run("zst-mtime-recent", mtimeRecentPath.slice(0, -4), oldSec, oldDate.getTime());
+      insert.run("zst-fork-parent", forkParentZst.slice(0, -4), oldSec, oldDate.getTime());
+      insert.run("zst-fork-child", forkChildJsonl, recentSec, recentDate.getTime());
+    } finally {
+      stateDb.close();
+    }
+
+    const [full, pruned] = await Promise.all([
+      scanLiteHistory({
+        homeDir: root,
+        sourceRefs: ["codex"],
+        sourceRoots: [{ sourceRef: "codex", baseDir: codexHome }],
+        safeMode: true,
+        contextMode: "none",
+        scanGuard: { profile: "light", bypass: true },
+      }),
+      scanLiteHistory({
+        homeDir: root,
+        sourceRefs: ["codex"],
+        sourceRoots: [{ sourceRef: "codex", baseDir: codexHome }],
+        safeMode: true,
+        contextMode: "none",
+        activityAfterMs: afterMs,
+        scanGuard: { profile: "light", bypass: true },
+      }),
+    ]);
+
+    assert.equal(pruned.timeWindowPrunedFiles, 2, "exactly old indexed + old paged .jsonl.zst should be pruned");
+    const retainedIds = new Set(pruned.listResolvedSessions().map((s) => s.source_session_id));
+    assert.equal(retainedIds.has("zst-old-indexed"), false);
+    assert.equal(retainedIds.has("zst-old-paged"), false);
+    assert.equal(retainedIds.has("zst-unindexed"), true);
+    assert.equal(retainedIds.has("zst-db-recent"), true);
+    assert.equal(retainedIds.has("zst-mtime-recent"), true);
+    assert.equal(retainedIds.has("zst-fork-parent"), true);
+    assert.equal(retainedIds.has("zst-fork-child"), true);
+
+    const filters = { after_ts: afterMs, now_ms: Date.parse("2026-12-05T00:00:00.000Z") };
+    assert.deepEqual(
+      { ...pruned.getUsageBreakdown({ filters }).overview, generated_at: "<ts>" },
+      { ...full.getUsageBreakdown({ filters }).overview, generated_at: "<ts>" },
+    );
+
+    // R3-P1-1: if a newer state_6.sqlite is unreadable/corrupt alongside stale state_5.sqlite,
+    // the entire Codex home must fail-open and prune 0 .jsonl.zst files.
+    const corruptState6 = path.join(codexHome, "state_6.sqlite");
+    await writeFile(corruptState6, "not a sqlite database", "utf8");
+    const failOpenScan = await scanLiteHistory({
+      homeDir: root,
+      sourceRefs: ["codex"],
+      sourceRoots: [{ sourceRef: "codex", baseDir: codexHome }],
+      safeMode: true,
+      contextMode: "none",
+      activityAfterMs: afterMs,
+      scanGuard: { profile: "light", bypass: true },
+    });
+    assert.equal(failOpenScan.timeWindowPrunedFiles, 0, "unreadable newest state_*.sqlite must fail-open entire Codex home");
+    assert.ok(failOpenScan.listResolvedSessions().some((s) => s.source_session_id === "zst-old-indexed"));
+    await rm(corruptState6, { force: true });
+
+    // R3-P1-2a: explicit --source-root nested beneath an ancestor named `sessions/` must NOT walk
+    // upward to read an external state_*.sqlite outside the explicit root.
+    const { inspectCodexStateUpdatedAtIndex } = await import("@cchistory/source-adapters");
+    const escapeOuter = path.join(root, "p2-escape");
+    const isolatedRoot = path.join(escapeOuter, "sessions", "my-isolated-backup");
+    await mkdir(isolatedRoot, { recursive: true });
+    const isolatedZst = path.join(isolatedRoot, "rollout-isolated.jsonl.zst");
+    await writeFile(
+      isolatedZst,
+      zstdCompressSync(Buffer.from(codexRolloutLines({ sessionId: "iso-1", ts: oldDate.toISOString(), cwd: "/w", prompt: "p", reply: "r", tokens: 10 }), "utf8")),
+    );
+    await utimes(isolatedZst, oldDate, oldDate);
+    const outerDb = new DatabaseSync(path.join(escapeOuter, "state_5.sqlite"));
+    try {
+      outerDb.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, updated_at INTEGER)");
+      outerDb.prepare("INSERT INTO threads(id, rollout_path, updated_at) VALUES (?, ?, ?)").run("iso-1", isolatedZst.slice(0, -4), Math.floor(oldDate.getTime() / 1000));
+    } finally {
+      outerDb.close();
+    }
+    const isoIndex = inspectCodexStateUpdatedAtIndex([isolatedZst], isolatedRoot);
+    assert.equal(isoIndex.indexedHomeCount, 0, "must not escape upward past explicit sourceBaseDir into ancestor named sessions/");
+    assert.equal(isoIndex.lookupUpdatedAtMs(isolatedZst, "sess:codex:iso-1"), undefined);
+
+    // R3-P1-2b: a symlinked state_*.sqlite pointing outside the Codex home must fail-open.
+    const { symlink } = await import("node:fs/promises");
+    const symlinkHome = path.join(root, "symlink-codex");
+    const symlinkSessions = path.join(symlinkHome, "sessions");
+    await mkdir(symlinkSessions, { recursive: true });
+    const symZst = path.join(symlinkSessions, "rollout-sym.jsonl.zst");
+    await writeFile(symZst, zstdCompressSync(Buffer.from(codexRolloutLines({ sessionId: "iso-1", ts: oldDate.toISOString(), cwd: "/w", prompt: "p", reply: "r", tokens: 10 }), "utf8")));
+    await symlink(path.join(escapeOuter, "state_5.sqlite"), path.join(symlinkHome, "state_5.sqlite"));
+    const symIndex = inspectCodexStateUpdatedAtIndex([symZst], symlinkHome);
+    assert.equal(symIndex.indexedHomeCount, 0, "symlinked state_*.sqlite escaping Codex home must fail-open");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

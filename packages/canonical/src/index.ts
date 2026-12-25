@@ -149,6 +149,7 @@ export {
 export {
   MAX_TOOL_SIGNATURE_CHARS,
   MAX_TOOL_SUMMARIES_PER_CALL,
+  buildSessionUnboundToolCalls,
   buildSessionUsageEvents,
   buildUsageToolSummary,
   detectToolResultStatus,
@@ -234,7 +235,11 @@ export {
   type SessionFamilyInput,
   type SessionFamilyInventory,
 } from "./session-family.js";
-export { filterTopLevelSessions } from "./session-collections.js";
+export {
+  expandDelegatedSessionIds,
+  filterTopLevelSessions,
+  reconcileProjectsForSessionSubset,
+} from "./session-collections.js";
 export {
   auditProjectionConsistency,
   type ProjectionAuditInput,

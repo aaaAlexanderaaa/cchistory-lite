@@ -35,6 +35,18 @@ export {
   sanitizeClaudeProjectFolder,
   sourceFileMayMatchDirectoryScope,
 } from "./core/directory-preview.js";
+export {
+  antigravityFileSessionIdentity,
+  collectAntigravityDiskConversationIds,
+  inspectAntigravitySummaryIndex,
+  isAntigravitySummaryDatabase,
+  selectAntigravityPlanFiles,
+  type AntigravityFileSessionIdentity,
+  type AntigravitySummaryEntry,
+  type AntigravitySummaryIndex,
+  type SelectAntigravityPlanInput,
+  type SelectAntigravityPlanResult,
+} from "./platforms/antigravity/summary-index.js";
 export type { HostDiscoveryCandidate, HostDiscoveryEntry } from "./core/legacy.js";
 export type { ListSourceFilesOptions, SourceFileInventory } from "./core/legacy.js";
 export type { SourceFileLogicalSessionMetadata } from "./core/legacy.js";
@@ -57,6 +69,7 @@ export {
   type FileActivityPruningResult,
 } from "./core/time-window-pruning.js";
 export { inspectCodexActivityEvidence, type CodexActivityEvidence } from "./platforms/codex/activity-evidence.js";
+export { inspectCodexStateUpdatedAtIndex, type CodexStateUpdatedAtIndex } from "./platforms/codex/state-index.js";
 
 export { SourceReadBudgetExceededError } from "./core/read-budget.js";
 export type { SourceReadBudget } from "./core/read-budget.js";

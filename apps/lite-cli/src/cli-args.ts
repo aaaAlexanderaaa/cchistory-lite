@@ -266,13 +266,14 @@ export function resolveSearchGroupBy(parsed: ParsedArgs, contentMode: "conversat
 
 export function commandAcceptsDirectoryScope(command: string): boolean {
   return command === "ls" || command === "latest" || command === "sample" || command === "tree" || command === "search"
-    || command === "stats" || command === "report" || command === "inventory" || command === "query" || command === "shell" || command === "tui";
+    || command === "show" || command === "stats" || command === "report" || command === "inventory" || command === "query"
+    || command === "shell" || command === "export" || command === "tui";
 }
 
 export function defaultsDirectoryScopeToCwd(parsed: ParsedArgs): boolean {
   if (!commandAcceptsDirectoryScope(parsed.command)) return false;
   if (parsed.command === "inventory") return parsed.values.has("agent");
-  if (parsed.command === "stats" || parsed.command === "report" || parsed.command === "tui") return false;
+  if (parsed.command === "show" || parsed.command === "stats" || parsed.command === "report" || parsed.command === "export" || parsed.command === "tui") return false;
   if (parsed.command === "ls" && (parsed.positionals[0] ?? "projects") === "sources") return false;
   if (parsed.command === "tree" && (parsed.positionals[0] ?? "projects") !== "projects") return false;
   return true;
@@ -286,6 +287,7 @@ export function emitDirectoryScopeNotice(
 ): void {
   if (json) return;
   if (!commandAcceptsDirectoryScope(parsed.command)) return;
+  if (parsed.command === "show" || parsed.command === "export") return;
   if (parsed.command === "ls" && (parsed.positionals[0] ?? "projects") === "sources") return;
   if (parsed.command === "tree" && (parsed.positionals[0] ?? "projects") !== "projects") return;
   if (directoryScope) {

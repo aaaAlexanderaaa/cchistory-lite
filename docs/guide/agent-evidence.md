@@ -38,11 +38,10 @@ Each excerpt is at most 400 UTF-16 units and the sum fits `max_chars`.
 For delegated matches, `session_id` identifies the displayed parent and
 `matched_session_id` identifies the child. `turn_id` and `message_id` always point
 to the actual child evidence. Use `turn_ref` to read that question and answer.
+Conversation search covers `user` and `assistant` messages (`searched_roles: ["user", "assistant"]`).
 An assistant message with no canonical user turn has `turn_id: null`; read its
-`matched_session_id` with `session_ref`. No user turn is manufactured for a delegated
-instruction. Such messages are retained from visible assistant atoms with the same
-masking as ordinary replies; inherited/hidden/system text remains excluded.
-Reading a parent session returns its own messages, not merged child turns.
+`matched_session_id` with `session_ref`. Reading a parent session returns its own
+messages, not merged child turns.
 
 ## Jump to a match and check what happened next
 
@@ -82,12 +81,18 @@ An anchor is not a permanent citation, a permission, or proof that a proposal st
 
 A result has `messages`, `returned_chars`, `total_messages`, `has_more` and
 `next_cursor`. Each message chunk has its session/turn/message IDs, role, time,
-`start`, `end`, `total_chars` and `truncated`. Offsets count UTF-16 units; Unicode
+`start`, `end`, `total_chars` and `truncated`. On turn-less delegated subagent sessions,
+`read` (and `show session --full`) also returns `role: "delegated_instruction"` entries
+with `turn_id: null` (without synthesizing canonical `UserTurn`s), retaining visible text
+with the same masking as ordinary replies while excluding hidden/system text. Offsets count UTF-16 units; Unicode
 surrogate pairs are never split. Empty messages remain addressable. Budgets bound
 body text; JSON escaping, IDs, metadata and diagnostics add bytes to the envelope.
-They are not token budgets or source-work limits. Existing outputs are unchanged:
-`show session --json` still omits reply bodies, and legacy session/replies/turn
-projections still return complete text. Prefer `read` for bounded agent output.
+They are not token budgets or source-work limits. Existing compact outputs remain concise: default `show session --json` omits
+reply bodies (`assistant_replies_omitted: true`), while `show session --full --json`
+returns complete replies, tool summaries, and unanchored messages/tools on turn-less
+sessions. Prefer `read` for bounded agent output. Default `--json` omits bulk
+`diagnostics.sources` and `diagnostics.loss_audits` (SQL `v3` caps `loss_audits`
+to at most 20 stratified representatives); pass `--diagnostics` for full diagnostics.
 
 Send the same target with `next_cursor` to continue. A cursor binds the ordered
 masked content, resolved target and directory scope; duplicate titles and

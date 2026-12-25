@@ -700,7 +700,6 @@ test("TUI drill-in preserves default supplemental root discovery instead of pinn
     sourceRoots: [{ sourceRef: "codex", baseDir: codexRoot }],
     contextMode: "none",
     safeMode: true,
-    limitFiles: 1,
   });
   const calls: Array<{ sourceRoots?: unknown; sourceRefs?: unknown; contextMode?: unknown }> = [];
   const session = startTui(["--no-color"], {
@@ -711,17 +710,21 @@ test("TUI drill-in preserves default supplemental root discovery instead of pinn
     rows: 24,
     columns: 100,
   });
-  await session.waitFor(/▸ Projects/, "projects pane");
-  await session.press("\t");
-  await session.press("\t");
-  assert.match(lastFrame(session), /▸ Detail/);
-  await session.press("\r");
-  await session.waitFor(/Conversation/, "conversation drill-in");
-  const fullCall = calls.find((entry) => entry.contextMode === "full");
-  assert.ok(fullCall, "expected a targeted full-context rescan on Enter");
-  assert.equal(fullCall.sourceRoots, undefined, "default-root drill-in must not synthesize explicit sourceRoots");
-  await session.press("q");
-  assert.equal(await session.exitCode, 0);
+  try {
+    await session.waitFor(/▸ Projects/, "projects pane");
+    await session.press("\t");
+    await session.press("\t");
+    assert.match(lastFrame(session), /▸ Detail/);
+    await session.press("\r");
+    await session.waitFor(/Conversation/, "conversation drill-in");
+    const fullCall = calls.find((entry) => entry.contextMode === "full");
+    assert.ok(fullCall, "expected a targeted full-context rescan on Enter");
+    assert.equal(fullCall.sourceRoots, undefined, "default-root drill-in must not synthesize explicit sourceRoots");
+    await session.press("q");
+    assert.equal(await session.exitCode, 0);
+  } finally {
+    await session.end();
+  }
 });
 
 test("reply search opens the delegated assistant's own evidence without inventing a turn", async () => {

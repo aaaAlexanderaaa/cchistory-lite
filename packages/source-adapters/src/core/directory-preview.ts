@@ -92,7 +92,7 @@ function cursorTranscriptProjectFolder(filePath: string): string | undefined {
   return slash >= 0 ? before.slice(slash + 1) : before;
 }
 
-function cwdMatchesDirectoryScope(candidatePath: string, directoryScope: string): boolean {
+export function cwdMatchesDirectoryScope(candidatePath: string, directoryScope: string): boolean {
   const candidate = normalizeLocalPathIdentity(candidatePath);
   const scope = normalizeLocalPathIdentity(directoryScope);
   if (!candidate || !scope) return false;

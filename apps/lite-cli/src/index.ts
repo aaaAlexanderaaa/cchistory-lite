@@ -13,8 +13,10 @@ import { pathToFileURL } from "node:url";
 import {
   AmbiguousReferenceError,
   QueryValidationError,
+  SessionReferenceNotFoundError,
   resolveLiteSources,
 } from "@cchistory/live-runtime";
+import { installBrokenPipeHandler, isBrokenPipeError } from "@cchistory/live-runtime/bootstrap";
 import { renderLiteHelp } from "./help.js";
 import { runInventoryCommand } from "./inventory-command.js";
 import { runMergeProjectsCommand } from "./project-git-command.js";
@@ -49,6 +51,7 @@ import { buildSourcesPayload, renderSources } from "./cli-render-collections.js"
 import { runExport } from "./cli-export.js";
 import {
   launchTui,
+  resolveListSinceBounds,
   resolveStatsScanActivityAfterMs,
   runAgentCommand,
   runQueryCommand,
@@ -115,6 +118,7 @@ export async function runLiteCli(argv: string[], io: LiteCliIo = defaultIo()): P
       return await runLiteShell({
         io,
         jsonLines,
+        includeDiagnostics: parsed.booleans.has("diagnostics"),
         idleTimeoutSeconds: optionalInteger(parsed, "idle-timeout", 0),
         directoryScope: resolveDirectoryScope(parsed, io),
         onDiagnostic: parsed.booleans.has("diagnostics")
@@ -178,16 +182,27 @@ export async function runLiteCli(argv: string[], io: LiteCliIo = defaultIo()): P
       parsed.command === "stats" &&
       exactStatsSessions.length > 0 &&
       exactStatsSessions.length === values(parsed, "session").length;
+    const exactExportSessions =
+      parsed.command === "export"
+        ? values(parsed, "session").filter((ref) => /^sess:[^:]+:.+$/u.test(ref))
+        : [];
+    const exportSessionBypass =
+      parsed.command === "export" &&
+      exactExportSessions.length > 0 &&
+      exactExportSessions.length === values(parsed, "session").length;
     const statsHomeOverride =
       (parsed.command === "stats" || parsed.command === "report") && value(parsed, "home")
         ? path.resolve(io.cwd, value(parsed, "home")!)
         : undefined;
+    if (parsed.command === "ls") {
+      resolveListSinceBounds(parsed, io);
+    }
     const statsActivityAfterMs = resolveStatsScanActivityAfterMs(parsed, io);
     const snapshot = await scan(
       parsed,
       io,
       requiresFullContextSnapshot(parsed) ? "full" : "none",
-      jsonMode !== "none",
+      jsonMode !== "none" || parsed.booleans.has("envelope"),
       {
         ...(statsHomeOverride ? { homeDir: statsHomeOverride } : {}),
         ...(statsActivityAfterMs !== undefined ? { activityAfterMs: statsActivityAfterMs } : {}),
@@ -195,12 +210,27 @@ export async function runLiteCli(argv: string[], io: LiteCliIo = defaultIo()): P
         ...(statsSessionBypass
           ? { sessionRefs: exactStatsSessions, limitFiles: undefined, scanGuard: { profile: "light", bypass: true } }
           : {}),
+        ...(exportSessionBypass
+          ? {
+              sessionRefs: exactExportSessions,
+              limitFiles: undefined,
+              scanGuard: { profile: requiresFullContextSnapshot(parsed) ? "full" : "light", bypass: true },
+            }
+          : {}),
       },
     );
 
     switch (parsed.command) {
       case "sources":
-        output(io, jsonMode, buildSourcesPayload(snapshot), renderSources(snapshot.listSources(), undefined, snapshot.formatDriftWarnings), snapshot);
+        output(
+          io,
+          jsonMode,
+          buildSourcesPayload(snapshot),
+          renderSources(snapshot.listSources(), undefined, snapshot.formatDriftWarnings),
+          snapshot,
+          undefined,
+          parsed.booleans.has("diagnostics"),
+        );
         return 0;
       case "ls":
         await runList(parsed, snapshot, io, jsonMode);
@@ -232,6 +262,9 @@ export async function runLiteCli(argv: string[], io: LiteCliIo = defaultIo()): P
     }
     throw new UsageError(`Unhandled Lite command: ${parsed.command}.`);
   } catch (error) {
+    if (isBrokenPipeError(error)) {
+      return 0;
+    }
     const message = formatThrownMessage(error);
     if (envelopeContext) {
       const generatedAt = new Date((io.now ?? Date.now)()).toISOString();
@@ -258,7 +291,13 @@ export async function runLiteCli(argv: string[], io: LiteCliIo = defaultIo()): P
       io.stderr(`${JSON.stringify(buildErrorPayload(error, message), null, 2)}\n`);
     }
     else io.stderr(`${message}\n`);
-    return error instanceof UsageError || error instanceof QueryRequestError || error instanceof QueryValidationError || error instanceof AmbiguousReferenceError ? 2 : 1;
+    return error instanceof UsageError ||
+      error instanceof SessionReferenceNotFoundError ||
+      error instanceof QueryRequestError ||
+      error instanceof QueryValidationError ||
+      error instanceof AmbiguousReferenceError
+      ? 2
+      : 1;
   }
 }
 
@@ -275,15 +314,15 @@ function isDirectEntry(): boolean {
 }
 
 if (isDirectEntry()) {
+  installBrokenPipeHandler();
   runLiteCli(process.argv.slice(2)).then(
     (code) => {
       process.exitCode = code;
     },
-    () => {
-      // The main catch already reports errors; the only throws that escape are
-      // io failures (broken pipe, closed stderr). Keep the nonzero exit code
-      // instead of crashing with an unhandled rejection.
-      process.exitCode = 1;
+    (error) => {
+      // The main catch already reports errors; broken pipes exit cleanly with 0,
+      // while other io failures keep a nonzero exit code.
+      process.exitCode = isBrokenPipeError(error) ? 0 : 1;
     },
   );
 }
