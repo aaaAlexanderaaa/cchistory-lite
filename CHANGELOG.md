@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-26
+
 ### Added
 
 - Read-only Antigravity `conversation_summaries.db` pre-indexing (`packages/source-adapters/src/platforms/antigravity/summary-index.ts`) with bidirectional `parent_conversation_id` family closure, multi-store identity handling, unindexed `.db` lightweight header probing, and `max(summary, db, wal)` time-window pruning to accelerate `--dir`, `--since`, and targeted session scans without creating any store.
