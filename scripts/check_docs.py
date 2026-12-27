@@ -46,11 +46,12 @@ BANNED_JARGON = (
     "双层溯源子图",
     "三幕剧",
 )
-CORE_ROOT_DOCS = ("AGENTS.md", "ARCHITECTURE.md", "CHANGELOG.md", "PLAN.md", "README.md", "RELEASING.md", "mock_data/README.md")
+CORE_ROOT_DOCS = ("AGENTS.md", "ARCHITECTURE.md", "CHANGELOG.md", "PLAN.md", "README.md", "README_CN.md", "RELEASING.md", "mock_data/README.md")
 NORMATIVE_PROSE_FILES = {
     "AGENTS.md",
     "ARCHITECTURE.md",
     "README.md",
+    "README_CN.md",
     "RELEASING.md",
     "docs/contracts/working-discipline.md",
     "docs/research/README.md",

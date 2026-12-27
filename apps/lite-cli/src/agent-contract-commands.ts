@@ -121,7 +121,7 @@ export function buildAgentCommands(): Record<string, AgentCommandContract> {
       flags: [
         ...scanFlags,
         { name: "--content", kind: "value", values: ["conversation", "prompts"], default: "conversation", summary: "Search full user prompts and assistant replies (conversation) or titles/paths/prompts only (prompts)" },
-        { name: "--prompts-only", kind: "boolean", summary: "Shorthand for --content prompts (titles, paths, and first 16 KiB of user prompts only)" },
+        { name: "--prompts-only", kind: "boolean", summary: "Shorthand for --content prompts (titles, paths, and user prompts only)" },
         { name: "--group-by", kind: "value", values: ["session", "message"], default: "session", summary: "Group conversation matches per top-level session or return every matching message" },
         { name: "--limit", kind: "value", default: 50, summary: "Show at most n matching rows" },
         { name: "--offset", kind: "value", default: 0, summary: "Skip the first n matching rows" },

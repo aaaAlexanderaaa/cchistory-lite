@@ -539,3 +539,115 @@ test("[claude] duplicate (message.id, requestId) prefers nonzero 1h cache write 
     await rm(tempRoot, { recursive: true, force: true });
   }
 });
+
+test("[claude] retained_contributor_origin_paths skips observed and duplicate paths without duplicating replies or dropping tokens", async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), "cchistory-claude-retained-dedup-"));
+  try {
+    const fileA = path.join(tempRoot, "part1.jsonl");
+    const fileB = path.join(tempRoot, "part2.jsonl");
+    await writeFile(
+      fileA,
+      [
+        {
+          timestamp: "2026-03-09T01:00:00.000Z",
+          type: "user",
+          sessionId: "sess-claude-shared",
+          cwd: "/workspace",
+          message: { role: "user", content: [{ type: "text", text: "Prompt from part 1" }] },
+        },
+        {
+          timestamp: "2026-03-09T01:00:01.000Z",
+          type: "assistant",
+          sessionId: "sess-claude-shared",
+          requestId: "req-part-1",
+          cwd: "/workspace",
+          message: {
+            id: "msg-part-1",
+            role: "assistant",
+            model: "claude-sonnet-4-6",
+            content: [{ type: "text", text: "Reply from part 1" }],
+            usage: { input_tokens: 120, output_tokens: 30 },
+          },
+        },
+      ].map((line) => JSON.stringify(line)).join("\n") + "\n",
+      "utf8",
+    );
+    await writeFile(
+      fileB,
+      [
+        {
+          timestamp: "2026-03-09T01:05:00.000Z",
+          type: "user",
+          sessionId: "sess-claude-shared",
+          cwd: "/workspace",
+          message: { role: "user", content: [{ type: "text", text: "Prompt from part 2" }] },
+        },
+        {
+          timestamp: "2026-03-09T01:05:01.000Z",
+          type: "assistant",
+          sessionId: "sess-claude-shared",
+          requestId: "req-part-2",
+          cwd: "/workspace",
+          message: {
+            id: "msg-part-2",
+            role: "assistant",
+            model: "claude-sonnet-4-6",
+            content: [{ type: "text", text: "Reply from part 2" }],
+            usage: { input_tokens: 200, output_tokens: 50 },
+          },
+        },
+      ].map((line) => JSON.stringify(line)).join("\n") + "\n",
+      "utf8",
+    );
+
+    const source = createSourceDefinition("src-claude-retained-dedup", "claude_code", tempRoot);
+    const [initial] = (await runSourceProbe({ source_ids: [source.id] }, [source])).sources;
+    assert.ok(initial);
+    assert.equal(initial.turns.length, 2);
+    assert.equal(initial.contexts[0]?.assistant_replies.length, 1);
+    assert.equal(initial.turns[0]?.context_summary.token_usage?.input_tokens, 120);
+
+    // 1) Overlapping live source_file_paths + duplicated retained_contributor_origin_paths
+    const [overlapped] = (
+      await runSourceProbe(
+        {
+          source_ids: [source.id],
+          source_file_paths: { [source.id]: [fileA, fileB] },
+          previous_payloads: { [source.id]: initial },
+          retained_contributor_origin_paths: { [source.id]: [fileA, path.join(tempRoot, ".", "part1.jsonl")] },
+        },
+        [source],
+      )
+    ).sources;
+    assert.ok(overlapped);
+    assert.equal(overlapped.turns.length, 2);
+    const overlappedPart1Turn = overlapped.turns.find((t) => t.canonical_text.includes("part 1"));
+    const overlappedPart1Ctx = overlapped.contexts.find((c) => c.turn_id === overlappedPart1Turn?.id);
+    assert.equal(overlappedPart1Ctx?.assistant_replies.length, 1);
+    assert.equal(overlappedPart1Turn?.context_summary.token_usage?.input_tokens, 120);
+    assert.equal(overlappedPart1Turn?.context_summary.token_usage?.output_tokens, 30);
+
+    // 2) Deleted fileA retained via duplicate non-normalized retained_contributor_origin_paths
+    await rm(fileA);
+    const [dedupedRetained] = (
+      await runSourceProbe(
+        {
+          source_ids: [source.id],
+          source_file_paths: { [source.id]: [fileB] },
+          previous_payloads: { [source.id]: initial },
+          retained_contributor_origin_paths: { [source.id]: [fileA, path.join(tempRoot, ".", "part1.jsonl")] },
+        },
+        [source],
+      )
+    ).sources;
+    assert.ok(dedupedRetained);
+    assert.equal(dedupedRetained.turns.length, 2);
+    const retainedPart1Turn = dedupedRetained.turns.find((t) => t.canonical_text.includes("part 1"));
+    const retainedPart1Ctx = dedupedRetained.contexts.find((c) => c.turn_id === retainedPart1Turn?.id);
+    assert.equal(retainedPart1Ctx?.assistant_replies.length, 1);
+    assert.equal(retainedPart1Turn?.context_summary.token_usage?.input_tokens, 120);
+    assert.equal(retainedPart1Turn?.context_summary.token_usage?.output_tokens, 30);
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});

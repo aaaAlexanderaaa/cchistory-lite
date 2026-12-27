@@ -31,6 +31,8 @@ import {
   filterTopLevelSessions,
   filterTurnsByDirectoryScope,
   findHighlights,
+  MAX_HIGHLIGHTS_PER_TEXT,
+  MAX_SCORE_HIGHLIGHT_HITS,
   matchesSearchCandidatePlan,
   materializeSearchCandidate,
   orderSessionsByLastMessage,
@@ -1065,7 +1067,7 @@ test("top-level session collections exclude resolved delegated children on every
   );
 });
 
-test("shared search materialization matches the bounded Full candidate surface", () => {
+test("shared search materialization preserves complete canonical text while storage hints stay bounded", () => {
   const truncator = "...[truncated]";
   const utf8CutPrefix = "a".repeat(
     SEARCH_CANONICAL_TEXT_SCAN_BYTES - Buffer.byteLength(truncator, "utf8") - 1,
@@ -1110,10 +1112,8 @@ test("shared search materialization matches the bounded Full candidate surface",
     session,
     project_observation_candidates: [projectObservation],
   });
-  assert.equal(candidate.canonical_text, boundSearchCanonicalText(turn.canonical_text));
-  assert.ok(Buffer.byteLength(candidate.canonical_text ?? "", "utf8") <= SEARCH_CANONICAL_TEXT_SCAN_BYTES);
-  assert.ok(candidate.canonical_text?.endsWith(truncator));
-  assert.doesNotMatch(candidate.canonical_text ?? "", /tail-only-token/u);
+  assert.equal(candidate.canonical_text, turn.canonical_text);
+  assert.ok(Buffer.byteLength(candidate.canonical_text ?? "", "utf8") > SEARCH_CANONICAL_TEXT_SCAN_BYTES);
   const expectedPathParts = [
     "/turn/path",
     session.working_directory,
@@ -1136,7 +1136,7 @@ test("shared search materialization matches the bounded Full candidate surface",
     projects: [],
     candidates: [projectObservation],
     query: "tail-only-token",
-  }).total, 0);
+  }).total, 1);
   assert.equal(searchTurnsInMemory({
     turns: [turn],
     sessions: [session],
@@ -1144,6 +1144,88 @@ test("shared search materialization matches the bounded Full candidate surface",
     candidates: [projectObservation],
     query: "fingerprint-search-parity",
   }).total, 1);
+});
+
+test("findHighlights and relevance scoring stay bounded on multi-megabyte prompts while preserving tail hits and title priority", () => {
+  const source = createSource();
+  const titleSession = {
+    ...createSession(source),
+    id: "sess-title-match",
+    title: "a short title match",
+    canonical_title: "a short title match",
+  };
+  const titleTurn = {
+    ...createTurn(source, titleSession),
+    id: "turn-title-match",
+    turn_id: "turn-title-match",
+    canonical_text: "body without the query letter zzz",
+    submission_started_at: "2026-01-01T00:00:00.000Z",
+  };
+  const hugeSession = {
+    ...createSession(source),
+    id: "sess-huge-body",
+    title: "unlinked xyz prompt",
+    canonical_title: "unlinked xyz prompt",
+  };
+  const hugeBody = `${"a b ".repeat(1_250_000)}tail-only-needle`;
+  const hugeTurn = {
+    ...createTurn(source, hugeSession),
+    id: "turn-huge-body",
+    turn_id: "turn-huge-body",
+    canonical_text: hugeBody,
+    submission_started_at: "2026-01-02T00:00:00.000Z",
+  };
+
+  const denseHighlights = findHighlights(hugeBody, "a");
+  assert.equal(denseHighlights.length, MAX_HIGHLIGHTS_PER_TEXT);
+
+  const multiTermHighlights = findHighlights(hugeBody, "a tail-only-needle");
+  assert.ok(multiTermHighlights.length <= MAX_HIGHLIGHTS_PER_TEXT);
+  assert.ok(
+    multiTermHighlights.some((h) => h.start === 5_000_000 && h.end === 5_000_000 + "tail-only-needle".length),
+    "multi-term highlights must keep rare tail term offsets past 5 MB",
+  );
+
+  const nowMs = Date.parse("2026-01-03T00:00:00.000Z");
+  const cappedScore = computeRelevanceScore(hugeTurn, denseHighlights, nowMs, "text");
+  const atCapScore = computeRelevanceScore(hugeTurn, denseHighlights.slice(0, MAX_SCORE_HIGHLIGHT_HITS), nowMs, "text");
+  assert.equal(cappedScore, atCapScore);
+  assert.ok(cappedScore < 1000, "body highlight count must never drown TITLE_SCORE");
+
+  const turnSearch = searchTurnsInMemory({
+    turns: [hugeTurn, titleTurn],
+    sessions: [hugeSession, titleSession],
+    projects: [],
+    query: "a",
+    now_ms: nowMs,
+  });
+  assert.equal(turnSearch.total, 2);
+  assert.equal(turnSearch.results[0]?.turn.id, titleTurn.id);
+  assert.equal(turnSearch.results[1]?.highlights.length, MAX_HIGHLIGHTS_PER_TEXT);
+
+  const sessionSearch = searchSessionsInMemory({
+    turns: [hugeTurn, titleTurn],
+    sessions: [hugeSession, titleSession],
+    projects: [],
+    query: "a",
+    now_ms: nowMs,
+  });
+  assert.equal(sessionSearch.total, 2);
+  assert.equal(sessionSearch.results[0]?.session.id, titleSession.id);
+  assert.equal(sessionSearch.results[1]?.highlights.length, MAX_HIGHLIGHTS_PER_TEXT);
+
+  const tailSessionSearch = searchSessionsInMemory({
+    turns: [hugeTurn],
+    sessions: [hugeSession],
+    projects: [],
+    query: "a tail-only-needle",
+    now_ms: nowMs,
+  });
+  assert.equal(tailSessionSearch.total, 1);
+  assert.ok(
+    tailSessionSearch.results[0]?.highlights.some((h) => h.start === 5_000_000),
+    "session search must reuse bounded multi-term highlights including tail offsets",
+  );
 });
 
 test("shared project display projection hides zero-turn projects and orders the most useful projects first", () => {

@@ -127,7 +127,7 @@ export async function* streamSingleFileInputs(
       const previousEntry = previousIndex?.byOriginPath.get(path.normalize(filePath));
       const isOlderThanSince = changedSinceMs !== undefined && fileStats.mtime.getTime() < changedSinceMs;
       if (previousEntry && canReuseBlobFromStats(previousEntry, fileStats)) {
-        if (!previousIndex?.metadataOnly) {
+        if (!previousEntry.metadataOnly) {
           const sessionsById = new Map<string, SessionBuildInput>();
           mergePreviousFileEntry(sessionsById, fileOrphanBlobs, fileLossAudits, previousEntry);
           appendAll(fileSessionInputs, sessionsById.values());
@@ -178,7 +178,7 @@ export async function* streamSingleFileInputs(
         });
 
         if (previousEntry && canReuseCapturedBlob(previousEntry, capturedBlob.blob)) {
-          if (previousIndex?.metadataOnly) {
+          if (previousEntry.metadataOnly) {
             fileOrphanBlobs.push(capturedBlob.blob);
             if (capturedBlobHasFileBuffer(capturedBlob)) {
               fileTrustedBytesByBlobId.set(capturedBlob.blob.id, capturedBlob.fileBuffer);

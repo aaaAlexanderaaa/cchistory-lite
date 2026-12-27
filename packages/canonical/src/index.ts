@@ -180,6 +180,8 @@ export {
   compareTurnSearchResults,
   computeRelevanceScore,
   findHighlights,
+  MAX_HIGHLIGHTS_PER_TEXT,
+  MAX_SCORE_HIGHLIGHT_HITS,
   materializeSearchCandidate,
   matchesSearchCandidatePlan,
   matchesSearchCandidateQuery,

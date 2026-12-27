@@ -3,6 +3,7 @@
  * payload finalization, and compatibility re-exports for probe streaming and targeting.
  * Out of scope: Per-file capture, platform overlap suppression, and canonical semantics.
  */
+import path from "node:path";
 import type {
   CapturedBlob,
   Host,
@@ -14,6 +15,7 @@ import type {
   SourceSyncPayload,
 } from "@cchistory/domain";
 import { getDefaultSources, resolveSourceFormatProfile } from "./discovery.js";
+import { buildPreviousSourceIndex, mergePreviousFileEntry } from "./probe-incremental.js";
 import { mergeSessionBuildInput, selectAntigravityTargetInputs } from "./probe-session-merge.js";
 import { processCollectedSessions } from "./probe-sessions.js";
 import { buildHost, streamSourceProbe } from "./probe-source-stream.js";
@@ -33,6 +35,7 @@ interface SourceCollectorState {
   sessionsById: Map<string, SessionBuildInput>;
   orphanBlobs: CapturedBlob[];
   lossAudits: LossAuditRecord[];
+  observedOriginPaths: Set<string>;
   fileProcessingErrors: string[];
   filesObserved: number;
   missingSource: SourceStatus | undefined;
@@ -66,6 +69,7 @@ export async function runSourceProbe(
       sessionsById: new Map(),
       orphanBlobs: [],
       lossAudits: [],
+      observedOriginPaths: new Set(),
       fileProcessingErrors: [],
       filesObserved: 0,
       missingSource: undefined,
@@ -81,9 +85,11 @@ export async function runSourceProbe(
     if (event.kind === "source_missing") {
       state.missingSource = event.source;
     } else if (event.kind === "file_chunk") {
+      state.observedOriginPaths.add(path.normalize(event.chunk.origin_path));
       absorbChunk(state, event.chunk);
       state.filesObserved += 1;
     } else if (event.kind === "file_skip") {
+      state.observedOriginPaths.add(path.normalize(event.origin_path));
       if (event.chunk) {
         absorbChunk(state, event.chunk);
       }
@@ -116,11 +122,17 @@ export async function runSourceProbe(
 }
 
 function absorbChunk(
-  state: Pick<SourceCollectorState, "sessionsById" | "orphanBlobs" | "lossAudits">,
+  state: Pick<SourceCollectorState, "sessionsById" | "orphanBlobs" | "lossAudits" | "observedOriginPaths">,
   chunk: SourceProbeFileChunk,
 ): void {
   for (const sessionInput of chunk.session_inputs) {
+    for (const blob of sessionInput.blobs) {
+      state.observedOriginPaths.add(path.normalize(blob.origin_path));
+    }
     mergeSessionBuildInput(state.sessionsById, sessionInput);
+  }
+  for (const blob of chunk.orphan_blobs) {
+    state.observedOriginPaths.add(path.normalize(blob.origin_path));
   }
   appendAll(state.orphanBlobs, chunk.orphan_blobs);
   appendAll(state.lossAudits, chunk.loss_audits);
@@ -163,6 +175,30 @@ async function finalizeSourcePayload(
     message: `Deriving projections from ${state.sessionsById.size} session candidate(s)`,
   });
   const deriveStartedAt = Date.now();
+  const retainedOrigins = options.retained_contributor_origin_paths?.[state.source.id] ?? [];
+  if (retainedOrigins.length > 0) {
+    const previousPayload = options.previous_payloads?.[state.source.id];
+    const previous =
+      options.retain_raw_records !== false &&
+      previousPayload?.records.some((record) => record.raw_text_retained === false)
+        ? undefined
+        : buildPreviousSourceIndex(previousPayload, state.sourceFormatProfile);
+    const seenRetainedOrigins = new Set<string>();
+    for (const origin of retainedOrigins) {
+      const normalizedOrigin = path.normalize(origin);
+      if (seenRetainedOrigins.has(normalizedOrigin) || state.observedOriginPaths.has(normalizedOrigin)) {
+        continue;
+      }
+      seenRetainedOrigins.add(normalizedOrigin);
+      const entry = previous?.byOriginPath.get(normalizedOrigin);
+      if (!entry || entry.metadataOnly) {
+        throw new Error(
+          `Required retained session contributor unavailable for ${origin}; restore its input or complete replay before syncing this session.`,
+        );
+      }
+      mergePreviousFileEntry(state.sessionsById, state.orphanBlobs, state.lossAudits, entry);
+    }
+  }
   const processingCore = await processCollectedSessions(
     interpretSession,
     state.source.platform === "antigravity" && options.target_session_refs?.length

@@ -7,6 +7,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Added `README_CN.md` (cross-linked from `README.md`) and expanded npm discovery `keywords` in `scripts/build-lite-artifact.mjs`.
+- Added per-file `metadataOnly` reuse and `ProbeOptions.retained_contributor_origin_paths` in `@cchistory/source-adapters` for shared-core parity with full `cchistory`.
+
+### Fixed
+
+- Restored full canonical text search recall past 16 KiB (`materializeSearchCandidate`) while bounding per-text highlight collection (`MAX_HIGHLIGHTS_PER_TEXT = 64`) and hit-count score bonus (`MAX_SCORE_HIGHLIGHT_HITS = 20`) so long prompts stay searchable without inflating JSON payloads or drowning title relevance.
+
 ## [0.10.2] - 2026-12-26
 
 ### Added

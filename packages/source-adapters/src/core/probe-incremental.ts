@@ -44,11 +44,11 @@ export interface PreviousFileEntry {
   sessionInputs: SessionBuildInput[];
   orphanBlobs: CapturedBlob[];
   lossAudits: LossAuditRecord[];
+  metadataOnly: boolean;
 }
 
 export interface PreviousSourceIndex {
   byOriginPath: Map<string, PreviousFileEntry>;
-  metadataOnly: boolean;
 }
 
 export function mergePreviousFileEntry(
@@ -237,17 +237,17 @@ export function buildPreviousSourceIndex(
       sessionInputs,
       orphanBlobs: blobs.filter((blob) => !recordBlobIds.has(blob.id)),
       lossAudits: dedupeById(fileLossAudits.filter((audit) => !sessionLossAuditIds.has(audit.id))),
+      metadataOnly:
+        fileRecords.length === 0 &&
+        fileFragments.length === 0 &&
+        fileAtoms.length === 0 &&
+        sessionInputs.length === 0 &&
+        fileLossAudits.length === 0,
     });
   }
 
   return {
     byOriginPath,
-    metadataOnly:
-      previousPayload.records.length === 0 &&
-      previousPayload.fragments.length === 0 &&
-      previousPayload.atoms.length === 0 &&
-      previousPayload.edges.length === 0 &&
-      previousPayload.sessions.length === 0,
   };
 }
 

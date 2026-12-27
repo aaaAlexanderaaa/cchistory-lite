@@ -295,8 +295,8 @@ test("Lite materializer resolves canonical history across the fixture-backed ada
     assert.ok(liteSearch.results.every((result) => lite.getTurnContext(result.turn.id)));
 
     for (const [query, expectedTotal] of [
-      // A token that only exists past the indexed head of a long turn stays unsearchable.
-      ["lite-full-tail-only-token", 0],
+      // Long turns past 16 KiB remain searchable end-to-end (no head-only truncation).
+      ["lite-full-tail-only-token", 1],
       // A project-observation fingerprint stays searchable.
       ["fingerprint-lite-full-search-parity", undefined],
     ] as const) {

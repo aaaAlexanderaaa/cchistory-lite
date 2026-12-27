@@ -82,6 +82,8 @@ export interface ProbeOptions {
   /** When true, defer missing target_session_refs validation to multi-source runtime orchestration. */
   allow_missing_target_sessions?: boolean;
   previous_payloads?: Record<string, SourceSyncPayload | undefined>;
+  /** Collector-only retained contributors (absolute paths matching blob.origin_path); never stat/capture or count as observed. */
+  retained_contributor_origin_paths?: Record<string, readonly string[] | undefined>;
   /** Explicit host discovery context forwarded into supplemental root resolution and fork lookup. */
   discovery_context?: Pick<
     import("../platforms/types.js").SupplementalSourceRootsOptions,

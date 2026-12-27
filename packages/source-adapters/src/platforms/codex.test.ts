@@ -1390,3 +1390,183 @@ test("[codex] handles late-2026 response_item subtypes (additional_tools, config
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("[codex] retained_contributor_origin_paths merges previous contributors without re-stating and enforces non-metadataOnly", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cchistory-codex-retained-"));
+  try {
+    const codexDir = path.join(root, "sessions");
+    await mkdir(codexDir, { recursive: true });
+    const fileA = path.join(codexDir, "rollout-2026-12-20T00-00-00-part1.jsonl");
+    const fileB = path.join(codexDir, "rollout-2026-12-20T00-01-00-part2.jsonl");
+    await writeFile(
+      fileA,
+      [
+        { timestamp: "2026-12-20T00:00:00.000Z", type: "session_meta", payload: { id: "codex-shared", cwd: "/w/shared" } },
+        { timestamp: "2026-12-20T00:00:01.000Z", type: "event_msg", payload: { type: "user_message", message: "Turn from part 1" } },
+        { timestamp: "2026-12-20T00:00:02.000Z", type: "event_msg", payload: { type: "agent_message", message: "Reply to part 1" } },
+      ].map((l) => JSON.stringify(l)).join("\n") + "\n",
+      "utf8",
+    );
+    await writeFile(
+      fileB,
+      [
+        { timestamp: "2026-12-20T00:01:00.000Z", type: "session_meta", payload: { id: "codex-shared", cwd: "/w/shared" } },
+        { timestamp: "2026-12-20T00:01:01.000Z", type: "event_msg", payload: { type: "user_message", message: "Turn from part 2" } },
+        { timestamp: "2026-12-20T00:01:02.000Z", type: "event_msg", payload: { type: "agent_message", message: "Reply to part 2" } },
+      ].map((l) => JSON.stringify(l)).join("\n") + "\n",
+      "utf8",
+    );
+
+    const source = createSourceDefinition("src-codex-retained", "codex", codexDir);
+    const [initial] = (await runSourceProbe({ source_ids: [source.id] }, [source])).sources;
+    assert.ok(initial);
+    assert.equal(initial.turns.length, 2);
+
+    // Delete fileA on disk; sync only fileB while retaining fileA from previous_payloads.
+    await rm(fileA);
+    const [merged] = (
+      await runSourceProbe(
+        {
+          source_ids: [source.id],
+          source_file_paths: { [source.id]: [fileB] },
+          previous_payloads: { [source.id]: initial },
+          retained_contributor_origin_paths: { [source.id]: [fileA] },
+        },
+        [source],
+      )
+    ).sources;
+    assert.ok(merged);
+    assert.equal(merged.turns.length, 2);
+    assert.ok(merged.turns.some((t) => t.canonical_text.includes("Turn from part 1")));
+    assert.ok(merged.turns.some((t) => t.canonical_text.includes("Turn from part 2")));
+
+    // Missing or metadata-only retained contributor fails loudly.
+    await assert.rejects(
+      () =>
+        runSourceProbe(
+          {
+            source_ids: [source.id],
+            source_file_paths: { [source.id]: [fileB] },
+            previous_payloads: { [source.id]: { ...initial, records: [], fragments: [], atoms: [], edges: [], sessions: [] } },
+            retained_contributor_origin_paths: { [source.id]: [fileA] },
+          },
+          [source],
+        ),
+      /Required retained session contributor unavailable/u,
+    );
+
+    // Stripped raw_text_retained === false payload is rejected when caller requests retained raw records (default).
+    const strippedInitial: SourceSyncPayload = {
+      ...initial,
+      records: initial.records.map((record) => ({ ...record, raw_json: "", raw_text_retained: false })),
+    };
+    await assert.rejects(
+      () =>
+        runSourceProbe(
+          {
+            source_ids: [source.id],
+            source_file_paths: { [source.id]: [fileB] },
+            previous_payloads: { [source.id]: strippedInitial },
+            retained_contributor_origin_paths: { [source.id]: [fileA] },
+          },
+          [source],
+        ),
+      /Required retained session contributor unavailable/u,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("[codex] incremental reuse preserves genuinely empty JSONL blobs and records_missing audits while skipping true metadata-only placeholders", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cchistory-codex-empty-reuse-"));
+  try {
+    const codexDir = path.join(root, "sessions");
+    await mkdir(codexDir, { recursive: true });
+    const validFile = path.join(codexDir, "rollout-2026-12-20T00-00-00-valid.jsonl");
+    const emptyFile = path.join(codexDir, "rollout-2026-12-20T00-01-00-empty.jsonl");
+    await writeFile(
+      validFile,
+      [
+        { timestamp: "2026-12-20T00:00:00.000Z", type: "session_meta", payload: { id: "codex-valid-mixed", cwd: "/w/mixed" } },
+        { timestamp: "2026-12-20T00:00:01.000Z", type: "event_msg", payload: { type: "user_message", message: "Mixed dir turn" } },
+        { timestamp: "2026-12-20T00:00:02.000Z", type: "event_msg", payload: { type: "agent_message", message: "Mixed dir reply" } },
+      ].map((l) => JSON.stringify(l)).join("\n") + "\n",
+      "utf8",
+    );
+    await writeFile(emptyFile, "", "utf8");
+
+    const source = createSourceDefinition("src-codex-empty-reuse", "codex", codexDir);
+    const [initial] = (await runSourceProbe({ source_ids: [source.id] }, [source])).sources;
+    assert.ok(initial);
+    assert.equal(initial.turns.length, 1);
+    const initialEmptyBlob = initial.blobs.find((b) => path.normalize(b.origin_path) === path.normalize(emptyFile));
+    assert.ok(initialEmptyBlob, "initial scan must record empty.jsonl blob");
+    assert.ok(
+      initial.loss_audits.some((a) => a.blob_ref === initialEmptyBlob.id && a.diagnostic_code === "records_missing"),
+      "initial scan must emit records_missing loss audit for empty.jsonl",
+    );
+
+    // 1) Stat-hit incremental re-scan must keep empty.jsonl blob and records_missing audit.
+    const [statReused] = (
+      await runSourceProbe({ source_ids: [source.id], previous_payloads: { [source.id]: initial } }, [source])
+    ).sources;
+    assert.ok(statReused);
+    assert.equal(statReused.turns.length, 1);
+    assert.ok(
+      statReused.blobs.some((b) => path.normalize(b.origin_path) === path.normalize(emptyFile)),
+      "stat-hit reuse must preserve genuinely empty.jsonl blob",
+    );
+    assert.ok(
+      statReused.loss_audits.some((a) => a.diagnostic_code === "records_missing"),
+      "stat-hit reuse must preserve records_missing loss audit",
+    );
+
+    // 2) Touch mtime so stat-hit misses and checksum-hit runs; must still preserve empty.jsonl blob and audit.
+    const bumped = new Date(Date.now() + 5_000);
+    await utimes(emptyFile, bumped, bumped);
+    const [checksumReused] = (
+      await runSourceProbe({ source_ids: [source.id], previous_payloads: { [source.id]: initial } }, [source])
+    ).sources;
+    assert.ok(checksumReused);
+    assert.equal(checksumReused.turns.length, 1);
+    assert.ok(
+      checksumReused.blobs.some((b) => path.normalize(b.origin_path) === path.normalize(emptyFile)),
+      "checksum-hit reuse must preserve genuinely empty.jsonl blob",
+    );
+    assert.ok(
+      checksumReused.loss_audits.some((a) => a.diagnostic_code === "records_missing"),
+      "checksum-hit reuse must preserve records_missing loss audit",
+    );
+
+    // 3) True metadata-only placeholder (no records/fragments/atoms/sessions/loss_audits) still skips cleanly on stat-hit.
+    const metadataOnlyPrevious: SourceSyncPayload = {
+      ...initial,
+      blobs: initial.blobs.filter((b) => path.normalize(b.origin_path) === path.normalize(validFile)),
+      records: [],
+      fragments: [],
+      atoms: [],
+      edges: [],
+      candidates: [],
+      sessions: [],
+      turns: [],
+      contexts: [],
+      loss_audits: [],
+    };
+    const [metaSkipped] = (
+      await runSourceProbe(
+        {
+          source_ids: [source.id],
+          source_file_paths: { [source.id]: [validFile] },
+          previous_payloads: { [source.id]: metadataOnlyPrevious },
+        },
+        [source],
+      )
+    ).sources;
+    assert.ok(metaSkipped);
+    assert.equal(metaSkipped.blobs.length, 0);
+    assert.equal(metaSkipped.turns.length, 0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

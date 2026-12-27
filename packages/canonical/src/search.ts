@@ -17,6 +17,8 @@ import { asOptionalString } from "./utils.js";
 
 export const SEARCH_CANONICAL_TEXT_SCAN_BYTES = 16 * 1024;
 export const SEARCH_TRUNCATION_MARKER = "...[truncated]";
+export const MAX_HIGHLIGHTS_PER_TEXT = 64;
+export const MAX_SCORE_HIGHLIGHT_HITS = 20;
 const TITLE_SCORE = 1000;
 const TEXT_SCORE = 100;
 const PATH_SCORE = 10;
@@ -175,17 +177,14 @@ export function searchSessionsInMemory(input: SearchSessionsInMemoryInput): {
     turnMatches.sort(compareTurnSearchResults);
     const bestTurn = turnMatches[0];
     const matchField: SearchMatchField = titleHit ? "title" : bestTurn?.match_field ?? "title";
-    const highlightSource = titleHit ? titleText : bestTurn?.match_field === "path"
-      ? materializeSearchCandidate({
-          turn: bestTurn.turn,
-          session,
-          project_observation_candidates: indexes.projectObservationCandidatesBySessionId.get(session.id),
-        }).path_text ?? ""
-      : bestTurn?.turn.canonical_text ?? "";
     const recencyTurn = bestTurn?.turn ?? {
       submission_started_at: session.updated_at,
     };
-    const highlights = query.length > 0 ? findHighlights(highlightSource, query) : [];
+    const highlights = titleHit
+      ? query.length > 0
+        ? findHighlights(titleText, query)
+        : []
+      : bestTurn?.highlights ?? [];
     matched.push({
       session,
       project: session.primary_project_id
@@ -289,7 +288,7 @@ export function materializeSearchCandidate(input: MaterializeSearchCandidateInpu
   }
 
   return {
-    canonical_text: boundSearchCanonicalText(input.turn.canonical_text ?? ""),
+    canonical_text: input.turn.canonical_text ?? "",
     path_text: pathParts.filter((value): value is string => Boolean(value)).join(" ") || undefined,
     title_text: sessionTitleText(input.session) || undefined,
   };
@@ -334,7 +333,7 @@ export function computeRelevanceScore(
   matchField: SearchMatchField = "text",
 ): number {
   const fieldWeight = matchField === "title" ? TITLE_SCORE : matchField === "path" ? PATH_SCORE : TEXT_SCORE;
-  return fieldWeight + highlights.length * 10 + computeSearchRecencyScore(turn, nowMs);
+  return fieldWeight + Math.min(highlights.length, MAX_SCORE_HIGHLIGHT_HITS) * 10 + computeSearchRecencyScore(turn, nowMs);
 }
 
 export function findHighlights(text: string, query: string): SearchHighlight[] {
@@ -348,19 +347,23 @@ export function findHighlights(text: string, query: string): SearchHighlight[] {
     return [];
   }
 
+  const boundedTerms = terms.slice(0, MAX_HIGHLIGHTS_PER_TEXT);
+  const perTermLimit = Math.max(1, Math.floor(MAX_HIGHLIGHTS_PER_TEXT / boundedTerms.length));
   const highlights: SearchHighlight[] = [];
-  for (const term of terms) {
+  for (const term of boundedTerms) {
     const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const regex = new RegExp(escaped, "gi");
     let match: RegExpExecArray | null;
-    while ((match = regex.exec(text)) !== null) {
+    let termCount = 0;
+    while (termCount < perTermLimit && (match = regex.exec(text)) !== null) {
       highlights.push({ start: match.index, end: match.index + match[0].length });
+      termCount += 1;
       if (match[0].length === 0) {
         regex.lastIndex += 1;
       }
     }
   }
-  return mergeHighlights(highlights);
+  return mergeHighlights(highlights).slice(0, MAX_HIGHLIGHTS_PER_TEXT);
 }
 
 export function matchesSearchCandidateQuery(candidate: SearchCandidateFields, query: string): boolean {

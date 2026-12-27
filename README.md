@@ -1,11 +1,16 @@
 # CC History Lite
 
+English | [中文](README_CN.md)
+
 Browse, search, and audit your local coding-agent history across 23 tools — Claude Code, Codex,
 Cursor, Cline, Roo Code, Antigravity, Gemini CLI, OpenCode, and more — directly from their native
 files on disk.
 
 CLI, TUI, and one-way offline HTML reports. **Zero persistent store.** Read-only against native
 sources. Runs on a laptop, over SSH, or as a structured JSON/SQL subprocess for another agent.
+
+Need a persistent SQLite archive (surviving upstream 30-day log cleanup), manual project triage,
+and a local Web UI? See the full edition: [`aaaAlexanderaaa/cchistory`](https://github.com/aaaAlexanderaaa/cchistory).
 
 Published on npm as [`@cchistory/lite`](https://www.npmjs.com/package/@cchistory/lite) (requires
 Node.js >= 22).
