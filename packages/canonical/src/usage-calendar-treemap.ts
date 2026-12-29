@@ -14,7 +14,7 @@ import type {
   UsageCalendarMetric,
 } from "@cchistory/domain";
 import { UNASSIGNED_PROJECT_KEY, formatExecutionRoleLabel, type UsageAggregationRow } from "./usage.js";
-import type { createEmptyCostBreakdown } from "./usage-pricing.js";
+import type { EvaluatedRowCost } from "./usage-pricing.js";
 
 export const CALENDAR_TOP_CATEGORY_SLOTS = 2;
 export const CALENDAR_OTHER_COLOR_SLOT = 2;
@@ -104,24 +104,36 @@ export function addMixCategoryContributions(
   dayCats: Map<string, CategoryTotals>,
   globalCats: Map<string, CategoryTotals>,
   row: UsageAggregationRow,
-  cost: ReturnType<typeof createEmptyCostBreakdown>,
+  cost: Pick<
+    EvaluatedRowCost,
+    | "inAdj"
+    | "inList"
+    | "outAdj"
+    | "outList"
+    | "reasAdj"
+    | "reasList"
+    | "crAdj"
+    | "crList"
+    | "cwAdj"
+    | "cwList"
+  >,
   metric: UsageCalendarMetric,
 ): void {
   const parts: Array<{ key: string; label: string; tokens: number; adjUsd: number; listUsd: number }> = [
-    { key: "input", label: "Input", tokens: row.input_tokens, adjUsd: cost.input_adjusted_cost_usd, listUsd: cost.input_list_cost_usd },
+    { key: "input", label: "Input", tokens: row.input_tokens, adjUsd: cost.inAdj, listUsd: cost.inList },
     {
       key: "output",
       label: "Output",
       tokens: row.non_reasoning_output_tokens + row.reasoning_for_billing_tokens,
-      adjUsd: cost.output_adjusted_cost_usd + cost.reasoning_adjusted_cost_usd,
-      listUsd: cost.output_list_cost_usd + cost.reasoning_list_cost_usd,
+      adjUsd: cost.outAdj + cost.reasAdj,
+      listUsd: cost.outList + cost.reasList,
     },
     {
       key: "cache",
       label: "Cache",
       tokens: row.cache_read_input_tokens + row.cache_creation_input_tokens,
-      adjUsd: cost.cache_read_adjusted_cost_usd + cost.cache_write_adjusted_cost_usd,
-      listUsd: cost.cache_read_list_cost_usd + cost.cache_write_list_cost_usd,
+      adjUsd: cost.crAdj + cost.cwAdj,
+      listUsd: cost.crList + cost.cwList,
     },
   ];
   const totalPartTok = parts.reduce((sum, p) => sum + p.tokens, 0);

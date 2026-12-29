@@ -20,12 +20,13 @@ import type {
 } from "@cchistory/domain";
 import type { UsageAggregationRow, UsageFilters, UsageSourceData } from "./usage.js";
 import {
-  addResolvedModelUsageToCostBreakdown,
-  createEmptyCostBreakdown,
-  resolveModelPricing,
+  createPricingResolverSession,
+  evaluateRowCost,
+  selectHighestContextTier,
+  type EvaluatedRowCost,
+  type PricingResolverSession,
   type ResolvedModelPricing,
 } from "./usage-pricing.js";
-import { resolveEffectivePricingRules } from "./usage-pricing-rules.js";
 
 /** Per-call warm cache hit ratio buckets. */
 export const CALL_CACHE_HIT_HEALTHY_RATIO = 0.9;
@@ -140,42 +141,52 @@ export function evaluateUsageRowsForDiagnostics(
   rows: readonly UsageAggregationRow[],
   filters: UsageFilters,
   delegation: DelegationIndex,
+  options: { pricingSession?: PricingResolverSession; precomputedCosts?: readonly EvaluatedRowCost[] } = {},
 ): EvaluatedUsageRow[] {
-  const rules = resolveEffectivePricingRules(filters.pricing);
-  const pricingCache = new Map<string, ResolvedModelPricing>();
-  const evaluated: EvaluatedUsageRow[] = rows.map((row, rowIndex) => {
+  return evaluateUsageRowsForDiagnosticsWithThreads(rows, filters, delegation, options).evaluated;
+}
+
+export function evaluateUsageRowsForDiagnosticsWithThreads(
+  rows: readonly UsageAggregationRow[],
+  filters: UsageFilters,
+  delegation: DelegationIndex,
+  options: { pricingSession?: PricingResolverSession; precomputedCosts?: readonly EvaluatedRowCost[] } = {},
+): { evaluated: EvaluatedUsageRow[]; sortedThreads: Map<string, EvaluatedUsageRow[]> } {
+  const session = options.pricingSession ?? createPricingResolverSession(filters.pricing);
+  const precomputed = options.precomputedCosts;
+  const resolvedByIndex: ResolvedModelPricing[] = new Array(rows.length);
+  const evaluated: EvaluatedUsageRow[] = new Array(rows.length);
+
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+    const row = rows[rowIndex]!;
     const parentSessionId = delegation.parentByChild.get(row.session_id);
     const isSubagent = row.execution_role === "subagent" || Boolean(row.subagent_key || parentSessionId);
     const effectiveRole = isSubagent ? "subagent" : row.execution_role;
     const effectiveAgent = row.agent_name ?? row.subagent_key ?? delegation.agentKeyByChild.get(row.session_id);
-    const cacheKey = `${row.model}\0${row.source_platform}\0${effectiveRole}\0${effectiveAgent ?? ""}`;
-    let resolved = pricingCache.get(cacheKey);
-    if (!resolved) {
-      resolved = resolveModelPricing(
-        row.model,
-        filters.pricing,
-        {
-          source_platform: row.source_platform,
-          execution_role: effectiveRole,
-          agent_name: effectiveAgent,
-        },
-        rules,
-      );
-      pricingCache.set(cacheKey, resolved);
-    }
-    const cost = createEmptyCostBreakdown();
-    addResolvedModelUsageToCostBreakdown(cost, resolved, row);
+    const cost =
+      precomputed && effectiveRole === row.execution_role && effectiveAgent === row.agent_name
+        ? precomputed[rowIndex]!
+        : evaluateRowCost(
+            session.resolve(row.model, {
+              source_platform: row.source_platform,
+              execution_role: effectiveRole,
+              agent_name: effectiveAgent,
+            }),
+            row,
+          );
+    resolvedByIndex[rowIndex] = cost.resolved;
+
     const totalInput = row.input_tokens + row.cache_read_input_tokens + row.cache_creation_input_tokens;
     const contextInput = row.context_input_tokens ?? totalInput;
     const cacheHitRatio = totalInput > 0 ? row.cache_read_input_tokens / totalInput : null;
-    return {
+    evaluated[rowIndex] = {
       rowIndex,
       row,
-      provider: resolved.provider,
-      listCostUsd: cost.list_cost_usd,
-      adjustedCostUsd: cost.adjusted_cost_usd,
-      highContextTier: (cost.high_context_call_count ?? 0) > 0,
-      cacheAdjustedSavingsUsd: cost.cache_adjusted_savings_usd ?? 0,
+      provider: cost.resolved.provider,
+      listCostUsd: cost.listCost,
+      adjustedCostUsd: cost.adjCost,
+      highContextTier: cost.highContextTier,
+      cacheAdjustedSavingsUsd: cost.cacheAdjSavings,
       totalInputTokens: totalInput,
       contextInputTokens: contextInput,
       cacheHitRatio,
@@ -189,23 +200,27 @@ export function evaluateUsageRowsForDiagnostics(
       missExtraCostUsd: 0,
       anomalyKinds: [],
     };
-  });
-
-  // Group by execution thread (session + main/sidecar) so interleaved sidecar calls never corrupt continuity.
-  // Session-aggregate rows (e.g. Hermes per-model session totals) are excluded from per-call continuity.
-  const byThread = new Map<string, EvaluatedUsageRow[]>();
-  for (const item of evaluated) {
-    if (!observedCalls(item.row)) continue;
-    const list = byThread.get(item.threadKey) ?? [];
-    list.push(item);
-    byThread.set(item.threadKey, list);
   }
 
-  for (const thread of byThread.values()) {
-    thread.sort(compareEvaluatedRows);
+  // Group and sort all execution threads once so downstream tool-pattern and anomaly passes reuse them.
+  const sortedThreads = new Map<string, EvaluatedUsageRow[]>();
+  for (let i = 0; i < evaluated.length; i += 1) {
+    const item = evaluated[i]!;
+    let list = sortedThreads.get(item.threadKey);
+    if (!list) {
+      list = [];
+      sortedThreads.set(item.threadKey, list);
+    }
+    list.push(item);
+  }
+
+  // Session-aggregate rows (e.g. Hermes per-model session totals) are excluded from per-call continuity.
+  for (const thread of sortedThreads.values()) {
+    if (thread.length > 1) thread.sort(compareEvaluatedRows);
     let prev: EvaluatedUsageRow | undefined;
     for (let idx = 0; idx < thread.length; idx += 1) {
       const cur = thread[idx]!;
+      if (!observedCalls(cur.row)) continue;
       if (prev) {
         if (Number.isFinite(cur.row.timestamp_ms) && Number.isFinite(prev.row.timestamp_ms)) {
           cur.gapMs = Math.max(0, cur.row.timestamp_ms - prev.row.timestamp_ms);
@@ -227,13 +242,13 @@ export function evaluateUsageRowsForDiagnostics(
       } else {
         cur.cacheStatus = "miss";
         cur.missCause = classifyCacheMissCause(prev, cur);
-        cur.missExtraCostUsd = estimateMissExtraCostUsd(cur, filters);
+        cur.missExtraCostUsd = estimateMissExtraCostUsd(cur, resolvedByIndex[cur.rowIndex]!);
       }
       prev = cur;
     }
   }
 
-  return evaluated;
+  return { evaluated, sortedThreads };
 }
 
 function classifyCacheMissCause(prev: EvaluatedUsageRow, cur: EvaluatedUsageRow): CacheMissCause {
@@ -253,22 +268,12 @@ function classifyCacheMissCause(prev: EvaluatedUsageRow, cur: EvaluatedUsageRow)
   return "prefix_invalidation";
 }
 
-function estimateMissExtraCostUsd(item: EvaluatedUsageRow, filters: UsageFilters): number {
-  const resolved = resolveModelPricing(item.row.model, filters.pricing, {
-    source_platform: item.row.source_platform,
-    execution_role: item.isSubagent ? "subagent" : item.row.execution_role,
-    agent_name: item.agentKey ?? item.row.agent_name,
-  });
+function estimateMissExtraCostUsd(item: EvaluatedUsageRow, resolved: ResolvedModelPricing): number {
   let prices = resolved.unit_prices;
   if (!prices) return 0;
-  let activeTier: import("@cchistory/domain").ModelContextPriceTier | undefined;
-  if (item.row.context_input_tokens !== undefined) {
-    const tier = prices.context_tiers?.filter(t => item.row.context_input_tokens! > t.above_input_tokens)
-      .sort((a, b) => b.above_input_tokens - a.above_input_tokens)[0];
-    if (tier) {
-      activeTier = tier;
-      prices = { ...prices, ...tier };
-    }
+  const activeTier = selectHighestContextTier(prices.context_tiers, item.row.context_input_tokens);
+  if (activeTier) {
+    prices = { ...prices, ...activeTier };
   }
   const mult = resolved.multipliers;
   const cacheReadRate = (prices.cache_read ?? prices.input) * mult.model * mult.cache_read;

@@ -22,6 +22,7 @@ import type {
   UsageCalendarSnapshot,
   UsageCalendarTheme,
   UsageMatrixSort,
+  UsageStatsDimension,
   UsageStatsRollupRow,
   UsageTimeBucket,
   UsageTimePreset,
@@ -241,6 +242,7 @@ export interface LiteStatsResolvedViewData {
   breakdown: UsageBreakdownSnapshot;
   calendar?: UsageCalendarSnapshot;
   quadrantRows: Record<LiteStatsQuadrant, UsageStatsRollupRow[]>;
+  matrixDimensions: readonly UsageStatsDimension[];
   matrixRows: NonNullable<UsageBreakdownSnapshot["matrix"]>["rows"];
   sessionRows: UsageStatsRollupRow[];
   anomalies: readonly UsageAnomaly[];
@@ -367,19 +369,20 @@ function activeCursorKey(stats: LiteStatsState): keyof LiteStatsCursors {
 
 function clampStatsCursors(stats: LiteStatsState, data: LiteStatsResolvedViewData): LiteStatsState {
   const clamp = (value: number, len: number) => (len <= 0 ? 0 : Math.min(Math.max(0, value), len - 1));
+  const isQuad = stats.view === "quad";
   return {
     ...stats,
     cursors: {
-      source: clamp(stats.cursors.source, data.quadrantRows.source.length),
-      project: clamp(stats.cursors.project, data.quadrantRows.project.length),
-      model: clamp(stats.cursors.model, data.quadrantRows.model.length),
-      day: clamp(stats.cursors.day, data.quadrantRows.day.length),
-      matrix: clamp(stats.cursors.matrix, data.matrixRows.length),
-      sessions: clamp(stats.cursors.sessions, data.sessionRows.length),
+      source: isQuad ? clamp(stats.cursors.source, data.quadrantRows.source.length) : stats.cursors.source,
+      project: isQuad ? clamp(stats.cursors.project, data.quadrantRows.project.length) : stats.cursors.project,
+      model: isQuad ? clamp(stats.cursors.model, data.quadrantRows.model.length) : stats.cursors.model,
+      day: isQuad ? clamp(stats.cursors.day, data.quadrantRows.day.length) : stats.cursors.day,
+      matrix: stats.view === "matrix" ? clamp(stats.cursors.matrix, data.matrixRows.length) : stats.cursors.matrix,
+      sessions: stats.view === "sessions" ? clamp(stats.cursors.sessions, data.sessionRows.length) : stats.cursors.sessions,
       anomalies: clamp(stats.cursors.anomalies, data.anomalies.length),
       families: clamp(stats.cursors.families, data.families.length),
       tools: clamp(stats.cursors.tools, data.toolPatterns.length),
-      trace: clamp(stats.cursors.trace, data.traceReport?.calls.length ?? 0),
+      trace: stats.view === "trace" ? clamp(stats.cursors.trace, data.traceReport?.calls.length ?? 0) : stats.cursors.trace,
       rules: clamp(stats.cursors.rules, data.appliedRules.length),
       multipliers: clamp(stats.cursors.multipliers, data.modelResolutions.length),
     },
@@ -434,48 +437,56 @@ export function reduceLiteStatsState(
   stats: LiteStatsState,
   action: LiteStatsAction,
 ): LiteStatsState {
-  const data = resolveStatsViewData(model, stats);
-  const clamped = clampStatsCursors(stats, data);
+  // Resolve current view data lazily so pure state/view/edit/filter transitions never pay for
+  // recomputing the pre-action snapshot.
+  let cachedCurrent: { data: LiteStatsResolvedViewData; clamped: LiteStatsState } | undefined;
+  const resolveCurrent = () => {
+    if (!cachedCurrent) {
+      const data = resolveStatsViewData(model, stats);
+      cachedCurrent = { data, clamped: clampStatsCursors(stats, data) };
+    }
+    return cachedCurrent;
+  };
 
   switch (action.type) {
     case "stats-cycle-quadrant": {
-      const idx = STATS_QUADRANTS.indexOf(clamped.activeQuadrant);
+      const idx = STATS_QUADRANTS.indexOf(stats.activeQuadrant);
       const nextIdx = (idx + (action.reverse ? -1 : 1) + STATS_QUADRANTS.length) % STATS_QUADRANTS.length;
-      return { ...clamped, activeQuadrant: STATS_QUADRANTS[nextIdx] ?? "source" };
+      return { ...stats, activeQuadrant: STATS_QUADRANTS[nextIdx] ?? "source" };
     }
     case "stats-focus-quadrant":
-      return { ...clamped, view: "quad", activeQuadrant: action.quadrant };
+      return { ...stats, view: "quad", activeQuadrant: action.quadrant };
     case "stats-set-view":
-      return { ...clamped, view: action.view, editing: undefined, menuOpen: false, menuCursor: 0 };
+      return { ...stats, view: action.view, editing: undefined, menuOpen: false, menuCursor: 0 };
     case "stats-toggle-view":
       return {
-        ...clamped,
-        view: clamped.view === action.view ? "quad" : action.view,
+        ...stats,
+        view: stats.view === action.view ? "quad" : action.view,
         editing: undefined,
         menuOpen: false,
         menuCursor: 0,
       };
     case "stats-menu-toggle":
-      return { ...clamped, menuOpen: !clamped.menuOpen, menuCursor: clamped.menuOpen ? 0 : clamped.menuCursor };
+      return { ...stats, menuOpen: !stats.menuOpen, menuCursor: stats.menuOpen ? 0 : stats.menuCursor };
     case "stats-menu-close":
-      return clamped.menuOpen ? { ...clamped, menuOpen: false, menuCursor: 0 } : clamped;
+      return stats.menuOpen ? { ...stats, menuOpen: false, menuCursor: 0 } : stats;
     case "stats-cycle-anomalies-tab": {
-      const idx = STATS_ANOMALIES_TABS.indexOf(clamped.anomaliesTab);
+      const idx = STATS_ANOMALIES_TABS.indexOf(stats.anomaliesTab);
       const nextTab = STATS_ANOMALIES_TABS[(idx + 1) % STATS_ANOMALIES_TABS.length] ?? "anomalies";
-      return { ...clamped, anomaliesTab: nextTab };
+      return { ...stats, anomaliesTab: nextTab };
     }
     case "stats-open-trace": {
       const returnView =
-        action.returnView ?? (clamped.view === "trace" ? clamped.traceReturnView : clamped.view);
+        action.returnView ?? (stats.view === "trace" ? stats.traceReturnView : stats.view);
       const updated: LiteStatsState = {
-        ...clamped,
+        ...stats,
         view: "trace",
         traceSessionId: action.sessionId,
         traceReturnView: returnView,
         traceReturnOverlay: action.returnOverlay ?? "stats",
         traceOnlyAnomalies: false,
         traceColPage: 0,
-        cursors: { ...clamped.cursors, trace: 0 },
+        cursors: { ...stats.cursors, trace: 0 },
         editing: undefined,
         menuOpen: false,
         menuCursor: 0,
@@ -484,25 +495,26 @@ export function reduceLiteStatsState(
     }
     case "stats-toggle-trace-subagents": {
       const updated: LiteStatsState = {
-        ...clamped,
-        traceIncludeSubagents: !clamped.traceIncludeSubagents,
-        cursors: { ...clamped.cursors, trace: 0 },
+        ...stats,
+        traceIncludeSubagents: !stats.traceIncludeSubagents,
+        cursors: { ...stats.cursors, trace: 0 },
       };
       return clampStatsCursors(updated, resolveStatsViewData(model, updated));
     }
     case "stats-toggle-trace-anomalies": {
       const updated: LiteStatsState = {
-        ...clamped,
-        traceOnlyAnomalies: !clamped.traceOnlyAnomalies,
-        cursors: { ...clamped.cursors, trace: 0 },
+        ...stats,
+        traceOnlyAnomalies: !stats.traceOnlyAnomalies,
+        cursors: { ...stats.cursors, trace: 0 },
       };
       return clampStatsCursors(updated, resolveStatsViewData(model, updated));
     }
     case "stats-trace-col-page": {
-      const nextPage: 0 | 1 = ((clamped.traceColPage + action.delta + 2) % 2) as 0 | 1;
-      return { ...clamped, traceColPage: nextPage };
+      const nextPage: 0 | 1 = ((stats.traceColPage + action.delta + 2) % 2) as 0 | 1;
+      return { ...stats, traceColPage: nextPage };
     }
     case "stats-move": {
+      const { data, clamped } = resolveCurrent();
       const key = activeCursorKey(clamped);
       const len = activeListLength(data, clamped);
       if (len === 0) return clamped;
@@ -510,13 +522,15 @@ export function reduceLiteStatsState(
       return { ...clamped, cursors: { ...clamped.cursors, [key]: next } };
     }
     case "stats-jump": {
+      const { data, clamped } = resolveCurrent();
       const key = activeCursorKey(clamped);
       const len = activeListLength(data, clamped);
       const next = action.edge === "first" ? 0 : Math.max(0, len - 1);
       return { ...clamped, cursors: { ...clamped.cursors, [key]: next } };
     }
     case "stats-toggle-selection": {
-      if (clamped.view !== "quad") return clamped;
+      if (stats.view !== "quad") return stats;
+      const { data, clamped } = resolveCurrent();
       const rows = data.quadrantRows[clamped.activeQuadrant];
       const row = rows[clamped.cursors[clamped.activeQuadrant]];
       if (!row) return clamped;
@@ -525,12 +539,16 @@ export function reduceLiteStatsState(
       else if (clamped.activeQuadrant === "model") nextFilters.models = toggleKey(nextFilters.models, row.key);
       else if (clamped.activeQuadrant === "source") nextFilters.sourceIds = toggleKey(nextFilters.sourceIds, row.key);
       else nextFilters.timeKeys = toggleKey(nextFilters.timeKeys, row.key);
-      const updated = { ...clamped, filters: nextFilters };
+      const updated: LiteStatsState = {
+        ...clamped,
+        filters: nextFilters,
+        cursors: { ...clamped.cursors, matrix: 0, sessions: 0 },
+      };
       return clampStatsCursors(updated, resolveStatsViewData(model, updated));
     }
     case "stats-clear-filters": {
       const updated: LiteStatsState = {
-        ...clamped,
+        ...stats,
         timePreset: "all",
         timeBucket: "day",
         timeBucketPinned: false,
@@ -539,102 +557,110 @@ export function reduceLiteStatsState(
         calendarCursorDate: undefined,
         calendarPanWeek: 0,
         filters: { projectIds: [], models: [], sourceIds: [], hostIds: [], roles: [], timeKeys: [] },
+        cursors: { ...stats.cursors, matrix: 0, sessions: 0 },
       };
       return clampStatsCursors(updated, resolveStatsViewData(model, updated));
     }
     case "stats-cycle-time-preset": {
-      const idx = STATS_TIME_PRESETS.indexOf(clamped.timePreset);
+      const idx = STATS_TIME_PRESETS.indexOf(stats.timePreset);
       const nextPreset = STATS_TIME_PRESETS[(idx + 1) % STATS_TIME_PRESETS.length] ?? "all";
       const autoBucket: UsageTimeBucket =
         nextPreset === "today" || nextPreset === "24h" ? "hour" : "day";
-      const nextBucket = clamped.timeBucketPinned ? clamped.timeBucket : autoBucket;
-      const bucketChanged = nextBucket !== clamped.timeBucket;
+      const nextBucket = stats.timeBucketPinned ? stats.timeBucket : autoBucket;
+      const bucketChanged = nextBucket !== stats.timeBucket;
       const updated: LiteStatsState = {
-        ...clamped,
+        ...stats,
         timePreset: nextPreset,
         timeBucket: nextBucket,
         customStartDate: undefined,
         customEndDate: undefined,
         calendarCursorDate: undefined,
         calendarPanWeek: 0,
-        filters: bucketChanged ? { ...clamped.filters, timeKeys: [] } : clamped.filters,
+        filters: bucketChanged ? { ...stats.filters, timeKeys: [] } : stats.filters,
+        cursors: { ...stats.cursors, matrix: 0, sessions: 0 },
       };
       return clampStatsCursors(updated, resolveStatsViewData(model, updated));
     }
     case "stats-cycle-time-bucket": {
-      const idx = STATS_TIME_BUCKETS.indexOf(clamped.timeBucket);
+      const idx = STATS_TIME_BUCKETS.indexOf(stats.timeBucket);
       const nextBucket = STATS_TIME_BUCKETS[(idx + 1) % STATS_TIME_BUCKETS.length] ?? "day";
-      const updated = {
-        ...clamped,
+      const updated: LiteStatsState = {
+        ...stats,
         timeBucket: nextBucket,
         timeBucketPinned: true,
-        filters: { ...clamped.filters, timeKeys: [] },
+        filters: { ...stats.filters, timeKeys: [] },
+        cursors: { ...stats.cursors, matrix: 0, sessions: 0 },
       };
       return clampStatsCursors(updated, resolveStatsViewData(model, updated));
     }
     case "stats-cycle-week-mode": {
-      const idx = STATS_WEEK_MODES.indexOf(clamped.weekMode);
+      const idx = STATS_WEEK_MODES.indexOf(stats.weekMode);
       const nextMode = STATS_WEEK_MODES[(idx + 1) % STATS_WEEK_MODES.length] ?? "rolling_7d";
-      const updated = { ...clamped, weekMode: nextMode };
+      const updated: LiteStatsState = {
+        ...stats,
+        weekMode: nextMode,
+        cursors: { ...stats.cursors, matrix: 0, sessions: 0 },
+      };
       return clampStatsCursors(updated, resolveStatsViewData(model, updated));
     }
     case "stats-cycle-sort": {
-      const idx = STATS_SORT_OPTIONS.indexOf(clamped.sortBy);
+      const idx = STATS_SORT_OPTIONS.indexOf(stats.sortBy);
       const nextSort = STATS_SORT_OPTIONS[(idx + 1) % STATS_SORT_OPTIONS.length] ?? "adjusted_cost";
       const nextBarMetric: LiteStatsBarMetric =
         nextSort === "tokens"
           ? "tokens"
           : nextSort === "adjusted_cost" || nextSort === "list_cost"
             ? "adjusted_cost"
-            : clamped.barMetric;
-      return { ...clamped, sortBy: nextSort, barMetric: nextBarMetric };
+            : stats.barMetric;
+      return { ...stats, sortBy: nextSort, barMetric: nextBarMetric };
     }
     case "stats-toggle-bar-metric":
       return {
-        ...clamped,
-        barMetric: clamped.barMetric === "adjusted_cost" ? "tokens" : "adjusted_cost",
+        ...stats,
+        barMetric: stats.barMetric === "adjusted_cost" ? "tokens" : "adjusted_cost",
       };
     case "stats-cycle-matrix-group": {
-      const idx = STATS_MATRIX_GROUPS.indexOf(clamped.matrixGroup);
+      const idx = STATS_MATRIX_GROUPS.indexOf(stats.matrixGroup);
       const nextGroup = STATS_MATRIX_GROUPS[(idx + 1) % STATS_MATRIX_GROUPS.length] ?? "project_model";
       const updated: LiteStatsState = {
-        ...clamped,
+        ...stats,
         matrixGroup: nextGroup,
-        cursors: { ...clamped.cursors, matrix: 0 },
+        cursors: { ...stats.cursors, matrix: 0 },
       };
       return clampStatsCursors(updated, resolveStatsViewData(model, updated));
     }
     case "stats-matrix-col-page": {
-      const nextPage: 0 | 1 = ((clamped.matrixColPage + action.delta + 2) % 2) as 0 | 1;
-      return { ...clamped, matrixColPage: nextPage };
+      const nextPage: 0 | 1 = ((stats.matrixColPage + action.delta + 2) % 2) as 0 | 1;
+      return { ...stats, matrixColPage: nextPage };
     }
     case "stats-calibrate-switch-section":
       return {
-        ...clamped,
-        calibrateSection: clamped.calibrateSection === "rules" ? "models" : "rules",
+        ...stats,
+        calibrateSection: stats.calibrateSection === "rules" ? "models" : "rules",
       };
     case "stats-calibrate-toggle-parts": {
-      const nextExpanded = !clamped.multiplierPartsExpanded;
+      const nextExpanded = !stats.multiplierPartsExpanded;
       return {
-        ...clamped,
+        ...stats,
         multiplierPartsExpanded: nextExpanded,
-        multiplierColIndex: nextExpanded ? clamped.multiplierColIndex : 0,
+        multiplierColIndex: nextExpanded ? stats.multiplierColIndex : 0,
       };
     }
     case "stats-toggle-builtin-rules": {
-      const currentEnabled = clamped.useBuiltinRulesOverride ?? (model.pricingConfig?.use_builtin_rules !== false);
+      const currentEnabled = stats.useBuiltinRulesOverride ?? (model.pricingConfig?.use_builtin_rules !== false);
       const nextEnabled = !currentEnabled;
       // Clear individual builtin enabled toggles when flipping the global builtin switch so all builtins follow.
-      const cleanedRules = clamped.ruleOverrides.map((rule) =>
+      const cleanedRules = stats.ruleOverrides.map((rule) =>
         rule.id?.startsWith("builtin:") ? { ...rule, enabled: nextEnabled } : rule,
       );
       return {
-        ...clamped,
+        ...stats,
         useBuiltinRulesOverride: nextEnabled,
         ruleOverrides: cleanedRules,
       };
     }
     case "stats-rule-toggle": {
+      const { data, clamped } = resolveCurrent();
       const rule = getSelectedRule(data, clamped);
       if (!rule) return clamped;
       return {
@@ -646,6 +672,7 @@ export function reduceLiteStatsState(
       };
     }
     case "stats-rule-step": {
+      const { data, clamped } = resolveCurrent();
       const rule = getSelectedRule(data, clamped);
       if (!rule) return clamped;
       const primary = primaryRuleFactor(rule);
@@ -661,6 +688,7 @@ export function reduceLiteStatsState(
       };
     }
     case "stats-rule-remove": {
+      const { data, clamped } = resolveCurrent();
       const rule = getSelectedRule(data, clamped);
       if (!rule) return clamped;
       if (rule.id.startsWith("tui:")) {
@@ -679,11 +707,12 @@ export function reduceLiteStatsState(
       };
     }
     case "stats-multiplier-col": {
-      if (!clamped.multiplierPartsExpanded) return clamped;
-      const nextCol = (clamped.multiplierColIndex + action.delta + STATS_MULTIPLIER_COLUMNS.length) % STATS_MULTIPLIER_COLUMNS.length;
-      return { ...clamped, multiplierColIndex: nextCol };
+      if (!stats.multiplierPartsExpanded) return stats;
+      const nextCol = (stats.multiplierColIndex + action.delta + STATS_MULTIPLIER_COLUMNS.length) % STATS_MULTIPLIER_COLUMNS.length;
+      return { ...stats, multiplierColIndex: nextCol };
     }
     case "stats-multiplier-step": {
+      const { data, clamped } = resolveCurrent();
       const targetModel = getSelectedModelResolution(data, clamped);
       if (!targetModel) return clamped;
       const col = clamped.multiplierPartsExpanded
@@ -702,6 +731,7 @@ export function reduceLiteStatsState(
       };
     }
     case "stats-multiplier-set": {
+      const { data, clamped } = resolveCurrent();
       const targetModel = getSelectedModelResolution(data, clamped);
       if (!targetModel) return clamped;
       const col = clamped.multiplierPartsExpanded
@@ -717,6 +747,7 @@ export function reduceLiteStatsState(
       };
     }
     case "stats-multiplier-toggle-zero": {
+      const { data, clamped } = resolveCurrent();
       const targetModel = getSelectedModelResolution(data, clamped);
       if (!targetModel) return clamped;
       const col = clamped.multiplierPartsExpanded
@@ -736,7 +767,7 @@ export function reduceLiteStatsState(
     case "stats-start-edit": {
       if (action.target === "export_path") {
         return {
-          ...clamped,
+          ...stats,
           editing: {
             target: "export_path",
             value: "./cchistory-pricing.json",
@@ -744,6 +775,17 @@ export function reduceLiteStatsState(
           },
         };
       }
+      if (action.target === "add_rule") {
+        return {
+          ...stats,
+          editing: {
+            target: "add_rule",
+            value: "",
+            placeholder: "antigravity:subagent=4 or codex:gpt-6.2-*=cr:2",
+          },
+        };
+      }
+      const { data, clamped } = resolveCurrent();
       if (action.target === "quota") {
         const currentQuota = data.breakdown.quota_limit_usd;
         return {
@@ -752,16 +794,6 @@ export function reduceLiteStatsState(
             target: "quota",
             value: "",
             placeholder: currentQuota !== undefined ? String(currentQuota) : undefined,
-          },
-        };
-      }
-      if (action.target === "add_rule") {
-        return {
-          ...clamped,
-          editing: {
-            target: "add_rule",
-            value: "",
-            placeholder: "antigravity:subagent=4 or codex:gpt-6.2-*=cr:2",
           },
         };
       }
@@ -807,50 +839,51 @@ export function reduceLiteStatsState(
       };
     }
     case "stats-edit-char":
-      return clamped.editing
-        ? { ...clamped, editing: { ...clamped.editing, value: `${clamped.editing.value}${action.char}` } }
-        : clamped;
+      return stats.editing
+        ? { ...stats, editing: { ...stats.editing, value: `${stats.editing.value}${action.char}` } }
+        : stats;
     case "stats-edit-backspace":
-      return clamped.editing
-        ? { ...clamped, editing: { ...clamped.editing, value: clamped.editing.value.slice(0, Math.max(0, clamped.editing.value.length - 1)) } }
-        : clamped;
+      return stats.editing
+        ? { ...stats, editing: { ...stats.editing, value: stats.editing.value.slice(0, Math.max(0, stats.editing.value.length - 1)) } }
+        : stats;
     case "stats-edit-cancel":
-      return { ...clamped, editing: undefined };
+      return { ...stats, editing: undefined };
     case "stats-edit-commit": {
-      const edit = clamped.editing;
-      if (!edit) return clamped;
+      const edit = stats.editing;
+      if (!edit) return stats;
       const trimmed = edit.value.trim();
       if (!trimmed) {
-        return { ...clamped, editing: undefined };
+        return { ...stats, editing: undefined };
       }
       if (edit.target === "quota") {
         if (trimmed === "0" || trimmed.toLowerCase() === "clear" || trimmed.toLowerCase() === "none") {
-          return { ...clamped, quotaUsdOverride: undefined, editing: undefined };
+          return { ...stats, quotaUsdOverride: undefined, editing: undefined };
         }
         const parsed = Number(trimmed);
-        if (!Number.isFinite(parsed) || parsed <= 0) return { ...clamped, editing: undefined };
-        return { ...clamped, quotaUsdOverride: parsed, editing: undefined };
+        if (!Number.isFinite(parsed) || parsed <= 0) return { ...stats, editing: undefined };
+        return { ...stats, quotaUsdOverride: parsed, editing: undefined };
       }
       if (edit.target === "alias" && edit.rawModel) {
-        const nextAliases = { ...clamped.customAliases };
+        const nextAliases = { ...stats.customAliases };
         if (trimmed.toLowerCase() === "clear" || trimmed.toLowerCase() === "none") {
           delete nextAliases[edit.rawModel];
         } else {
           nextAliases[edit.rawModel] = trimmed;
         }
-        return { ...clamped, customAliases: nextAliases, editing: undefined };
+        return { ...stats, customAliases: nextAliases, editing: undefined };
       }
       if (edit.target === "add_rule") {
-        const parsedRule = parseTuiRuleInput(trimmed, clamped.ruleOverrides.length + 1);
-        if (!parsedRule) return { ...clamped, editing: undefined };
+        const parsedRule = parseTuiRuleInput(trimmed, stats.ruleOverrides.length + 1);
+        if (!parsedRule) return { ...stats, editing: undefined };
         const updated: LiteStatsState = {
-          ...clamped,
-          ruleOverrides: upsertRuleOverride(clamped.ruleOverrides, parsedRule),
+          ...stats,
+          ruleOverrides: upsertRuleOverride(stats.ruleOverrides, parsedRule),
           editing: undefined,
         };
         return clampStatsCursors(updated, resolveStatsViewData(model, updated));
       }
       if (edit.target === "rule_value" && edit.ruleId) {
+        const { data, clamped } = resolveCurrent();
         const rule = data.appliedRules.find((item) => item.id === edit.ruleId);
         if (!rule) return { ...clamped, editing: undefined };
         const patch = parseRuleValueEdit(rule, trimmed);
@@ -863,21 +896,21 @@ export function reduceLiteStatsState(
       }
       if (edit.target === "multiplier" && edit.rawModel && edit.col) {
         const parsed = Number(trimmed);
-        if (!Number.isFinite(parsed) || parsed < 0) return { ...clamped, editing: undefined };
+        if (!Number.isFinite(parsed) || parsed < 0) return { ...stats, editing: undefined };
         return {
-          ...clamped,
+          ...stats,
           multiplierOverrides: {
-            ...clamped.multiplierOverrides,
-            [edit.rawModel]: { ...(clamped.multiplierOverrides[edit.rawModel] ?? {}), [edit.col]: roundMult(parsed) },
+            ...stats.multiplierOverrides,
+            [edit.rawModel]: { ...(stats.multiplierOverrides[edit.rawModel] ?? {}), [edit.col]: roundMult(parsed) },
           },
           editing: undefined,
         };
       }
-      return { ...clamped, editing: undefined };
+      return { ...stats, editing: undefined };
     }
     case "stats-reset-overrides":
       return {
-        ...clamped,
+        ...stats,
         useBuiltinRulesOverride: undefined,
         ruleOverrides: [],
         customAliases: {},
@@ -886,6 +919,7 @@ export function reduceLiteStatsState(
         editing: undefined,
       };
     case "stats-cal-move": {
+      const { data, clamped } = resolveCurrent();
       const cal = data.calendar;
       if (!cal) return clamped;
       const current = resolveCalendarCursorDate(cal, clamped.calendarCursorDate);
@@ -896,6 +930,7 @@ export function reduceLiteStatsState(
       return { ...clamped, calendarCursorDate: nextDate };
     }
     case "stats-cal-pan": {
+      const { data, clamped } = resolveCurrent();
       const cal = data.calendar;
       if (!cal) return clamped;
       const maxPan = Math.max(0, cal.week_count - 1);
@@ -912,6 +947,7 @@ export function reduceLiteStatsState(
       };
     }
     case "stats-cal-shift-window": {
+      const { data, clamped } = resolveCurrent();
       const cal = data.calendar;
       if (!cal) return clamped;
       const shifted = shiftCalendarWindow(cal.start_date, cal.end_date, action.direction);
@@ -923,39 +959,41 @@ export function reduceLiteStatsState(
         calendarCursorDate: undefined,
         calendarPanWeek: 0,
         filters: { ...clamped.filters, timeKeys: [] },
+        cursors: { ...clamped.cursors, matrix: 0, sessions: 0 },
       };
       return clampStatsCursors(updated, resolveStatsViewData(model, updated));
     }
     case "stats-cal-cycle-color-by": {
-      const idx = STATS_CALENDAR_COLOR_BY.indexOf(clamped.calendarColorBy);
+      const idx = STATS_CALENDAR_COLOR_BY.indexOf(stats.calendarColorBy);
       const next = STATS_CALENDAR_COLOR_BY[(idx + 1) % STATS_CALENDAR_COLOR_BY.length] ?? "source";
-      return { ...clamped, calendarColorBy: next };
+      return { ...stats, calendarColorBy: next };
     }
     case "stats-cal-cycle-metric": {
-      const idx = STATS_CALENDAR_METRICS.indexOf(clamped.calendarMetric);
+      const idx = STATS_CALENDAR_METRICS.indexOf(stats.calendarMetric);
       const next = STATS_CALENDAR_METRICS[(idx + 1) % STATS_CALENDAR_METRICS.length] ?? "adjusted_cost";
       const nextBar: LiteStatsBarMetric =
-        next === "tokens" ? "tokens" : next === "adjusted_cost" || next === "list_cost" ? "adjusted_cost" : clamped.barMetric;
-      return { ...clamped, calendarMetric: next, barMetric: nextBar };
+        next === "tokens" ? "tokens" : next === "adjusted_cost" || next === "list_cost" ? "adjusted_cost" : stats.barMetric;
+      return { ...stats, calendarMetric: next, barMetric: nextBar };
     }
     case "stats-cal-toggle-fill": {
-      const idx = CALENDAR_FILL_MODES.indexOf(clamped.calendarFillMode);
+      const idx = CALENDAR_FILL_MODES.indexOf(stats.calendarFillMode);
       const next = CALENDAR_FILL_MODES[(idx + 1) % CALENDAR_FILL_MODES.length] ?? "stipple";
-      return { ...clamped, calendarFillMode: next };
+      return { ...stats, calendarFillMode: next };
     }
     case "stats-cal-toggle-theme":
-      return { ...clamped, calendarTheme: clamped.calendarTheme === "dark" ? "light" : "dark" };
+      return { ...stats, calendarTheme: stats.calendarTheme === "dark" ? "light" : "dark" };
     case "stats-cal-cycle-palette": {
-      const idx = CALENDAR_PALETTES.indexOf(clamped.calendarPalette);
+      const idx = CALENDAR_PALETTES.indexOf(stats.calendarPalette);
       const next = CALENDAR_PALETTES[(idx + 1) % CALENDAR_PALETTES.length] ?? "sage";
-      return { ...clamped, calendarPalette: next };
+      return { ...stats, calendarPalette: next };
     }
     case "stats-cal-toggle-compact": {
-      const idx = CALENDAR_BRICK_LAYOUTS.indexOf(clamped.calendarLayout);
+      const idx = CALENDAR_BRICK_LAYOUTS.indexOf(stats.calendarLayout);
       const next = CALENDAR_BRICK_LAYOUTS[(idx + 1) % CALENDAR_BRICK_LAYOUTS.length] ?? "3x1";
-      return { ...clamped, calendarLayout: next, calendarCompact: next === "1x1" };
+      return { ...stats, calendarLayout: next, calendarCompact: next === "1x1" };
     }
     case "stats-cal-toggle-category": {
+      const { data, clamped } = resolveCurrent();
       const cal = data.calendar;
       if (!cal) return clamped;
       const cat = cal.categories.find((c) => !c.is_other && c.color_slot === action.slotIndex);
@@ -973,10 +1011,15 @@ export function reduceLiteStatsState(
       } else {
         return clamped;
       }
-      const updated = { ...clamped, filters: nextFilters };
+      const updated: LiteStatsState = {
+        ...clamped,
+        filters: nextFilters,
+        cursors: { ...clamped.cursors, matrix: 0, sessions: 0 },
+      };
       return clampStatsCursors(updated, resolveStatsViewData(model, updated));
     }
     case "stats-cal-pin": {
+      const { data, clamped } = resolveCurrent();
       const cal = data.calendar;
       if (!cal) return clamped;
       const date = resolveCalendarCursorDate(cal, clamped.calendarCursorDate);
@@ -1001,6 +1044,7 @@ export function reduceLiteStatsState(
           timeBucket: "day",
           timeBucketPinned: true,
           filters: { ...clamped.filters, timeKeys: nextKeys },
+          cursors: { ...clamped.cursors, matrix: 0, sessions: 0 },
         };
         return clampStatsCursors(updated, resolveStatsViewData(model, updated));
       }
@@ -1012,10 +1056,12 @@ export function reduceLiteStatsState(
         timeBucket: targetBucket,
         timeBucketPinned: true,
         filters: { ...clamped.filters, timeKeys: nextKeys },
+        cursors: { ...clamped.cursors, matrix: 0, sessions: 0 },
       };
       return clampStatsCursors(updated, resolveStatsViewData(model, updated));
     }
     case "stats-cal-jump": {
+      const { data, clamped } = resolveCurrent();
       const cal = data.calendar;
       if (!cal) return clamped;
       return {

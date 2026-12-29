@@ -8,38 +8,33 @@
  */
 
 import type {
-  ModelCostMultipliers,
+  ConversationEvidence,
   ProjectIdentity,
-  SessionExecutionRole,
   SessionProjection,
   SessionRelatedWorkProjection,
   SessionTraceReport,
   SourceStatus,
   TurnContextProjection,
-  ConversationEvidence,
   UsageBreakdownSnapshot,
-  UsageCalendarColorBy,
-  UsageCalendarFillMode,
-  UsageCalendarMetric,
   UsageCalendarSnapshot,
+  UsageDiagnosticsReport,
+  UsageMatrixResult,
   UsageMatrixSort,
   UsagePricingConfig,
   UsageStatsDimension,
   UsageStatsOverview,
   UsageStatsRollup,
-  UsageTimeBucket,
-  UsageTimePreset,
-  UsageWeekMode,
   UserTurnProjection,
 } from "@cchistory/domain";
-import type { LiveHistorySnapshot, MergedUsageDataset, UsageFilters } from "@cchistory/live-runtime";
+import type { LiveHistorySnapshot, MergedUsageDataset } from "@cchistory/live-runtime";
+import { BoundedCache, resolveUsageTimezone } from "@cchistory/live-runtime";
 import {
-  BoundedCache,
-  mergeUsagePricingConfigs,
-  resolveEffectiveQuotaLimitUsd,
-  resolveTimeWindowBounds,
-  resolveUsageTimezone,
-} from "@cchistory/live-runtime";
+  LiteUsageQueryEngine,
+  type LiteSessionTraceOptions,
+  type LiteUsageBreakdownOptions,
+  type LiteUsageCalendarOptions,
+  type LiteUsageFilterOptions,
+} from "./model-usage.js";
 
 export const UNLINKED_PROJECT_KEY = "__unlinked__";
 const CONTEXT_OVERLAY_MAX_ENTRIES = 64;
@@ -97,6 +92,8 @@ export class LiteBrowserModel {
   readonly pricingConfig?: UsagePricingConfig;
   readonly quotaLimitUsd?: number;
   readonly defaultTimezone: string;
+  /** Shared by stats entry points, rendering and selection until the snapshot is replaced. */
+  readonly statsNowMs: number;
   readonly directoryScope?: string;
   readonly mergedUsage?: MergedUsageDataset;
 
@@ -113,9 +110,7 @@ export class LiteBrowserModel {
     (page, query) => page.results.reduce((total, row) => total + 1 + row.highlights.length * 2, Math.ceil(query.length / 128)));
   private readonly conversationSearchCache = new BoundedCache<string, LiteSearchPage>(32, 20_000,
     (page, query) => page.results.reduce((total, row) => total + 1 + row.highlights.length * 2, Math.ceil(query.length / 128)));
-  private readonly usageBreakdownCache = new BoundedCache<string, UsageBreakdownSnapshot>(24, 24, () => 1);
-  private readonly usageCalendarCache = new BoundedCache<string, UsageCalendarSnapshot>(16, 16, () => 1);
-  private readonly sessionTraceCache = new BoundedCache<string, { report: SessionTraceReport | undefined }>(16, 16, () => 1);
+  private readonly usageEngine: LiteUsageQueryEngine;
 
   constructor(
     snapshot: LiveHistorySnapshot,
@@ -124,6 +119,7 @@ export class LiteBrowserModel {
       pricingConfig?: UsagePricingConfig;
       quotaLimitUsd?: number;
       timezone?: string;
+      statsNowMs?: number;
       directoryScope?: string;
       mergedUsage?: MergedUsageDataset;
     } = {},
@@ -132,8 +128,19 @@ export class LiteBrowserModel {
     this.pricingConfig = options.pricingConfig;
     this.quotaLimitUsd = options.quotaLimitUsd;
     this.defaultTimezone = resolveUsageTimezone(options.timezone ?? options.pricingConfig?.timezone);
+    const preparedMs = Date.parse(snapshot.readIdentity.prepared_at);
+    this.statsNowMs = options.statsNowMs ?? (Number.isFinite(preparedMs) ? preparedMs : Date.now());
     this.directoryScope = options.directoryScope;
     this.mergedUsage = options.mergedUsage;
+    this.usageEngine = new LiteUsageQueryEngine({
+      snapshot,
+      mergedUsage: options.mergedUsage,
+      pricingConfig: options.pricingConfig,
+      quotaLimitUsd: options.quotaLimitUsd,
+      defaultTimezone: this.defaultTimezone,
+      statsNowMs: this.statsNowMs,
+      directoryScope: options.directoryScope,
+    });
     const resolvedSessions = snapshot.listResolvedSessions();
     const scopeOpt = options.directoryScope ? { directoryScope: options.directoryScope } : undefined;
     const sessions = snapshot.listTopLevelSessions(scopeOpt);
@@ -216,13 +223,6 @@ export class LiteBrowserModel {
     return this.getTurnContext(turnId) !== undefined;
   }
 
-  /**
-   * Every ranked match for `query`.
-   *
-   * The snapshot ranks the whole corpus once and memoizes it, so asking for
-   * all rows costs one array slice. The TUI needs the full set to group hits
-   * by project the way the Full TUI does.
-   */
   get hasConversationEvidence(): boolean {
     return this.snapshot.data.conversation_evidence !== undefined;
   }
@@ -245,324 +245,45 @@ export class LiteBrowserModel {
     if (!this.hasConversationEvidence) return this.searchAll(query);
     const cached = this.conversationSearchCache.get(query);
     if (cached) return cached;
-
     const page = this.snapshot.searchConversationTurns({ query, directoryScope: this.directoryScope });
     this.conversationSearchCache.set(query, page);
     return page;
   }
 
   getUsageOverview(): UsageStatsOverview {
-    return this.mergedUsage ? this.mergedUsage.getUsageBreakdown().overview : this.snapshot.getUsageOverview();
+    return this.usageEngine.getUsageOverview();
   }
 
   getUsageRollup(dimension: UsageStatsDimension): UsageStatsRollup {
-    return this.mergedUsage ? this.mergedUsage.getUsageRollup(dimension) : this.snapshot.getUsageRollup(dimension);
+    return this.usageEngine.getUsageRollup(dimension);
   }
 
-  getUsageBreakdown(options: {
-    timePreset?: UsageTimePreset;
-    timeBucket?: UsageTimeBucket;
-    weekMode?: UsageWeekMode;
-    timezone?: string;
-    nowMs?: number;
-    startDate?: string;
-    endDate?: string;
-    projectIds?: readonly string[];
-    models?: readonly string[];
-    sourceIds?: readonly string[];
-    hostIds?: readonly string[];
-    roles?: readonly SessionExecutionRole[];
-    timeKeys?: readonly string[];
-    matrixDimensions?: readonly UsageStatsDimension[];
-    sortBy?: UsageMatrixSort;
-    useBuiltinRulesOverride?: boolean;
-    ruleOverrides?: readonly import("@cchistory/domain").PricingRule[];
-    customAliases?: Readonly<Record<string, string>>;
-    multiplierOverrides?: Readonly<Record<string, ModelCostMultipliers>>;
-    quotaUsdOverride?: number;
-  } = {}): UsageBreakdownSnapshot {
-    const timeZone = resolveUsageTimezone(options.timezone ?? this.defaultTimezone);
-    const weekMode = options.weekMode ?? this.pricingConfig?.quota?.week_mode ?? "rolling_7d";
-    const timePreset = options.timePreset ?? "all";
-    const timeBucket = options.timeBucket ?? "day";
-    const nowMs = options.nowMs ?? Math.floor(Date.now() / 60_000) * 60_000;
-    const matrixDimensions = options.matrixDimensions ?? ["project", "model", "source", timeBucket];
-    const sortBy = options.sortBy ?? "adjusted_cost";
-    const nowCachePart =
-      timePreset === "all" && weekMode !== "rolling_7d" && timeBucket !== "week" && !options.startDate && !options.endDate
-        ? ""
-        : String(nowMs);
-    const cacheKey = JSON.stringify([
-      timePreset,
-      timeBucket,
-      weekMode,
-      timeZone,
-      nowCachePart,
-      options.startDate ?? null,
-      options.endDate ?? null,
-      options.projectIds ?? null,
-      options.models ?? null,
-      options.sourceIds ?? null,
-      options.hostIds ?? null,
-      options.roles ?? null,
-      options.timeKeys ?? null,
-      matrixDimensions,
-      sortBy,
-      options.useBuiltinRulesOverride ?? null,
-      options.ruleOverrides ?? null,
-      options.customAliases ?? null,
-      options.multiplierOverrides ?? null,
-      options.quotaUsdOverride ?? null,
-    ]);
-    const cached = this.usageBreakdownCache.get(cacheKey);
-    if (cached) return cached;
-
-    const bounds =
-      options.startDate || options.endDate
-        ? {
-            after_date: options.startDate,
-            before_date: options.endDate,
-            after_ts: undefined,
-            before_ts: undefined,
-          }
-        : resolveTimeWindowBounds(timePreset, {
-            timezone: timeZone,
-            week_mode: weekMode,
-            week_start_day: this.pricingConfig?.quota?.week_start_day,
-            week_reset_hour: this.pricingConfig?.quota?.week_reset_hour,
-            now_ms: nowMs,
-          });
-    const effectiveQuotaUsd = options.quotaUsdOverride ?? this.quotaLimitUsd;
-    const effectivePricing = mergeUsagePricingConfigs(this.pricingConfig, {
-      schema: "cchistory-lite-pricing/v2",
-      timezone: timeZone,
-      ...(options.useBuiltinRulesOverride !== undefined
-        ? { use_builtin_rules: options.useBuiltinRulesOverride }
-        : {}),
-      ...(options.ruleOverrides?.length ? { rules: [...options.ruleOverrides] } : {}),
-      aliases: options.customAliases ? { ...options.customAliases } : undefined,
-      multipliers: options.multiplierOverrides ? { ...options.multiplierOverrides } : undefined,
-      quota: {
-        week_mode: weekMode,
-        ...(effectiveQuotaUsd !== undefined ? { custom_usd: effectiveQuotaUsd } : {}),
-      },
-    });
-    const filters: UsageFilters = {
-      project_ids: options.projectIds?.length ? [...options.projectIds] : undefined,
-      models: options.models?.length ? [...options.models] : undefined,
-      source_ids: options.sourceIds?.length ? [...options.sourceIds] : undefined,
-      host_ids: options.hostIds?.length ? [...options.hostIds] : undefined,
-      roles: options.roles?.length ? [...options.roles] : undefined,
-      time_keys: options.timeKeys?.length ? [...options.timeKeys] : undefined,
-      directory_scope: this.mergedUsage ? undefined : this.directoryScope,
-      time_dimension: timeBucket,
-      time_preset: timePreset,
-      timezone: timeZone,
-      week_mode: weekMode,
-      now_ms: nowMs,
-      after_ts: bounds.after_ts,
-      before_ts: bounds.before_ts,
-      after_date: bounds.after_date,
-      before_date: bounds.before_date,
-      pricing: effectivePricing,
-      quota_limit_usd: resolveEffectiveQuotaLimitUsd(effectivePricing, timePreset, effectiveQuotaUsd),
-    };
-    const result = this.mergedUsage
-      ? this.mergedUsage.getUsageBreakdown({
-          filters,
-          time_dimension: timeBucket,
-          matrix_dimensions: matrixDimensions,
-          sort_by: sortBy,
-        })
-      : this.snapshot.getUsageBreakdown({
-          filters,
-          time_dimension: timeBucket,
-          matrix_dimensions: matrixDimensions,
-          sort_by: sortBy,
-        });
-    this.usageBreakdownCache.set(cacheKey, result);
-    return result;
+  getUsageDiagnostics(options: Omit<LiteUsageFilterOptions, "quotaUsdOverride"> = {}): UsageDiagnosticsReport {
+    return this.usageEngine.getUsageDiagnostics(options);
   }
 
-  getUsageCalendar(options: {
-    timePreset?: UsageTimePreset;
-    weekMode?: UsageWeekMode;
-    timezone?: string;
-    nowMs?: number;
-    startDate?: string;
-    endDate?: string;
-    projectIds?: readonly string[];
-    models?: readonly string[];
-    sourceIds?: readonly string[];
-    hostIds?: readonly string[];
-    roles?: readonly SessionExecutionRole[];
-    metric?: UsageCalendarMetric;
-    colorBy?: UsageCalendarColorBy;
-    fillMode?: UsageCalendarFillMode;
-    useBuiltinRulesOverride?: boolean;
-    ruleOverrides?: readonly import("@cchistory/domain").PricingRule[];
-    customAliases?: Readonly<Record<string, string>>;
-    multiplierOverrides?: Readonly<Record<string, ModelCostMultipliers>>;
-    quotaUsdOverride?: number;
-  } = {}): UsageCalendarSnapshot {
-    const timeZone = resolveUsageTimezone(options.timezone ?? this.defaultTimezone);
-    const weekMode = options.weekMode ?? this.pricingConfig?.quota?.week_mode ?? "rolling_7d";
-    const timePreset = options.timePreset ?? "all";
-    const nowMs = options.nowMs ?? Math.floor(Date.now() / 60_000) * 60_000;
-    const metric = options.metric ?? "adjusted_cost";
-    const colorBy = options.colorBy ?? "source";
-    const fillMode = options.fillMode ?? "scaled";
-    const nowCachePart =
-      timePreset === "all" && !options.startDate && !options.endDate ? "" : String(nowMs);
-    const cacheKey = JSON.stringify([
-      timePreset,
-      weekMode,
-      timeZone,
-      nowCachePart,
-      options.startDate ?? null,
-      options.endDate ?? null,
-      options.projectIds ?? null,
-      options.models ?? null,
-      options.sourceIds ?? null,
-      options.hostIds ?? null,
-      options.roles ?? null,
-      metric,
-      colorBy,
-      fillMode,
-      options.useBuiltinRulesOverride ?? null,
-      options.ruleOverrides ?? null,
-      options.customAliases ?? null,
-      options.multiplierOverrides ?? null,
-      options.quotaUsdOverride ?? null,
-    ]);
-    const cached = this.usageCalendarCache.get(cacheKey);
-    if (cached) return cached;
-
-    const bounds =
-      options.startDate || options.endDate
-        ? { after_date: options.startDate, before_date: options.endDate }
-        : resolveTimeWindowBounds(timePreset, {
-            timezone: timeZone,
-            week_mode: weekMode,
-            week_start_day: this.pricingConfig?.quota?.week_start_day,
-            week_reset_hour: this.pricingConfig?.quota?.week_reset_hour,
-            now_ms: nowMs,
-          });
-    const effectiveQuotaUsd = options.quotaUsdOverride ?? this.quotaLimitUsd;
-    const effectivePricing = mergeUsagePricingConfigs(this.pricingConfig, {
-      schema: "cchistory-lite-pricing/v2",
-      timezone: timeZone,
-      ...(options.useBuiltinRulesOverride !== undefined
-        ? { use_builtin_rules: options.useBuiltinRulesOverride }
-        : {}),
-      ...(options.ruleOverrides?.length ? { rules: [...options.ruleOverrides] } : {}),
-      aliases: options.customAliases ? { ...options.customAliases } : undefined,
-      multipliers: options.multiplierOverrides ? { ...options.multiplierOverrides } : undefined,
-      quota: {
-        week_mode: weekMode,
-        ...(effectiveQuotaUsd !== undefined ? { custom_usd: effectiveQuotaUsd } : {}),
-      },
-    });
-    const filters: UsageFilters = {
-      project_ids: options.projectIds?.length ? [...options.projectIds] : undefined,
-      models: options.models?.length ? [...options.models] : undefined,
-      source_ids: options.sourceIds?.length ? [...options.sourceIds] : undefined,
-      host_ids: options.hostIds?.length ? [...options.hostIds] : undefined,
-      roles: options.roles?.length ? [...options.roles] : undefined,
-      directory_scope: this.mergedUsage ? undefined : this.directoryScope,
-      time_preset: timePreset,
-      timezone: timeZone,
-      week_mode: weekMode,
-      now_ms: nowMs,
-      after_date: bounds.after_date,
-      before_date: bounds.before_date,
-      pricing: effectivePricing,
-      quota_limit_usd: resolveEffectiveQuotaLimitUsd(effectivePricing, timePreset, effectiveQuotaUsd),
-    };
-    const calendar = this.mergedUsage
-      ? this.mergedUsage.getUsageCalendar({
-          filters,
-          metric,
-          colorBy,
-          fillMode,
-          startDate: bounds.after_date,
-          endDate: bounds.before_date,
-          nowMs,
-        })
-      : this.snapshot.getUsageCalendar({
-          filters,
-          metric,
-          colorBy,
-          fillMode,
-          startDate: bounds.after_date,
-          endDate: bounds.before_date,
-          nowMs,
-        });
-    this.usageCalendarCache.set(cacheKey, calendar);
-    return calendar;
+  getUsageDimensionRollup(dimension: UsageStatsDimension, options: LiteUsageFilterOptions = {}): UsageStatsRollup {
+    return this.usageEngine.getUsageDimensionRollup(dimension, options);
   }
 
-  getSessionTrace(options: {
-    sessionId: string;
-    includeSubagents?: boolean;
-    onlyAnomalies?: boolean;
-    timezone?: string;
-    weekMode?: UsageWeekMode;
-    useBuiltinRulesOverride?: boolean;
-    ruleOverrides?: readonly import("@cchistory/domain").PricingRule[];
-    customAliases?: Readonly<Record<string, string>>;
-    multiplierOverrides?: Readonly<Record<string, ModelCostMultipliers>>;
-    quotaUsdOverride?: number;
-  }): SessionTraceReport | undefined {
-    const timeZone = resolveUsageTimezone(options.timezone ?? this.defaultTimezone);
-    const weekMode = options.weekMode ?? this.pricingConfig?.quota?.week_mode ?? "rolling_7d";
-    const includeSubagents = options.includeSubagents ?? true;
-    const onlyAnomalies = options.onlyAnomalies ?? false;
-    const effectiveQuotaUsd = options.quotaUsdOverride ?? this.quotaLimitUsd;
-    const cacheKey = JSON.stringify([
-      options.sessionId,
-      includeSubagents,
-      onlyAnomalies,
-      timeZone,
-      weekMode,
-      options.useBuiltinRulesOverride ?? null,
-      options.ruleOverrides ?? null,
-      options.customAliases ?? null,
-      options.multiplierOverrides ?? null,
-      effectiveQuotaUsd ?? null,
-    ]);
-    const cached = this.sessionTraceCache.get(cacheKey);
-    if (cached) {
-      return cached.report;
-    }
-    const effectivePricing = mergeUsagePricingConfigs(this.pricingConfig, {
-      schema: "cchistory-lite-pricing/v2",
-      timezone: timeZone,
-      ...(options.useBuiltinRulesOverride !== undefined
-        ? { use_builtin_rules: options.useBuiltinRulesOverride }
-        : {}),
-      ...(options.ruleOverrides?.length ? { rules: [...options.ruleOverrides] } : {}),
-      aliases: options.customAliases ? { ...options.customAliases } : undefined,
-      multipliers: options.multiplierOverrides ? { ...options.multiplierOverrides } : undefined,
-      quota: {
-        week_mode: weekMode,
-        ...(effectiveQuotaUsd !== undefined ? { custom_usd: effectiveQuotaUsd } : {}),
-      },
-    });
-    const report = this.snapshot.getSessionTrace({
-      sessionId: options.sessionId,
-      includeSubagents,
-      onlyAnomalies,
-      limit: 1000,
-      offset: 0,
-      filters: {
-        timezone: timeZone,
-        week_mode: weekMode,
-        pricing: effectivePricing,
-      },
-    });
-    this.sessionTraceCache.set(cacheKey, { report });
-    return report;
+  getUsageMatrix(
+    dimensions: readonly UsageStatsDimension[],
+    options: LiteUsageFilterOptions = {},
+    sortBy?: UsageMatrixSort,
+  ): UsageMatrixResult {
+    return this.usageEngine.getUsageMatrix(dimensions, options, sortBy);
+  }
+
+  getUsageBreakdown(options: LiteUsageBreakdownOptions = {}): UsageBreakdownSnapshot {
+    return this.usageEngine.getUsageBreakdown(options);
+  }
+
+  getUsageCalendar(options: LiteUsageCalendarOptions = {}): UsageCalendarSnapshot {
+    return this.usageEngine.getUsageCalendar(options);
+  }
+
+  getSessionTrace(options: LiteSessionTraceOptions): SessionTraceReport | undefined {
+    return this.usageEngine.getSessionTrace(options);
   }
 }
 

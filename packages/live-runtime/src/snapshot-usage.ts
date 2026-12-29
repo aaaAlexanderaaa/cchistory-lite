@@ -38,11 +38,16 @@ import {
 import type { BoundedCache } from "./bounded-cache.js";
 import type { LiveSnapshotData } from "./types.js";
 
+export interface LastUsageBaseRowsSlot {
+  current?: { key: string; rows: readonly UsageAggregationRow[] };
+}
+
 export interface SnapshotUsageContext {
   data: LiveSnapshotData;
   families: readonly SessionFamilyProjection[];
   sessionsById: ReadonlyMap<string, SessionProjection>;
   usageBaseRowsCache: BoundedCache<string, readonly UsageAggregationRow[]>;
+  lastUsageBaseRows: LastUsageBaseRowsSlot;
 }
 
 function buildUsageSourceData(ctx: SnapshotUsageContext) {
@@ -60,10 +65,8 @@ function buildUsageSourceData(ctx: SnapshotUsageContext) {
 export function getSnapshotUsageOverview(ctx: SnapshotUsageContext, filters: UsageFilters = {}): UsageStatsOverview {
   return computeUsageOverview({
     filters,
-    listResolvedTurns: () => ctx.data.turns,
-    listResolvedSessions: () => ctx.data.sessions,
-    listSources: () => ctx.data.sources,
-    listProjects: () => ctx.data.projects,
+    cached_base_rows: getCachedUsageBaseRows(ctx, filters),
+    ...buildUsageSourceData(ctx),
   });
 }
 
@@ -71,35 +74,28 @@ export function getSnapshotUsageRollup(
   ctx: SnapshotUsageContext,
   dimension: UsageStatsDimension,
   filters: UsageFilters = {},
+  options: { cached_diagnostics?: UsageDiagnosticsReport } = {},
 ): UsageStatsRollup {
   return computeUsageRollup({
     dimension,
     filters,
+    cached_base_rows: getCachedUsageBaseRows(ctx, filters),
+    cached_diagnostics: options.cached_diagnostics,
     ...buildUsageSourceData(ctx),
   });
 }
 
-export function getCachedUsageBaseRows(
-  ctx: SnapshotUsageContext,
-  filters: UsageFilters = {},
-): readonly UsageAggregationRow[] {
+/** Local rows and imported digests must use the same instant for both bucketing and cache lookup. */
+export function resolveUsageBaseRowQuery(filters: UsageFilters) {
   const timeZone = resolveUsageTimezone(filters.timezone ?? filters.pricing?.timezone);
   const weekMode = filters.week_mode ?? filters.pricing?.quota?.week_mode ?? "rolling_7d";
   const weekStartDay = filters.week_start_day ?? filters.pricing?.quota?.week_start_day;
   const weekResetHour = filters.week_reset_hour ?? filters.pricing?.quota?.week_reset_hour;
   const nowMs = filters.now_ms ?? Date.now();
-  const rollingBucket = weekMode === "rolling_7d" ? String(filters.now_ms ?? Math.floor(nowMs / 60_000)) : "";
-  const cacheKey = `${timeZone}|${weekMode}|${weekStartDay ?? ""}|${weekResetHour ?? ""}|${rollingBucket}`;
-  const cached = ctx.usageBaseRowsCache.get(cacheKey);
-  if (cached) return cached;
-  const extracted = extractUnfilteredUsageRows(
-    {
-      listResolvedTurns: () => ctx.data.turns,
-      listResolvedSessions: () => ctx.data.sessions,
-      listSources: () => ctx.data.sources,
-      listProjects: () => ctx.data.projects,
-    },
-    {
+  const rollingNow = weekMode === "rolling_7d" ? nowMs : "";
+  return {
+    cacheKey: `${timeZone}|${weekMode}|${weekStartDay ?? ""}|${weekResetHour ?? ""}|${rollingNow}`,
+    timeOptions: {
       timezone: timeZone,
       week_mode: weekMode,
       week_start_day: weekStartDay,
@@ -107,7 +103,26 @@ export function getCachedUsageBaseRows(
       now_ms: nowMs,
       pricing: filters.pricing,
     },
-  );
+  };
+}
+
+export function getCachedUsageBaseRows(
+  ctx: SnapshotUsageContext,
+  filters: UsageFilters = {},
+): readonly UsageAggregationRow[] {
+  const { cacheKey, timeOptions } = resolveUsageBaseRowQuery(filters);
+  if (ctx.lastUsageBaseRows.current?.key === cacheKey) {
+    return ctx.lastUsageBaseRows.current.rows;
+  }
+  const cached = ctx.usageBaseRowsCache.get(cacheKey);
+  if (cached) {
+    ctx.lastUsageBaseRows.current = { key: cacheKey, rows: cached };
+    return cached;
+  }
+  const extracted = extractUnfilteredUsageRows(buildUsageSourceData(ctx), timeOptions);
+  // Always keep the active base-row array in a single bounded slot so large snapshots
+  // (>50,000 calls) never fall through to 0% cache hit rate on every stats interaction.
+  ctx.lastUsageBaseRows.current = { key: cacheKey, rows: extracted };
   ctx.usageBaseRowsCache.set(cacheKey, extracted);
   return extracted;
 }
@@ -122,10 +137,8 @@ export function getSnapshotUsageMatrix(
     dimensions,
     filters,
     sortBy,
-    listResolvedTurns: () => ctx.data.turns,
-    listResolvedSessions: () => ctx.data.sessions,
-    listSources: () => ctx.data.sources,
-    listProjects: () => ctx.data.projects,
+    cached_base_rows: getCachedUsageBaseRows(ctx, filters),
+    ...buildUsageSourceData(ctx),
   });
 }
 
@@ -170,6 +183,9 @@ export function getSnapshotUsageBreakdown(
     time_dimension?: UsageTimeBucket;
     matrix_dimensions?: readonly UsageStatsDimension[];
     sort_by?: UsageMatrixSort;
+    cached_diagnostics?: UsageDiagnosticsReport;
+    include_diagnostics?: boolean;
+    include_sessions?: boolean;
   } = {},
 ): UsageBreakdownSnapshot {
   const filters = options.filters ?? {};
@@ -179,6 +195,9 @@ export function getSnapshotUsageBreakdown(
     matrix_dimensions: options.matrix_dimensions,
     sort_by: options.sort_by,
     cached_base_rows: getCachedUsageBaseRows(ctx, filters),
+    cached_diagnostics: options.cached_diagnostics,
+    include_diagnostics: options.include_diagnostics,
+    include_sessions: options.include_sessions,
     ...buildUsageSourceData(ctx),
   });
 }

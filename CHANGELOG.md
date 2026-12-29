@@ -14,6 +14,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Accelerated interactive TUI `stats` filtering, time-window cycling, sorting, and view switching (eliminating multi-second freezes on large histories):
+  - Memoized default-catalog lookups in `createModelNameMatcher` (`model-name-matching.ts`, bypassing when custom `aliases`/`catalog_overrides` are present), shared one `PricingResolverSession` and single-pass `evaluateRowCost` (`usage-row-pricing.ts`) across breakdown rollups, matrices, diagnostics, calendars, and `estimateMissExtraCostUsd`, and eliminated repeated thread sorting, double row filtering, `O(M×N)` model-resolution scans, and `O(families×loops)` lookups.
+  - Added a single-slot active fallback (`lastUsageBaseRows`) alongside `usageBaseRowsCache` so snapshots with >50,000 usage events no longer drop to 0% base-row cache hit rate, wired cached base rows into overview/rollup/matrix helpers, and memoized non-rolling week bucketing in `extractUnfilteredUsageRows` and `mergeUsageSourcesToRows`.
+  - Extracted `LiteUsageQueryEngine` and made `reduceLiteStatsState` resolve view data lazily. Rendering and selection share the snapshot time. Matrix views reuse each sort order, and single-dimension rollups price rows as they go unless session diagnostics also need the costs.
+  - Rolling weeks use the exact query time for both local and merged data. Matrix grouping keeps distinct dimension values separate even when a digest contains NUL characters.
 - Restored full canonical text search recall past 16 KiB (`materializeSearchCandidate`) while bounding per-text highlight collection (`MAX_HIGHLIGHTS_PER_TEXT = 64`) and hit-count score bonus (`MAX_SCORE_HIGHLIGHT_HITS = 20`) so long prompts stay searchable without inflating JSON payloads or drowning title relevance.
 
 ## [0.10.2] - 2026-12-26

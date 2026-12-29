@@ -118,6 +118,7 @@ export {
   mergeUsageSourcesToRows,
   parseUsageDigestInput,
   shiftCalendarWindow,
+  sortUsageMatrix,
   utcDayNumberToDayKey,
   utcDayNumberToIsoWeekday,
   DEFAULT_INVENTORY_WINDOW,

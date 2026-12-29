@@ -1090,3 +1090,121 @@ test("cost-only events with zero tokens pass projection audit and survive usage 
   assert.ok(Math.abs(knownCostOnly.list_cost_usd - 0.07) < 1e-10);
   assert.ok(Math.abs(knownCostOnly.adjusted_cost_usd - 0.07) < 1e-10);
 });
+
+test("single-pass precomputed pricing preserves turn presence on mixed unknown+priced calls and matches full breakdown", () => {
+  const source = createSource({ slot_id: "codex", platform: "codex" });
+  const session = createSession(source, { id: "sess-mixed-turn", model: "gpt-6.2-sol" });
+  const turn = createTurn(source, session, { id: "turn-mixed" });
+  turn.context_summary = {
+    assistant_reply_count: 2,
+    tool_call_count: 0,
+    primary_model: "gpt-6.2-sol",
+    has_errors: false,
+    total_tokens: 2100,
+  };
+  session.usage_events = [
+    {
+      id: "ev-1-unknown",
+      seq: 0,
+      turn_id: turn.id,
+      created_at: "2026-12-01T10:00:00.000Z",
+      model: "unknown",
+      token_usage: { input_tokens: 100, output_tokens: 0, total_tokens: 100 },
+    },
+    {
+      id: "ev-2-priced",
+      seq: 1,
+      turn_id: turn.id,
+      created_at: "2026-12-01T10:01:00.000Z",
+      model: "gpt-6.2-sol",
+      token_usage: { input_tokens: 500, cache_read_input_tokens: 1000, output_tokens: 500, total_tokens: 2000 },
+    },
+  ];
+  const sourceData = {
+    listResolvedSessions: () => [session],
+    listResolvedTurns: () => [turn],
+    listSources: () => [source],
+    listProjects: () => [],
+  };
+  const filters = { timezone: "UTC" };
+  const full = computeUsageBreakdown({
+    ...sourceData,
+    filters,
+    matrix_dimensions: ["source", "model"],
+  });
+  const cachedDiag = computeUsageDiagnosticsReport({
+    rows: buildUsageRows({ ...sourceData, filters }),
+    filters,
+    sourceData,
+  }).report;
+  const slim = computeUsageBreakdown({
+    ...sourceData,
+    filters,
+    matrix_dimensions: [],
+    include_sessions: false,
+    cached_diagnostics: cachedDiag,
+  });
+
+  // Same-turn consecutive calls starting with "unknown" must still count the turn as having a primary model.
+  assert.equal(full.overview.total_turns, 1);
+  assert.equal(full.overview.turns_with_primary_model, 1);
+  assert.deepEqual(full.overview.cost?.unpriced_models, ["unknown"]);
+  assert.equal(full.overview.cost?.unpriced_tokens, 100);
+  assert.equal(full.overview.cost?.priced_tokens, 2000);
+  assert.equal(slim.by_session, undefined);
+  assert.equal(slim.matrix, undefined);
+  assert.equal(slim.diagnostics, cachedDiag);
+  assert.ok(Math.abs((slim.overview.cost?.adjusted_cost_usd ?? 0) - (full.overview.cost?.adjusted_cost_usd ?? 0)) < 1e-12);
+  assert.deepEqual(slim.model_resolutions, full.model_resolutions);
+  assert.deepEqual(slim.applied_rules, full.applied_rules);
+  const byModel = computeUsageRollup({ ...sourceData, filters, dimension: "model" });
+  assert.deepEqual(byModel.rows, full.by_model.rows);
+  for (const cached_diagnostics of [undefined, cachedDiag]) {
+    const bySession = computeUsageRollup({ ...sourceData, filters, dimension: "session", cached_diagnostics });
+    assert.deepEqual(bySession.rows, full.by_session?.rows);
+  }
+});
+
+test("custom_reset week bucketing distinguishes repeated DST fall-back hours in Europe/Berlin", () => {
+  const source = createSource({ slot_id: "codex", platform: "codex" });
+  const session = createSession(source, { id: "sess-dst", model: "claude-sonnet-4-5" });
+  const turn = createTurn(source, session, { id: "turn-dst" });
+  session.usage_events = [
+    {
+      id: "ev-cest",
+      seq: 0,
+      turn_id: turn.id,
+      // 02:30 CEST (UTC+2) — still before the 02:00 CET reset boundary
+      created_at: "2026-10-25T00:30:00.000Z",
+      model: "claude-sonnet-4-5",
+      token_usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110 },
+    },
+    {
+      id: "ev-cet",
+      seq: 1,
+      turn_id: turn.id,
+      // 02:30 CET (UTC+1) — same wall-clock hour, after the 02:00 CET reset boundary
+      created_at: "2026-10-25T01:30:00.000Z",
+      model: "claude-sonnet-4-5",
+      token_usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110 },
+    },
+  ];
+  const rows = buildUsageRows({
+    listResolvedSessions: () => [session],
+    listResolvedTurns: () => [turn],
+    listSources: () => [source],
+    listProjects: () => [],
+    filters: {
+      timezone: "Europe/Berlin",
+      week_mode: "custom_reset",
+      week_start_day: 0,
+      week_reset_hour: 2,
+    },
+  });
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0]!.hour, "2026-10-25 02:00");
+  assert.equal(rows[1]!.hour, "2026-10-25 02:00");
+  assert.notEqual(rows[0]!.week, rows[1]!.week, "DST fall-back repeated wall-clock hours must not collide in customWeekByHourKey");
+  assert.equal(rows[0]!.week, "2026-10-18..2026-10-25");
+  assert.equal(rows[1]!.week, "2026-10-25..2026-11-01");
+});

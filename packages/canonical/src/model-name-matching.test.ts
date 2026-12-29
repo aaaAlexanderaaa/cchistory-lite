@@ -89,3 +89,28 @@ test("published ccusage replay agrees on ordinary suffix costs and retains Lite'
     }
   }
 });
+
+test("default-catalog memoization caches priced and unpriced lookups without leaking into custom configs", () => {
+  const matcher = createModelNameMatcher(fixture.catalog, fixture.default_aliases);
+  // Warm default cache for both a normalized hit and an unpriced miss.
+  const hit1 = matcher("fixture-7.2-build-high");
+  const hit2 = matcher("FIXTURE-7.2-BUILD-HIGH");
+  assert.equal(hit1?.entry.id, "fixture-7.2");
+  assert.equal(hit2, hit1);
+
+  assert.equal(matcher("unknown"), undefined);
+  assert.equal(matcher("unknown"), undefined);
+
+  // Custom aliases/overrides bypass the default cache and stay isolated.
+  const customHit = matcher("unknown", { aliases: { unknown: "fixture-7.2" } });
+  assert.equal(customHit?.entry.id, "fixture-7.2");
+  assert.equal(matcher("unknown"), undefined);
+
+  const customOverride = matcher("fixture-7.2-build-high", {
+    catalog_overrides: {
+      "fixture-7.2": { id: "fixture-7.2", provider: "custom", prices: { input: 99, output: 199 } },
+    },
+  });
+  assert.equal(customOverride?.entry.prices.input, 99);
+  assert.equal(matcher("fixture-7.2-build-high")?.entry.prices.input, hit1?.entry.prices.input);
+});

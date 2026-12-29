@@ -423,6 +423,8 @@ export function extractUnfilteredUsageRows(
 
   const localPartsByMinute = new Map<number, ReturnType<typeof extractLocalTimeParts>>();
   const rollingWeekByOffset = new Map<number, { key: string; label: string }>();
+  const isoWeekByDayKey = new Map<string, { key: string; label: string }>();
+  const customWeekByHourKey = new Map<string, { key: string; label: string }>();
   const rollingWindowMs = 7 * 86_400_000;
 
   const bucketTime = (isoTimestamp: string) => {
@@ -457,8 +459,27 @@ export function extractUnfilteredUsageRows(
         week = resolveWeekBucket(parsedMs, { timeZone, weekMode, weekStartDay, weekResetHour, nowMs });
         rollingWeekByOffset.set(offsetBuckets, week);
       }
+    } else if (weekMode === "iso_week") {
+      const cachedWeek = isoWeekByDayKey.get(local.dayKey);
+      if (cachedWeek) {
+        week = cachedWeek;
+      } else {
+        week = resolveWeekBucket(parsedMs, { timeZone, weekMode, weekStartDay, weekResetHour, nowMs });
+        isoWeekByDayKey.set(local.dayKey, week);
+      }
     } else {
-      week = resolveWeekBucket(parsedMs, { timeZone, weekMode, weekStartDay, weekResetHour, nowMs });
+      // Include UTC offset so DST fall-back repeated wall-clock hours do not share a custom_reset bucket.
+      const utcOffsetMin = Math.round(
+        (Date.UTC(local.year, local.month - 1, local.day, local.hour, local.minute) - minuteBucket * 60_000) / 60_000,
+      );
+      const customKey = `${local.hourKey}|${utcOffsetMin}`;
+      const cachedWeek = customWeekByHourKey.get(customKey);
+      if (cachedWeek) {
+        week = cachedWeek;
+      } else {
+        week = resolveWeekBucket(parsedMs, { timeZone, weekMode, weekStartDay, weekResetHour, nowMs });
+        customWeekByHourKey.set(customKey, week);
+      }
     }
     return {
       timestamp_ms: parsedMs,
@@ -590,24 +611,32 @@ export function extractUnfilteredUsageRows(
   return rows;
 }
 
-export function filterUsageRows(
+export function filterUsageRowsWithExcludedCount(
   rows: readonly UsageAggregationRow[],
   filters: UsageFilters,
   sessionsById?: ReadonlyMap<string, SessionProjection>,
-): UsageAggregationRow[] {
+): { rows: UsageAggregationRow[]; excludedCount: number } {
   const projectFilterSet = buildProjectFilterSet(filters);
   const sessionFilterSet = filters.session_ids?.length ? new Set(filters.session_ids) : undefined;
+  const sourceFilterSet = filters.source_ids?.length ? new Set(filters.source_ids) : undefined;
+  const hostFilterSet = filters.host_ids?.length ? new Set(filters.host_ids) : undefined;
+  const roleFilterSet = filters.roles?.length ? new Set(filters.roles) : undefined;
   const modelExactSet = filters.models?.length
     ? new Set(filters.models.map((entry) => entry.trim().toLowerCase()).filter(Boolean))
     : undefined;
   const modelQueries = filters.model_queries?.map((entry) => entry.trim().toLowerCase()).filter(Boolean);
   const timeKeySet = filters.time_keys?.length ? new Set(filters.time_keys) : undefined;
   const timeDimension = filters.time_dimension ?? "day";
+  const includeKnownZeroToken = Boolean(filters.include_known_zero_token);
 
-  return rows.filter((row) => {
-    if (sessionFilterSet && !sessionFilterSet.has(row.session_id)) return false;
+  const filtered: UsageAggregationRow[] = [];
+  let excludedCount = 0;
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    if (sessionFilterSet && !sessionFilterSet.has(row.session_id)) continue;
     if (filters.directory_scope && sessionsById && !sessionMatchesDirectoryScope(sessionsById.get(row.session_id), filters.directory_scope)) {
-      return false;
+      continue;
     }
     if (projectFilterSet) {
       const rowKey = row.project_id ?? UNASSIGNED_PROJECT_KEY;
@@ -619,28 +648,37 @@ export function filterUsageRows(
         !matchesExact &&
         projectFilterSet.has(row.project_label.toLowerCase());
       if (!matchesExact && !matchesLabel) {
-        return false;
+        continue;
       }
     }
-    if (
-      filters.source_ids?.length &&
-      !filters.source_ids.includes(row.source_id) &&
-      !filters.source_ids.includes(row.source_platform)
-    ) {
-      return false;
+    if (sourceFilterSet && !sourceFilterSet.has(row.source_id) && !sourceFilterSet.has(row.source_platform)) {
+      continue;
     }
-    if (filters.host_ids?.length && !filters.host_ids.includes(row.host_id)) return false;
-    if (filters.roles?.length && !filters.roles.includes(row.execution_role)) return false;
-    if (modelExactSet && modelExactSet.size > 0 && !modelExactSet.has(row.model.toLowerCase())) return false;
-    if (modelQueries && modelQueries.length > 0 && !matchesModelQueries(row.model, modelQueries)) return false;
-    if (timeKeySet && timeKeySet.size > 0 && (!supportsDimension(row, timeDimension) || !timeKeySet.has(usageDimensionKey(row, timeDimension)))) return false;
-    if (filters.after_date && row.day < filters.after_date) return false;
-    if (filters.before_date && row.day > filters.before_date) return false;
-    if (filters.after_ts !== undefined && Number.isFinite(row.timestamp_ms) && row.timestamp_ms < filters.after_ts) return false;
-    if (filters.before_ts !== undefined && Number.isFinite(row.timestamp_ms) && row.timestamp_ms > filters.before_ts) return false;
-    if (!filters.include_known_zero_token && row.zero_token_reason && !row.has_token_usage) return false;
-    return true;
-  });
+    if (hostFilterSet && !hostFilterSet.has(row.host_id)) continue;
+    if (roleFilterSet && !roleFilterSet.has(row.execution_role)) continue;
+    if (modelExactSet && modelExactSet.size > 0 && !modelExactSet.has(row.model.toLowerCase())) continue;
+    if (modelQueries && modelQueries.length > 0 && !matchesModelQueries(row.model, modelQueries)) continue;
+    if (timeKeySet && timeKeySet.size > 0 && (!supportsDimension(row, timeDimension) || !timeKeySet.has(usageDimensionKey(row, timeDimension)))) continue;
+    if (filters.after_date && row.day < filters.after_date) continue;
+    if (filters.before_date && row.day > filters.before_date) continue;
+    if (filters.after_ts !== undefined && Number.isFinite(row.timestamp_ms) && row.timestamp_ms < filters.after_ts) continue;
+    if (filters.before_ts !== undefined && Number.isFinite(row.timestamp_ms) && row.timestamp_ms > filters.before_ts) continue;
+    if (!includeKnownZeroToken && row.zero_token_reason && !row.has_token_usage) {
+      excludedCount += 1;
+      continue;
+    }
+    filtered.push(row);
+  }
+
+  return { rows: filtered, excludedCount };
+}
+
+export function filterUsageRows(
+  rows: readonly UsageAggregationRow[],
+  filters: UsageFilters,
+  sessionsById?: ReadonlyMap<string, SessionProjection>,
+): UsageAggregationRow[] {
+  return filterUsageRowsWithExcludedCount(rows, filters, sessionsById).rows;
 }
 
 function buildProjectFilterSet(filters: UsageFilters): Set<string> | undefined {

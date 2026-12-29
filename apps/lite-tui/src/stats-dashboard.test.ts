@@ -11,6 +11,7 @@ import { resolveLiteInputEffect } from "./input.js";
 import { KeyDecoder } from "./keys.js";
 import { LiteBrowserModel } from "./model.js";
 import { renderLiteFrame } from "./render.js";
+import { resolveStatsViewData } from "./stats-query.js";
 import { createLiteBrowserState, reduceLiteBrowserState, type LiteBrowserAction, type LiteBrowserState } from "./state.js";
 import { displayWidth } from "./text.js";
 import { renderTuiFractionalBar, renderTuiStackedFractionalBar } from "./stats-visuals.js";
@@ -688,5 +689,180 @@ test("runLiteTui stays responsive after burst scrolling in Trace and recovers fr
     assert.match(joined, /u:NoSub/);
   } finally {
     await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("Matrix reuses each sort order across cursor moves and sort switches", async () => {
+  const model = await getMultiModel();
+  const state = applyAll(
+    model, createLiteBrowserState(model), { type: "toggle-stats" }, { type: "stats-set-view", view: "matrix" },
+  );
+  const original = resolveStatsViewData(model, state.stats).matrixRows;
+  assert.ok(original.length > 1);
+  const originalKeys = original.map(row => row.keys);
+  const byLabel = { ...state.stats, sortBy: "label" as const };
+  const { matrixDimensions, matrixRows } = resolveStatsViewData(model, byLabel);
+  const expected = model.snapshot.getUsageMatrix(matrixDimensions, { now_ms: model.statsNowMs }, "label");
+  assert.deepEqual(matrixRows.map(row => row.keys), expected.rows.map(row => row.keys));
+  const moved = reduceLiteBrowserState(model, { ...state, stats: byLabel }, { type: "stats-move", delta: 1 });
+  assert.equal(resolveStatsViewData(model, moved.stats).matrixRows, matrixRows, "cursor moves should reuse sorted rows");
+  assert.equal(resolveStatsViewData(model, state.stats).matrixRows, original);
+  assert.deepEqual(original.map(row => row.keys), originalKeys);
+  assert.equal(resolveStatsViewData(model, byLabel).matrixRows, matrixRows);
+});
+
+test("TUI stats pins nowMs to snapshot preparation, skips breakdown recompute on sort/views/pure actions, and uses single-axis peer rollups", async () => {
+  const claudeRoot = path.join(repoRoot, "mock_data", ".claude", "projects");
+  const snapshot = await scanLiteHistory({
+    homeDir: path.join(repoRoot, "mock_data", "empty-home"),
+    hostname: "cchistory-lite-tui-cache-boundary-test",
+    sourceRefs: ["claude_code", "codex"],
+    sourceRoots: [
+      { sourceRef: "claude_code", baseDir: claudeRoot },
+      { sourceRef: "codex", baseDir: codexRoot },
+    ],
+    contextMode: "none",
+    safeMode: true,
+  });
+
+  let breakdownComputeCalls = 0;
+  let diagnosticsComputeCalls = 0;
+  let rollupComputeCalls = 0;
+  let matrixComputeCalls = 0;
+  const origBreakdown = snapshot.getUsageBreakdown.bind(snapshot);
+  const origDiagnostics = snapshot.getUsageDiagnostics.bind(snapshot);
+  const origRollup = snapshot.getUsageRollup.bind(snapshot);
+  const origMatrix = snapshot.getUsageMatrix.bind(snapshot);
+  snapshot.getUsageBreakdown = ((...args) => {
+    breakdownComputeCalls += 1;
+    return origBreakdown(...args);
+  }) as typeof snapshot.getUsageBreakdown;
+  snapshot.getUsageDiagnostics = ((...args) => {
+    diagnosticsComputeCalls += 1;
+    return origDiagnostics(...args);
+  }) as typeof snapshot.getUsageDiagnostics;
+  snapshot.getUsageRollup = ((...args) => {
+    rollupComputeCalls += 1;
+    return origRollup(...args);
+  }) as typeof snapshot.getUsageRollup;
+  snapshot.getUsageMatrix = ((...args) => {
+    matrixComputeCalls += 1;
+    return origMatrix(...args);
+  }) as typeof snapshot.getUsageMatrix;
+
+  const model = new LiteBrowserModel(snapshot);
+  let state = applyAll(model, createLiteBrowserState(model), { type: "toggle-stats" });
+
+  // First render populates shared core breakdown + diagnostics once (no matrix/session rollup).
+  renderLiteFrame(model, state, { width: 132, height: 34 });
+  assert.equal(breakdownComputeCalls, 1);
+  assert.equal(diagnosticsComputeCalls, 1);
+  assert.equal(rollupComputeCalls, 0);
+  assert.equal(matrixComputeCalls, 0);
+
+  // Advancing Date.now() by 5 minutes must NOT expire the snapshot-anchored cache.
+  const realDateNow = Date.now;
+  Date.now = () => realDateNow() + 5 * 60_000;
+  try {
+    // Pure reducer transitions (sort, quadrant focus, bar metric, view switches) do not recompute breakdown/diagnostics.
+    state = applyAll(
+      model,
+      state,
+      { type: "stats-cycle-sort" },
+      { type: "stats-toggle-bar-metric" },
+      { type: "stats-focus-quadrant", quadrant: "project" },
+      { type: "stats-toggle-view", view: "anomalies" },
+      { type: "stats-toggle-view", view: "multipliers" },
+      { type: "stats-set-view", view: "quad" },
+    );
+    renderLiteFrame(model, state, { width: 132, height: 34, now: model.statsNowMs + 5 * 60_000 });
+    assert.equal(breakdownComputeCalls, 1, "sort/view/focus switches should hit shared breakdown cache");
+    assert.equal(diagnosticsComputeCalls, 1, "sort/view/focus switches should hit shared diagnostics cache");
+
+    // Matrix and Sessions compute lazily only when opened, without re-running breakdown or diagnostics.
+    state = reduceLiteBrowserState(model, state, { type: "stats-set-view", view: "matrix" });
+    renderLiteFrame(model, state, { width: 132, height: 34 });
+    assert.equal(matrixComputeCalls, 1);
+    assert.equal(breakdownComputeCalls, 1);
+    assert.equal(diagnosticsComputeCalls, 1);
+
+    state = reduceLiteBrowserState(model, state, { type: "stats-set-view", view: "sessions" });
+    renderLiteFrame(model, state, { width: 132, height: 34 });
+    assert.equal(rollupComputeCalls, 1);
+    assert.equal(breakdownComputeCalls, 1);
+    assert.equal(diagnosticsComputeCalls, 1);
+
+    // Selecting 1 project in quad view computes 1 filtered breakdown/diagnostics + 1 lightweight peer rollup (not a 2nd unfiltered breakdown).
+    state = applyAll(
+      model,
+      state,
+      { type: "stats-set-view", view: "quad" },
+      { type: "stats-focus-quadrant", quadrant: "project" },
+      { type: "stats-toggle-selection" },
+    );
+    renderLiteFrame(model, state, { width: 132, height: 34 });
+    assert.equal(state.stats.filters.projectIds.length, 1);
+    assert.equal(breakdownComputeCalls, 2, "selecting 1 project should run only 1 filtered breakdown, not a 2nd full unfiltered breakdown");
+    assert.equal(diagnosticsComputeCalls, 2, "peer project rollup should not run diagnostics");
+    assert.equal(rollupComputeCalls, 2, "peer project choices should use lightweight single-dimension rollup");
+
+    // Switching time bucket (`b`) reuses cached diagnostics while recomputing breakdown for the new bucket.
+    state = reduceLiteBrowserState(model, state, { type: "stats-cycle-time-bucket" });
+    renderLiteFrame(model, state, { width: 132, height: 34 });
+    assert.equal(diagnosticsComputeCalls, 2, "changing time bucket with no pinned timeKeys should reuse diagnostics cache");
+    assert.equal(breakdownComputeCalls, 3);
+
+    // P0 regression: Matrix view renders exact dimension column headers across all 4 matrixGroup modes.
+    state = applyAll(model, state, { type: "stats-clear-filters" }, { type: "stats-set-view", view: "matrix" });
+    const pmHeader = stripAnsi(renderLiteFrame(model, state, { width: 140, height: 30 }));
+    assert.match(pmHeader, /Project\s+Model\s+In/);
+    state = reduceLiteBrowserState(model, state, { type: "stats-cycle-matrix-group" }); // model_time
+    const mtHeader = stripAnsi(renderLiteFrame(model, state, { width: 140, height: 30 }));
+    assert.match(mtHeader, /Model\s+Day\s+In/);
+    assert.doesNotMatch(mtHeader, /^\s*Project\s+Model\s+In/m);
+    state = reduceLiteBrowserState(model, state, { type: "stats-cycle-matrix-group" }); // project_time
+    const ptHeader = stripAnsi(renderLiteFrame(model, state, { width: 140, height: 30 }));
+    assert.match(ptHeader, /Project\s+Day\s+In/);
+    state = reduceLiteBrowserState(model, state, { type: "stats-cycle-matrix-group" }); // all_4
+    const all4Header = stripAnsi(renderLiteFrame(model, state, { width: 150, height: 30 }));
+    assert.match(all4Header, /Project\s+Model\s+Src\s+Day\s+In/);
+
+    // P1 regression: moving in non-quad views must not clobber quad cursors when a quad filter is active.
+    state = applyAll(
+      model,
+      state,
+      { type: "stats-set-view", view: "quad" },
+      { type: "stats-focus-quadrant", quadrant: "project" },
+      { type: "stats-move", delta: 1 },
+      { type: "stats-toggle-selection" },
+    );
+    const savedProjectCursor = state.stats.cursors.project;
+    assert.ok(savedProjectCursor >= 1, "expected project cursor >= 1");
+    state = applyAll(
+      model,
+      state,
+      { type: "stats-set-view", view: "sessions" },
+      { type: "stats-move", delta: 1 },
+      { type: "stats-set-view", view: "quad" },
+    );
+    assert.equal(state.stats.cursors.project, savedProjectCursor, "non-quad movement must preserve quad project cursor");
+
+    // P1 regression: open-stats-trace clamps out-of-range session/anomaly cursors safely.
+    state = {
+      ...state,
+      stats: {
+        ...state.stats,
+        view: "sessions",
+        cursors: { ...state.stats.cursors, sessions: 999 },
+      },
+    };
+    const tracedFromOversizedCursor = reduceLiteBrowserState(model, state, { type: "open-stats-trace" });
+    assert.equal(tracedFromOversizedCursor.stats.view, "trace");
+    assert.ok(tracedFromOversizedCursor.stats.traceSessionId);
+
+    // P1 regression: statsNowMs keeps sub-minute prepared_at precision (no minute flooring).
+    assert.equal(model.statsNowMs, Date.parse(snapshot.readIdentity.prepared_at));
+  } finally {
+    Date.now = realDateNow;
   }
 });

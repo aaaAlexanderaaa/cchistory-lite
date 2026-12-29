@@ -92,10 +92,9 @@ export function renderStatsDashboard(
   state: LiteBrowserState,
   width: number,
   contentHeight: number,
-  now?: number,
 ): string[] {
   const stats = state.stats;
-  const data = resolveStatsViewData(model, stats, now);
+  const data = resolveStatsViewData(model, stats);
   const lines: string[] = [];
 
   lines.push(renderHeaderLine(stats, data, width));

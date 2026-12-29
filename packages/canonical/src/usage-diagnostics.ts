@@ -19,7 +19,7 @@ import type {
   UsageTimeBucket,
 } from "@cchistory/domain";
 import type { UsageAggregationRow, UsageFilters, UsageSourceData } from "./usage.js";
-import { buildDelegationIndex } from "./usage-anomalies.js";
+import { buildDelegationIndex, type DelegationIndex } from "./usage-anomalies.js";
 import { createEmptyCostBreakdown } from "./usage-pricing.js";
 import {
   extractLocalTimeParts,
@@ -147,7 +147,7 @@ export function computeQuotaPace(options: {
 
 export function computeHourlyProfile(
   rows: readonly UsageAggregationRow[],
-  resolveRowCostUsd: (row: UsageAggregationRow) => number,
+  resolveRowCostUsd: (row: UsageAggregationRow, index: number) => number,
 ): UsageHourlyProfileCell[] {
   const cells: UsageHourlyProfileCell[] = Array.from({ length: 24 }, (_, hour) => ({
     hour,
@@ -155,12 +155,13 @@ export function computeHourlyProfile(
     adjusted_cost_usd: 0,
     call_count: 0,
   }));
-  for (const row of rows) {
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
     if (!supportsDimension(row, "hour")) continue;
     const hour = Math.min(23, Math.max(0, Math.floor(row.local_hour)));
     const cell = cells[hour]!;
     cell.total_tokens += row.total_tokens;
-    cell.adjusted_cost_usd += resolveRowCostUsd(row);
+    cell.adjusted_cost_usd += resolveRowCostUsd(row, i);
     cell.call_count += observedCalls(row);
   }
   return cells;
@@ -171,6 +172,7 @@ export function enrichSessionRollup(
   rowsBySession: ReadonlyMap<string, readonly UsageAggregationRow[]>,
   sourceData: UsageSourceData,
   diagnostics?: UsageDiagnosticsReport,
+  precomputedDelegation?: DelegationIndex,
 ): UsageStatsRollup {
   if (rollup.dimension !== "session") return rollup;
 
@@ -181,11 +183,13 @@ export function enrichSessionRollup(
   const familiesByParentId = new Map(
     (sourceData.listSessionFamilies?.() ?? []).map((f) => [f.parent_session_ref, f]),
   );
-  const delegation = buildDelegationIndex(
-    sourceData.listResolvedSessions(),
-    sourceData.listSessionFamilies?.() ?? [],
-    sourceData.listRelatedWork?.() ?? [],
-  );
+  const delegation =
+    precomputedDelegation ??
+    buildDelegationIndex(
+      sourceData.listResolvedSessions(),
+      sourceData.listSessionFamilies?.() ?? [],
+      sourceData.listRelatedWork?.() ?? [],
+    );
   const familyUsageByParent = new Map(
     (diagnostics?.families ?? []).map((f) => [f.parent_session_id, f]),
   );

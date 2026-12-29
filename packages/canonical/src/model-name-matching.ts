@@ -129,8 +129,35 @@ export function createModelNameMatcher(
 ): (rawModel: string, config?: UsagePricingConfig) => ModelNameMatch | undefined {
   // Fixed catalog metadata is shared; per-request aliases and overrides stay live.
   const builtinNames = catalogNames(builtinCatalog, "builtin");
+  const defaultMatchCache = new Map<string, ModelNameMatch | undefined>();
+  const DEFAULT_MATCH_CACHE_MAX = 4_096;
+
+  const hasOwnEntries = (record: Readonly<Record<string, unknown>> | undefined): boolean => {
+    if (!record) return false;
+    for (const key in record) {
+      if (Object.prototype.hasOwnProperty.call(record, key)) return true;
+    }
+    return false;
+  };
 
   return (rawModel, config) => {
+    const useDefaultCache = !hasOwnEntries(config?.catalog_overrides) && !hasOwnEntries(config?.aliases);
+    const cacheKey = useDefaultCache ? rawModel.trim().toLowerCase() : "";
+    if (useDefaultCache && defaultMatchCache.has(cacheKey)) {
+      return defaultMatchCache.get(cacheKey);
+    }
+
+    const storeDefault = (result: ModelNameMatch | undefined): ModelNameMatch | undefined => {
+      if (useDefaultCache) {
+        if (defaultMatchCache.size >= DEFAULT_MATCH_CACHE_MAX) {
+          const oldest = defaultMatchCache.keys().next().value;
+          if (oldest !== undefined) defaultMatchCache.delete(oldest);
+        }
+        defaultMatchCache.set(cacheKey, result);
+      }
+      return result;
+    };
+
     const customCatalog = config?.catalog_overrides ?? {};
     const customAliases = config?.aliases ?? {};
     let names: CatalogName[] | undefined;
@@ -188,16 +215,16 @@ export function createModelNameMatcher(
     });
 
     for (let hop = 0; hop < ALIAS_HOP_LIMIT; hop++) {
-      if (!current || visited.has(current)) return undefined;
+      if (!current || visited.has(current)) return storeDefault(undefined);
       visited.add(current);
       const customTarget = findAlias(current, customAliases);
       if (Object.prototype.hasOwnProperty.call(customAliases, current) && customTarget !== undefined) {
         current = customTarget.trim().toLowerCase(); usedAlias = true; continue;
       }
       const literalCustom = literalLookup(customCatalog, current);
-      if (literalCustom) return found({ key: current, entry: literalCustom, source: "custom", spelling: current, comparable: current, qualifiers: "" }, true);
+      if (literalCustom) return storeDefault(found({ key: current, entry: literalCustom, source: "custom", spelling: current, comparable: current, qualifiers: "" }, true));
       const literalBuiltin = literalLookup(builtinCatalog, current, true);
-      if (literalBuiltin) return found({ key: current, entry: literalBuiltin, source: "builtin", spelling: current, comparable: current, qualifiers: "" }, true);
+      if (literalBuiltin) return storeDefault(found({ key: current, entry: literalBuiltin, source: "builtin", spelling: current, comparable: current, qualifiers: "" }, true));
       if (customTarget !== undefined) { current = customTarget.trim().toLowerCase(); usedAlias = true; continue; }
       const defaultTarget = findAlias(current, defaultAliases);
       if (defaultTarget !== undefined) { current = defaultTarget.trim().toLowerCase(); usedAlias = true; continue; }
@@ -208,15 +235,15 @@ export function createModelNameMatcher(
       // models.dev can price model-4.7 and model-4-7 as distinct provider entries.
       for (const form of literalForms) {
         const custom = literalLookup(customCatalog, form);
-        if (custom) return found({ key: form, entry: custom, source: "custom", spelling: form, comparable: form, qualifiers: "" });
+        if (custom) return storeDefault(found({ key: form, entry: custom, source: "custom", spelling: form, comparable: form, qualifiers: "" }));
         const builtin = literalLookup(builtinCatalog, form, true);
-        if (builtin) return found({ key: form, entry: builtin, source: "builtin", spelling: form, comparable: form, qualifiers: "" });
+        if (builtin) return storeDefault(found({ key: form, entry: builtin, source: "builtin", spelling: form, comparable: form, qualifiers: "" }));
         const normalized = normalizeSpelling(form);
         const exact = allNames().filter(name => name.qualifiers === required &&
           (name.spelling === normalized || name.comparable === normalized));
         if (exact.length) {
           const selected = chooseEquivalent(exact);
-          return selected ? found(selected) : undefined;
+          return storeDefault(selected ? found(selected) : undefined);
         }
       }
 
@@ -237,11 +264,11 @@ export function createModelNameMatcher(
         // Unversioned routing labels use exact matching, as in ccusage's exact-only catalog.
         return forms.some(form => matchesKey(form, name.comparable));
       })).sort((a, b) => b.comparable.length - a.comparable.length || a.key.localeCompare(b.key, "en"));
-      if (!matches.length) return undefined;
+      if (!matches.length) return storeDefault(undefined);
       const longest = matches[0]!.comparable.length;
       const selected = chooseEquivalent(matches.filter(name => name.comparable.length === longest));
-      return selected ? found(selected) : undefined;
+      return storeDefault(selected ? found(selected) : undefined);
     }
-    return undefined;
+    return storeDefault(undefined);
   };
 }

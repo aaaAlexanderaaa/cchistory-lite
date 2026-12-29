@@ -17,6 +17,7 @@ import {
   type UsageCalendarFillMode,
   type UsageCalendarMetric,
   type UsageCalendarSnapshot,
+  type UsageDiagnosticsReport,
   type UsageDigestMergeSummary,
   type UsageDigestV1,
   type UsageMatrixResult,
@@ -31,17 +32,20 @@ import {
   buildUsageCalendar,
   buildUsageDigestV1,
   computeUsageBreakdownFromRows,
+  computeUsageDiagnosticsReport,
+  computeUsageRollup,
   filterUsageRows,
+  filterUsageRowsWithExcludedCount,
   mergeReadStatuses,
   mergeUsageSourcesToRows,
   parseUsageDigestInput,
-  resolveUsageTimezone,
   type DigestInputRecord,
   type SessionTraceOptions,
   type UsageAggregationRow,
   type UsageFilters,
 } from "@cchistory/canonical";
 import { attachProjectGitMetadata } from "./inventory-and-git.js";
+import { resolveUsageBaseRowQuery } from "./snapshot-usage.js";
 import { assertLiteSourceRoot, type LiveHistorySnapshot } from "./index.js";
 
 /** Upper bound on decompressed bytes for a single gzipped usage digest (256 MiB). */
@@ -246,32 +250,17 @@ export class MergedUsageDataset {
   }
 
   private resolveMerged(filters: UsageFilters = {}): { rows: UsageAggregationRow[]; summary: UsageDigestMergeSummary } {
-    const timeZone = resolveUsageTimezone(filters.timezone ?? filters.pricing?.timezone);
-    const weekMode = filters.week_mode ?? filters.pricing?.quota?.week_mode ?? "rolling_7d";
-    const weekStartDay = filters.week_start_day ?? filters.pricing?.quota?.week_start_day;
-    const weekResetHour = filters.week_reset_hour ?? filters.pricing?.quota?.week_reset_hour;
-    const nowMs = filters.now_ms ?? Date.now();
-    const rollingBucket =
-      weekMode === "rolling_7d" ? String(filters.now_ms ?? Math.floor(nowMs / 60_000)) : "";
-    const cacheKey = `${timeZone}|${weekMode}|${weekStartDay ?? ""}|${weekResetHour ?? ""}|${rollingBucket}`;
-
+    const { cacheKey, timeOptions } = resolveUsageBaseRowQuery(filters);
     const cached = this.mergedCache.get(cacheKey);
     if (cached) return cached;
 
-    const localRows = this.localSnapshot ? this.localSnapshot.extractUsageBaseRows(filters) : undefined;
+    const localRows = this.localSnapshot?.extractUsageBaseRows(timeOptions);
     const merged = mergeUsageSourcesToRows({
       localRows,
       localHostId: this.localHostId ?? this.localSnapshot?.data.host.hostname,
       localProjectGitRemotes: this.localProjectGitRemotes,
       digests: this.digests,
-      timeOptions: {
-        timezone: timeZone,
-        week_mode: weekMode,
-        week_start_day: weekStartDay,
-        week_reset_hour: weekResetHour,
-        now_ms: nowMs,
-        pricing: filters.pricing,
-      },
+      timeOptions,
     });
     if (this.mergedCache.size >= 8) {
       const oldest = this.mergedCache.keys().next().value;
@@ -296,12 +285,46 @@ export class MergedUsageDataset {
     return this.resolveMerged(filters).rows;
   }
 
+  private buildSourceData() {
+    if (!this.localSnapshot) return undefined;
+    return {
+      listResolvedTurns: () => this.localSnapshot!.data.turns,
+      listResolvedSessions: () => this.localSnapshot!.data.sessions,
+      listSources: () => this.localSnapshot!.data.sources,
+      listProjects: () => this.localSnapshot!.data.projects,
+      listSessionContributions: () => this.localSnapshot!.data.session_contributions,
+      listSessionFamilies: () => this.localSnapshot!.listSessionFamilies(),
+      listRelatedWork: () => this.localSnapshot!.data.related_work,
+    };
+  }
+
+  getUsageDiagnostics(filters: UsageFilters = {}): UsageDiagnosticsReport {
+    const { rows } = this.resolveMerged(filters);
+    const sessionsById = this.localSnapshot
+      ? new Map(this.localSnapshot.data.sessions.map((s) => [s.id, s]))
+      : undefined;
+    const filtered = filterUsageRows(rows, filters, sessionsById);
+    return computeUsageDiagnosticsReport({
+      rows: filtered,
+      filters,
+      sourceData: this.buildSourceData() ?? {
+        listResolvedTurns: () => [],
+        listResolvedSessions: () => [],
+        listSources: () => [],
+        listProjects: () => [],
+      },
+    }).report;
+  }
+
   getUsageBreakdown(
     options: {
       filters?: UsageFilters;
       time_dimension?: UsageTimeBucket;
       matrix_dimensions?: readonly UsageStatsDimension[];
       sort_by?: UsageMatrixSort;
+      cached_diagnostics?: UsageDiagnosticsReport;
+      include_diagnostics?: boolean;
+      include_sessions?: boolean;
     } = {},
   ): UsageBreakdownSnapshot {
     const filters = options.filters ?? {};
@@ -312,32 +335,33 @@ export class MergedUsageDataset {
       time_dimension: options.time_dimension,
       matrix_dimensions: options.matrix_dimensions,
       sort_by: options.sort_by,
-      source_data: this.localSnapshot
-        ? {
-            listResolvedTurns: () => this.localSnapshot!.data.turns,
-            listResolvedSessions: () => this.localSnapshot!.data.sessions,
-            listSources: () => this.localSnapshot!.data.sources,
-            listProjects: () => this.localSnapshot!.data.projects,
-            listSessionContributions: () => this.localSnapshot!.data.session_contributions,
-            listSessionFamilies: () => this.localSnapshot!.listSessionFamilies(),
-            listRelatedWork: () => this.localSnapshot!.data.related_work,
-          }
-        : undefined,
+      cached_diagnostics: options.cached_diagnostics,
+      include_diagnostics: options.include_diagnostics,
+      include_sessions: options.include_sessions,
+      source_data: this.buildSourceData(),
       digest_merge: summary,
     });
   }
 
-  getUsageRollup(dimension: UsageStatsDimension, filters: UsageFilters = {}): UsageStatsRollup {
+  getUsageRollup(
+    dimension: UsageStatsDimension,
+    filters: UsageFilters = {},
+    options: { cached_diagnostics?: UsageDiagnosticsReport } = {},
+  ): UsageStatsRollup {
     const { rows } = this.resolveMerged(filters);
+    if (dimension === "session" && this.localSnapshot) {
+      return computeUsageRollup({
+        dimension,
+        filters,
+        cached_base_rows: rows,
+        cached_diagnostics: options.cached_diagnostics,
+        ...this.buildSourceData()!,
+      });
+    }
     const sessionsById = this.localSnapshot
       ? new Map(this.localSnapshot.data.sessions.map((s) => [s.id, s]))
       : undefined;
-    const filtered = filterUsageRows(rows, filters, sessionsById);
-    const excludedCount = filters.include_known_zero_token
-      ? 0
-      : filterUsageRows(rows, { ...filters, include_known_zero_token: true }, sessionsById).filter(
-          (row) => row.zero_token_reason && !row.has_token_usage,
-        ).length;
+    const { rows: filtered, excludedCount } = filterUsageRowsWithExcludedCount(rows, filters, sessionsById);
     return buildRollupFromRows(dimension, filtered, excludedCount, filters);
   }
 
@@ -350,12 +374,7 @@ export class MergedUsageDataset {
     const sessionsById = this.localSnapshot
       ? new Map(this.localSnapshot.data.sessions.map((s) => [s.id, s]))
       : undefined;
-    const filtered = filterUsageRows(rows, filters, sessionsById);
-    const excludedCount = filters.include_known_zero_token
-      ? 0
-      : filterUsageRows(rows, { ...filters, include_known_zero_token: true }, sessionsById).filter(
-          (row) => row.zero_token_reason && !row.has_token_usage,
-        ).length;
+    const { rows: filtered, excludedCount } = filterUsageRowsWithExcludedCount(rows, filters, sessionsById);
     return buildMatrixFromRows(dimensions, filtered, excludedCount, filters, sortBy);
   }
 

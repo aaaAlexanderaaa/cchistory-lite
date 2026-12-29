@@ -22,6 +22,7 @@ import type {
   LiteStatsResolvedViewData,
   LiteStatsState,
 } from "./stats-state.js";
+import { resolveMatrixDimensions } from "./stats-query.js";
 import {
   formatTuiMultiplier,
   formatTuiTimeLabel,
@@ -178,7 +179,10 @@ export function renderMatrixView(
   budget: number,
 ): string[] {
   const rows = data.matrixRows;
-  const dimensions = data.breakdown.matrix?.dimensions ?? ["project", "model"];
+  const dimensions =
+    data.matrixDimensions.length > 0
+      ? data.matrixDimensions
+      : (data.breakdown.matrix?.dimensions ?? resolveMatrixDimensions(stats.matrixGroup, stats.timeBucket));
   const isFourAxis = stats.matrixGroup === "all_4";
   const showAllNumeric = isFourAxis ? width >= 118 : width >= 92;
   const numericPage: "all" | "tokens" | "cost" = showAllNumeric

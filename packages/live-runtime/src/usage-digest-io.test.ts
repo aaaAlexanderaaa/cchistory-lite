@@ -15,6 +15,27 @@ import {
 
 const FIXTURE_CODEX_DIR = path.resolve(process.cwd(), "../../mock_data/.codex/sessions");
 
+test("digest matrix keeps distinct source and model tuples containing NUL", () => {
+  const dataset = createMergedUsageDataset({
+    digests: [{
+      digest: {
+        schema: USAGE_DIGEST_SCHEMA,
+        host_id: "fixture",
+        collected_at: "2026-12-28T23:00:00Z",
+        entries: [
+          { source: "a\0b", model: "c", date: "2026-12-28", total_tokens: 10, reported_cost_usd: 1 },
+          { source: "a", model: "b\0c", date: "2026-12-28", total_tokens: 20, reported_cost_usd: 2 },
+        ],
+      },
+    }],
+  });
+  const matrix = dataset.getUsageMatrix(["source", "model"], { timezone: "UTC" });
+  assert.deepEqual(matrix.rows.map(row => [row.keys, row.total_tokens, row.cost.list_cost_usd]), [
+    [["a", "b\0c"], 20, 2],
+    [["a\0b", "c"], 10, 1],
+  ]);
+});
+
 test("resolveLiteSources allows repeatable same-slot --source-root for distinct rotated directories and deduplicates overlapping sessions", async () => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "cchistory-multiroot-"));
   try {

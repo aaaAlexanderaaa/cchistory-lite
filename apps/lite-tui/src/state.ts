@@ -329,6 +329,10 @@ export function reduceLiteBrowserState(
     case "open-stats": {
       const preset = coreAction.timePreset ?? state.stats.timePreset;
       const autoBucket = preset === "today" || preset === "24h" ? "hour" : state.stats.timeBucket;
+      const windowChanged =
+        coreAction.timePreset !== undefined ||
+        coreAction.startDate !== undefined ||
+        coreAction.endDate !== undefined;
       return {
         ...state,
         overlay: "stats",
@@ -338,6 +342,7 @@ export function reduceLiteBrowserState(
           ...(coreAction.view ? { view: coreAction.view } : {}),
           timePreset: preset,
           timeBucket: state.stats.timeBucketPinned ? state.stats.timeBucket : autoBucket,
+          ...(windowChanged ? { cursors: { ...state.stats.cursors, matrix: 0, sessions: 0 } } : {}),
           ...(coreAction.startDate !== undefined ? { customStartDate: coreAction.startDate } : {}),
           ...(coreAction.endDate !== undefined ? { customEndDate: coreAction.endDate } : {}),
           ...(coreAction.calendarColorBy ? { calendarColorBy: coreAction.calendarColorBy } : {}),
@@ -371,6 +376,11 @@ export function reduceLiteBrowserState(
   }
 }
 
+function pickClamped<T>(rows: readonly T[], cursor: number): T | undefined {
+  if (rows.length === 0) return undefined;
+  return rows[Math.min(Math.max(0, cursor), rows.length - 1)];
+}
+
 function resolveTargetSessionFromStats(
   model: LiteBrowserModel,
   state: LiteBrowserState,
@@ -381,18 +391,18 @@ function resolveTargetSessionFromStats(
   }
   if (state.stats.view === "anomalies") {
     if (state.stats.anomaliesTab === "families") {
-      const fam = data.families[state.stats.cursors.families];
+      const fam = pickClamped(data.families, state.stats.cursors.families);
       return fam ? { sessionId: fam.parent_session_id, label: fam.title } : undefined;
     }
     if (state.stats.anomaliesTab === "tools") {
-      const tool = data.toolPatterns[state.stats.cursors.tools];
+      const tool = pickClamped(data.toolPatterns, state.stats.cursors.tools);
       const sid = tool?.session_ids[0];
       return sid ? { sessionId: sid, label: `${tool.tool_name}:${tool.target_signature}` } : undefined;
     }
-    const anom = data.anomalies[state.stats.cursors.anomalies];
+    const anom = pickClamped(data.anomalies, state.stats.cursors.anomalies);
     return anom ? { sessionId: anom.session_id, label: anom.session_title ?? anom.session_id } : undefined;
   }
-  const row = data.sessionRows[state.stats.cursors.sessions];
+  const row = pickClamped(data.sessionRows, state.stats.cursors.sessions);
   if (!row) return undefined;
   return { sessionId: row.session_meta?.session_id ?? row.key, label: row.label };
 }

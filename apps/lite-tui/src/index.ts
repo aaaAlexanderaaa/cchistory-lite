@@ -77,6 +77,7 @@ export interface LiteTuiIo {
   /** Terminal size overrides; used by tests and by non-TTY snapshot rendering. */
   columns?: number;
   rows?: number;
+  /** Stats sample this clock once per snapshot. Browser timestamps follow each repaint. */
   now?: () => number;
   scan?: (options: ScanLiteHistoryOptions) => Promise<LiveHistorySnapshot>;
   copyToClipboard?: (text: string) => Promise<ClipboardCopyResult>;
@@ -246,12 +247,13 @@ export async function runLiteTui(argv: string[], io: LiteTuiIo = defaultIo()): P
     const includeSessionRefs = parsed.sessionRef ? [parsed.sessionRef] : undefined;
     const model = new LiteBrowserModel(snapshot, {
       includeSessionRefs,
+      statsNowMs: io.now?.(),
       pricingConfig,
       quotaLimitUsd: parsed.quotaUsd,
       directoryScope: parsed.directoryScope,
       mergedUsage,
     });
-    const state = applyEntryPoints(model, createLiteBrowserState(model), parsed, io.now?.());
+    const state = applyEntryPoints(model, createLiteBrowserState(model), parsed);
 
     if (!io.isInteractiveTerminal) {
       io.stdout(`${renderLiteFrame(model, state, resolveDimensions(io))}\n`);
@@ -400,6 +402,7 @@ async function runInteractive(options: InteractiveOptions): Promise<number> {
       // same way, so it keeps the previous snapshot too.
       model = new LiteBrowserModel(replacement, {
         includeSessionRefs: options.includeSessionRefs,
+        statsNowMs: io.now?.(),
         pricingConfig: options.pricingConfig,
         quotaLimitUsd: options.quotaLimitUsd,
         directoryScope: options.directoryScope,
@@ -523,6 +526,8 @@ async function runInteractive(options: InteractiveOptions): Promise<number> {
         timePreset: state.stats.timePreset,
         timeBucket: state.stats.timeBucket,
         weekMode: state.stats.weekMode,
+        matrixDimensions: [],
+        includeSessions: false,
         useBuiltinRulesOverride: state.stats.useBuiltinRulesOverride,
         ruleOverrides: state.stats.ruleOverrides,
         customAliases: state.stats.customAliases,
@@ -632,6 +637,7 @@ async function runInteractive(options: InteractiveOptions): Promise<number> {
       });
       model = new LiteBrowserModel(replacement, {
         includeSessionRefs: options.includeSessionRefs,
+        statsNowMs: io.now?.(),
         pricingConfig: options.pricingConfig,
         quotaLimitUsd: options.quotaLimitUsd,
         directoryScope: options.directoryScope,
@@ -805,7 +811,6 @@ function applyEntryPoints(
   model: LiteBrowserModel,
   initial: LiteBrowserState,
   parsed: ParsedArgs,
-  nowMs?: number,
 ): LiteBrowserState {
   let state = initial;
   if (parsed.projectRef) state = reduceLiteBrowserState(model, state, { type: "open-project-ref", ref: parsed.projectRef });
@@ -815,7 +820,7 @@ function applyEntryPoints(
 
   const tz = resolveUsageTimezone(model.defaultTimezone);
   const weekMode = model.pricingConfig?.quota?.week_mode ?? "rolling_7d";
-  const timeOpts = { timezone: tz, week_mode: weekMode, now_ms: nowMs ?? Date.now() };
+  const timeOpts = { timezone: tz, week_mode: weekMode, now_ms: model.statsNowMs };
   let startDate: string | undefined;
   let endDate: string | undefined;
   let timePreset = parsed.statsSince;

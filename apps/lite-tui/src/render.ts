@@ -76,7 +76,7 @@ const MIN_CONTENT_HEIGHT = 8;
 export interface LiteRenderDimensions {
   width?: number;
   height?: number;
-  /** Milliseconds since epoch, injected so frames are deterministic in tests. */
+  /** Time for relative timestamps in the browser. Stats use the model's snapshot time. */
   now?: number;
 }
 
@@ -102,10 +102,9 @@ export function renderLiteFrame(
   const width = Math.max(40, dimensions.width ?? DEFAULT_WIDTH);
   const height = Math.max(CHROME_LINES + MIN_CONTENT_HEIGHT, dimensions.height ?? DEFAULT_HEIGHT);
   const now = dimensions.now ?? Date.now();
-  const statsNow = dimensions.now;
   const contentHeight = height - CHROME_LINES;
 
-  const body = renderBody(model, state, { width, contentHeight, now, statsNow }, scroll);
+  const body = renderBody(model, state, { width, contentHeight, now }, scroll);
   while (body.length < contentHeight) body.push("");
 
   const lines = [
@@ -124,7 +123,6 @@ interface BodyOptions {
   width: number;
   contentHeight: number;
   now: number;
-  statsNow?: number;
 }
 
 function renderBody(
@@ -136,7 +134,7 @@ function renderBody(
   if (state.overlay === "help") return renderHelpOverlay(options.width, options.contentHeight);
   if (state.overlay === "sources") return renderSourcesOverlay(model, options, state, scroll);
   if (state.overlay === "stats") {
-    return renderStatsDashboard(model, state, options.width, options.contentHeight, options.statsNow);
+    return renderStatsDashboard(model, state, options.width, options.contentHeight);
   }
   if (state.focusPane === "conversation") return renderConversation(model, state, options, scroll);
   return renderTwoColumn(model, state, options, scroll);

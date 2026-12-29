@@ -24,6 +24,39 @@ import {
   type NormalizedPricingRule,
   type PricingEvaluationContext,
 } from "./usage-pricing-rules.js";
+import {
+  addEvaluatedRowCostToBreakdown,
+  evaluateRowCost,
+  finalizeBreakdownQuota,
+  type EvaluatedRowCost,
+  type PricingResolverSession,
+} from "./usage-row-pricing.js";
+
+export type { EvaluatedRowCost, PricingResolverSession } from "./usage-row-pricing.js";
+export {
+  addEvaluatedRowCostToBreakdown,
+  evaluateRowCost,
+  finalizeBreakdownQuota,
+  selectHighestContextTier,
+} from "./usage-row-pricing.js";
+
+export function createPricingResolverSession(config?: UsagePricingConfig): PricingResolverSession {
+  const rules = resolveEffectivePricingRules(config);
+  const cache = new Map<string, ResolvedModelPricing>();
+  return {
+    config,
+    rules,
+    resolve(rawModel: string, context?: PricingEvaluationContext): ResolvedModelPricing {
+      const key = `${rawModel}\0${context?.source_platform ?? ""}\0${context?.execution_role ?? ""}\0${context?.agent_name ?? ""}`;
+      let hit = cache.get(key);
+      if (!hit) {
+        hit = resolveModelPricing(rawModel, config, context, rules);
+        cache.set(key, hit);
+      }
+      return hit;
+    },
+  };
+}
 
 const matchModelName = createModelNameMatcher(BUILTIN_MODEL_PRICING_CATALOG, DEFAULT_MODEL_ALIASES);
 
@@ -179,184 +212,7 @@ export function addResolvedModelUsageToCostBreakdown(
   tokens: UsageTokenQuantities,
   quotaLimitUsd?: number,
 ): ResolvedModelPricing {
-  const m = resolved.multipliers;
-  const inFactor = m.model * m.input;
-  const crFactor = m.model * m.cache_read;
-  const cwFactor = m.model * m.cache_write;
-  const outFactor = m.model * m.output;
-  const reasonFactor = m.model * m.reasoning;
-  const inAdjusted = Math.abs(inFactor - 1) > 1e-9;
-  const crAdjusted = Math.abs(crFactor - 1) > 1e-9;
-  const cwAdjusted = Math.abs(cwFactor - 1) > 1e-9;
-  const outAdjusted = Math.abs(outFactor - 1) > 1e-9;
-  const reasonAdjusted = Math.abs(reasonFactor - 1) > 1e-9;
-
-  const partTokenSum =
-    tokens.input_tokens +
-    tokens.cache_read_input_tokens +
-    tokens.cache_creation_input_tokens +
-    tokens.non_reasoning_output_tokens +
-    tokens.reasoning_for_billing_tokens;
-  const hasPositiveReportedCost =
-    typeof tokens.reported_cost_usd === "number" &&
-    Number.isFinite(tokens.reported_cost_usd) &&
-    tokens.reported_cost_usd > 0;
-  const isCostOnlyRow = partTokenSum === 0 && tokens.total_tokens === 0 && hasPositiveReportedCost;
-  const hasComponentBreakdown = partTokenSum > 0 || (tokens.total_tokens === 0 && !isCostOnlyRow);
-  const canPriceFromCatalog = Boolean(resolved.unit_prices) && hasComponentBreakdown;
-  const hasAuthoritativeReportedCost =
-    tokens.reported_cost_authoritative === true &&
-    typeof tokens.reported_cost_usd === "number" &&
-    Number.isFinite(tokens.reported_cost_usd) &&
-    tokens.reported_cost_usd >= 0;
-  const hasFallbackReportedCost = !canPriceFromCatalog && hasPositiveReportedCost;
-  const useReportedCost = hasAuthoritativeReportedCost || hasFallbackReportedCost;
-
-  let callRuleAdjTokens = 0;
-  if (useReportedCost || (partTokenSum === 0 && tokens.total_tokens > 0)) {
-    if (Math.abs(m.model - 1) > 1e-9) callRuleAdjTokens = tokens.total_tokens;
-  } else {
-    if (inAdjusted) callRuleAdjTokens += tokens.input_tokens;
-    if (crAdjusted) callRuleAdjTokens += tokens.cache_read_input_tokens;
-    if (cwAdjusted) callRuleAdjTokens += tokens.cache_creation_input_tokens;
-    if (outAdjusted) callRuleAdjTokens += tokens.non_reasoning_output_tokens;
-    if (reasonAdjusted) callRuleAdjTokens += tokens.reasoning_for_billing_tokens;
-    if (tokens.total_tokens > 0) callRuleAdjTokens = Math.min(tokens.total_tokens, callRuleAdjTokens);
-  }
-  target.rule_adjusted_tokens = (target.rule_adjusted_tokens ?? 0) + callRuleAdjTokens;
-
-  if (useReportedCost) {
-    const baseUsd = tokens.reported_cost_usd!;
-    const modelFactor = m.model;
-    const adjUsd = baseUsd * modelFactor;
-    if (partTokenSum > 0 && resolved.unit_prices) {
-      const p = resolved.unit_prices;
-      const crRate = p.cache_read ?? p.input;
-      const cwRate = p.cache_write ?? p.input;
-      const hw = Math.min(tokens.cache_creation_input_tokens, tokens.cache_creation_1h_input_tokens ?? 0);
-      const hwRate = p.cache_write_1h ?? 2 * p.input;
-      const reasRate = p.reasoning ?? p.output;
-      const inW = tokens.input_tokens * p.input;
-      const crW = tokens.cache_read_input_tokens * crRate;
-      const cwW = (tokens.cache_creation_input_tokens - hw) * cwRate + hw * hwRate;
-      const outW = tokens.non_reasoning_output_tokens * p.output;
-      const reasW = tokens.reasoning_for_billing_tokens * reasRate;
-      const wSum = inW + crW + cwW + outW + reasW;
-      if (wSum > 0) {
-        target.input_list_cost_usd += baseUsd * (inW / wSum);
-        target.cache_read_list_cost_usd += baseUsd * (crW / wSum);
-        target.cache_write_list_cost_usd += baseUsd * (cwW / wSum);
-        target.output_list_cost_usd += baseUsd * (outW / wSum);
-        target.reasoning_list_cost_usd += baseUsd * (reasW / wSum);
-        target.input_adjusted_cost_usd += adjUsd * (inW / wSum);
-        target.cache_read_adjusted_cost_usd += adjUsd * (crW / wSum);
-        target.cache_write_adjusted_cost_usd += adjUsd * (cwW / wSum);
-        target.output_adjusted_cost_usd += adjUsd * (outW / wSum);
-        target.reasoning_adjusted_cost_usd += adjUsd * (reasW / wSum);
-      } else {
-        target.input_list_cost_usd += baseUsd;
-        target.input_adjusted_cost_usd += adjUsd;
-      }
-    } else {
-      target.input_list_cost_usd += baseUsd;
-      target.input_adjusted_cost_usd += adjUsd;
-    }
-    target.list_cost_usd += baseUsd;
-    target.adjusted_cost_usd += adjUsd;
-    if (Math.abs(modelFactor - 1) > 1e-9) {
-      target.rule_adjusted_cost_usd = (target.rule_adjusted_cost_usd ?? 0) + adjUsd;
-    }
-    target.priced_call_count = (target.priced_call_count ?? 0) + observedCalls(tokens);
-    target.priced_tokens += tokens.total_tokens;
-    if (quotaLimitUsd && quotaLimitUsd > 0) {
-      target.quota_limit_usd = quotaLimitUsd;
-      target.quota_percent = (target.adjusted_cost_usd / quotaLimitUsd) * 100;
-    }
-    return resolved;
-  }
-
-  if (!canPriceFromCatalog) {
-    target.unpriced_tokens += tokens.total_tokens;
-    if (!target.unpriced_models.includes(resolved.raw_model)) {
-      target.unpriced_models.push(resolved.raw_model);
-    }
-    return resolved;
-  }
-
-  let prices = resolved.unit_prices!;
-  let highContextTierApplied = false;
-  let activeTier: import("@cchistory/domain").ModelContextPriceTier | undefined;
-  if (tokens.context_input_tokens !== undefined) {
-    const tier = prices.context_tiers?.filter(item => tokens.context_input_tokens! > item.above_input_tokens)
-      .sort((left, right) => right.above_input_tokens - left.above_input_tokens)[0];
-    if (tier) {
-      activeTier = tier;
-      prices = { ...prices, ...tier };
-      highContextTierApplied = true;
-    }
-  }
-  const cacheReadRate = prices.cache_read ?? prices.input;
-  const cacheWriteRate = prices.cache_write ?? prices.input;
-  const reasoningRate = prices.reasoning ?? prices.output;
-
-  const inList = (tokens.input_tokens / 1_000_000) * prices.input;
-  const crList = (tokens.cache_read_input_tokens / 1_000_000) * cacheReadRate;
-  const hourWrites = Math.min(tokens.cache_creation_input_tokens, tokens.cache_creation_1h_input_tokens ?? 0);
-  const hourWriteRate =
-    activeTier?.cache_write_1h ??
-    (activeTier?.input !== undefined ? 2 * prices.input : (prices.cache_write_1h ?? 2 * prices.input));
-  const cwList = ((tokens.cache_creation_input_tokens - hourWrites) * cacheWriteRate + hourWrites * hourWriteRate) / 1_000_000;
-  const outList = (tokens.non_reasoning_output_tokens / 1_000_000) * prices.output;
-  const reasonList = (tokens.reasoning_for_billing_tokens / 1_000_000) * reasoningRate;
-
-  const inAdj = inList * inFactor;
-  const crAdj = crList * crFactor;
-  const cwAdj = cwList * cwFactor;
-  const outAdj = outList * outFactor;
-  const reasonAdj = reasonList * reasonFactor;
-
-  const callAdj = inAdj + crAdj + cwAdj + outAdj + reasonAdj;
-  let callRuleAdjCost = 0;
-  if (inAdjusted) callRuleAdjCost += inAdj;
-  if (crAdjusted) callRuleAdjCost += crAdj;
-  if (cwAdjusted) callRuleAdjCost += cwAdj;
-  if (outAdjusted) callRuleAdjCost += outAdj;
-  if (reasonAdjusted) callRuleAdjCost += reasonAdj;
-  const cacheReadMillions = tokens.cache_read_input_tokens / 1_000_000;
-  const cacheListSavings = cacheReadMillions * Math.max(0, prices.input - cacheReadRate);
-  const cacheAdjSavings = Math.max(
-    0,
-    cacheReadMillions * (prices.input * inFactor - cacheReadRate * crFactor),
-  );
-
-  target.input_list_cost_usd += inList;
-  target.cache_read_list_cost_usd += crList;
-  target.cache_write_list_cost_usd += cwList;
-  target.output_list_cost_usd += outList;
-  target.reasoning_list_cost_usd += reasonList;
-  target.list_cost_usd += inList + crList + cwList + outList + reasonList;
-
-  target.input_adjusted_cost_usd += inAdj;
-  target.cache_read_adjusted_cost_usd += crAdj;
-  target.cache_write_adjusted_cost_usd += cwAdj;
-  target.output_adjusted_cost_usd += outAdj;
-  target.reasoning_adjusted_cost_usd += reasonAdj;
-  target.adjusted_cost_usd += callAdj;
-  target.rule_adjusted_cost_usd = (target.rule_adjusted_cost_usd ?? 0) + callRuleAdjCost;
-
-  target.cache_list_savings_usd = (target.cache_list_savings_usd ?? 0) + cacheListSavings;
-  target.cache_adjusted_savings_usd = (target.cache_adjusted_savings_usd ?? 0) + cacheAdjSavings;
-  target.priced_call_count = (target.priced_call_count ?? 0) + observedCalls(tokens);
-  if (highContextTierApplied) {
-    target.high_context_call_count = (target.high_context_call_count ?? 0) + 1;
-    target.high_context_adjusted_cost_usd = (target.high_context_adjusted_cost_usd ?? 0) + callAdj;
-  }
-
-  target.priced_tokens += tokens.total_tokens;
-  if (quotaLimitUsd && quotaLimitUsd > 0) {
-    target.quota_limit_usd = quotaLimitUsd;
-    target.quota_percent = (target.adjusted_cost_usd / quotaLimitUsd) * 100;
-  }
+  addEvaluatedRowCostToBreakdown(target, evaluateRowCost(resolved, tokens), quotaLimitUsd);
   return resolved;
 }
 
@@ -370,50 +226,82 @@ export function buildModelPricingResolutions(
   config?: UsagePricingConfig,
   quotaLimitUsd?: number,
   callRows?: readonly PricingCallRowInput[],
+  pricingSession?: PricingResolverSession,
+  precomputedCosts?: readonly EvaluatedRowCost[],
 ): ModelPricingResolution[] {
-  const rules = resolveEffectivePricingRules(config);
-  const resolvedCache = new Map<string, ResolvedModelPricing>();
-  const resolveCached = (rawModel: string, context?: PricingEvaluationContext): ResolvedModelPricing => {
-    const key = `${rawModel}\0${context?.source_platform ?? ""}\0${context?.execution_role ?? ""}\0${context?.agent_name ?? ""}`;
-    let hit = resolvedCache.get(key);
-    if (!hit) {
-      hit = resolveModelPricing(rawModel, config, context, rules);
-      resolvedCache.set(key, hit);
+  const session = pricingSession ?? createPricingResolverSession(config);
+  const accByModel = new Map<
+    string,
+    {
+      cost: UsageCostBreakdown;
+      matchedRuleSet: Set<string>;
+      ruleStats: Map<string, { calls: number; listCost: number }>;
+      modelCallCount: number;
     }
-    return hit;
-  };
+  >();
+
+  if (callRows) {
+    for (let i = 0; i < callRows.length; i += 1) {
+      const row = callRows[i]!;
+      if (!rowsByModel.has(row.model)) continue;
+      let acc = accByModel.get(row.model);
+      if (!acc) {
+        acc = {
+          cost: createEmptyCostBreakdown(quotaLimitUsd),
+          matchedRuleSet: new Set<string>(),
+          ruleStats: new Map<string, { calls: number; listCost: number }>(),
+          modelCallCount: 0,
+        };
+        accByModel.set(row.model, acc);
+      }
+      const matchCount = ruleMatches(row);
+      acc.modelCallCount += matchCount;
+      const evaluated = precomputedCosts?.[i] ?? evaluateRowCost(session.resolve(row.model, row), row);
+      addEvaluatedRowCostToBreakdown(acc.cost, evaluated);
+      for (const id of evaluated.resolved.matched_rule_ids) {
+        acc.matchedRuleSet.add(id);
+        const stat = acc.ruleStats.get(id) ?? { calls: 0, listCost: 0 };
+        stat.calls += matchCount;
+        stat.listCost += evaluated.listCost;
+        acc.ruleStats.set(id, stat);
+      }
+    }
+  }
 
   const resolutions: ModelPricingResolution[] = [];
   for (const [rawModel, tokens] of rowsByModel.entries()) {
-    const cost = createEmptyCostBreakdown(quotaLimitUsd);
-    const baseResolved = resolveCached(rawModel);
-    const matchedRuleSet = new Set<string>();
-    const ruleStats = new Map<string, { calls: number; listCost: number }>();
-    let modelCallCount = 0;
+    const baseResolved = session.resolve(rawModel);
+    let cost: UsageCostBreakdown;
+    let matchedRuleSet: Set<string>;
+    let ruleStats: Map<string, { calls: number; listCost: number }>;
+    let modelCallCount: number;
+
     if (callRows) {
-      for (const row of callRows) {
-        if (row.model !== rawModel) continue;
-        modelCallCount += ruleMatches(row);
-        const resolved = resolveCached(rawModel, row);
-        const beforeList = cost.list_cost_usd;
-        addResolvedModelUsageToCostBreakdown(cost, resolved, row, quotaLimitUsd);
-        const rowList = cost.list_cost_usd - beforeList;
-        for (const id of resolved.matched_rule_ids) {
-          matchedRuleSet.add(id);
-          const stat = ruleStats.get(id) ?? { calls: 0, listCost: 0 };
-          stat.calls += ruleMatches(row);
-          stat.listCost += rowList;
-          ruleStats.set(id, stat);
-        }
+      const acc = accByModel.get(rawModel);
+      if (acc) {
+        cost = acc.cost;
+        finalizeBreakdownQuota(cost, quotaLimitUsd);
+        matchedRuleSet = acc.matchedRuleSet;
+        ruleStats = acc.ruleStats;
+        modelCallCount = acc.modelCallCount;
+      } else {
+        cost = createEmptyCostBreakdown(quotaLimitUsd);
+        matchedRuleSet = new Set<string>();
+        ruleStats = new Map();
+        modelCallCount = 0;
       }
     } else {
+      cost = createEmptyCostBreakdown(quotaLimitUsd);
+      matchedRuleSet = new Set<string>();
+      ruleStats = new Map();
       modelCallCount = 1;
-      addResolvedModelUsageToCostBreakdown(cost, baseResolved, tokens, quotaLimitUsd);
+      addEvaluatedRowCostToBreakdown(cost, evaluateRowCost(baseResolved, tokens), quotaLimitUsd);
       for (const id of baseResolved.matched_rule_ids) {
         matchedRuleSet.add(id);
         ruleStats.set(id, { calls: 1, listCost: cost.list_cost_usd });
       }
     }
+
     const effectiveMultiplier = cost.list_cost_usd > 0 ? cost.adjusted_cost_usd / cost.list_cost_usd : null;
     const matchedRules = [...matchedRuleSet];
     const matchedRuleDetails: ModelMatchedRuleSummary[] = matchedRules.map((id) => {
@@ -464,10 +352,12 @@ export function buildModelPricingResolutions(
 export function buildAppliedPricingRuleSummaries(
   callRows: readonly PricingCallRowInput[],
   config?: UsagePricingConfig,
+  pricingSession?: PricingResolverSession,
+  precomputedCosts?: readonly EvaluatedRowCost[],
 ): EffectivePricingRuleSummary[] {
-  const rules = resolveEffectivePricingRules(config);
+  const session = pricingSession ?? createPricingResolverSession(config);
   const summaries = new Map<string, EffectivePricingRuleSummary>();
-  for (const rule of rules) {
+  for (const rule of session.rules) {
     summaries.set(rule.id, {
       id: rule.id,
       name: rule.name,
@@ -484,24 +374,20 @@ export function buildAppliedPricingRuleSummaries(
     });
   }
 
-  const resolvedCache = new Map<string, ResolvedModelPricing>();
-  for (const row of callRows) {
-    const key = `${row.model}\0${row.source_platform ?? ""}\0${row.execution_role ?? ""}\0${row.agent_name ?? ""}`;
-    let resolved = resolvedCache.get(key);
-    if (!resolved) {
-      resolved = resolveModelPricing(row.model, config, row, rules);
-      resolvedCache.set(key, resolved);
-    }
+  for (let i = 0; i < callRows.length; i += 1) {
+    const row = callRows[i]!;
+    const evaluated = precomputedCosts?.[i];
+    const resolved = evaluated?.resolved ?? session.resolve(row.model, row);
     if (resolved.matched_rule_ids.length === 0) continue;
-    const single = createEmptyCostBreakdown();
-    addResolvedModelUsageToCostBreakdown(single, resolved, row);
+    const cost = evaluated ?? evaluateRowCost(resolved, row);
+    const matches = ruleMatches(row);
     for (const id of resolved.matched_rule_ids) {
       const target = summaries.get(id);
       if (!target) continue;
-      target.matched_call_count += ruleMatches(row);
+      target.matched_call_count += matches;
       target.matched_tokens += row.total_tokens;
-      target.list_cost_usd += single.list_cost_usd;
-      target.adjusted_cost_usd += single.adjusted_cost_usd;
+      target.list_cost_usd += cost.listCost;
+      target.adjusted_cost_usd += cost.adjCost;
     }
   }
 

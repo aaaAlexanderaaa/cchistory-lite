@@ -6,6 +6,7 @@
 
 import type {
   UsageCalendarSnapshot,
+  UsageMatrixRow,
   UsageMatrixSort,
   UsageStatsDimension,
   UsageStatsRollupRow,
@@ -70,12 +71,10 @@ export function sortStatsRollupRows(
 export function resolveStatsViewData(
   model: LiteBrowserModel,
   stats: LiteStatsState,
-  nowMs?: number,
 ): LiteStatsResolvedViewData {
   const sharedPricingParams = {
     timePreset: stats.timePreset,
     weekMode: stats.weekMode,
-    nowMs,
     useBuiltinRulesOverride: stats.useBuiltinRulesOverride,
     ruleOverrides: stats.ruleOverrides,
     customAliases: stats.customAliases,
@@ -109,72 +108,93 @@ export function resolveStatsViewData(
   const baseParams = {
     ...sharedPricingParams,
     timeBucket: stats.timeBucket,
-    sortBy: stats.sortBy,
     startDate: effectiveStartDate,
     endDate: effectiveEndDate,
     hostIds: stats.filters.hostIds,
     roles: stats.filters.roles,
   };
-  const matrixDimensions: UsageStatsDimension[] = resolveMatrixDimensions(stats.matrixGroup, stats.timeBucket);
-  const breakdown = model.getUsageBreakdown({
+  const activeFilterParams = {
     ...baseParams,
     projectIds: stats.filters.projectIds,
     models: stats.filters.models,
     sourceIds: stats.filters.sourceIds,
     timeKeys: stats.filters.timeKeys,
-    matrixDimensions,
+  };
+
+  // Shared core breakdown: omits matrix & session enrichment so all views share one cache entry
+  // and sorting (`o`) never invalidates the underlying aggregation.
+  const breakdown = model.getUsageBreakdown({
+    ...activeFilterParams,
+    matrixDimensions: [],
+    includeSessions: false,
   });
 
-  // For quadrants that already have checked items, compute peer choices filtered
-  // only by the other three axes so multi-select remains reachable.
+  // Only the 2x2 overview computes peer-axis rollups, and each peer axis runs a lightweight
+  // single-dimension rollup instead of a full breakdown with diagnostics.
+  const isQuad = stats.view === "quad";
   const projectRows =
-    stats.filters.projectIds.length > 0
-      ? model.getUsageBreakdown({
+    isQuad && stats.filters.projectIds.length > 0
+      ? model.getUsageDimensionRollup("project", {
           ...baseParams,
           models: stats.filters.models,
           sourceIds: stats.filters.sourceIds,
           timeKeys: stats.filters.timeKeys,
-          matrixDimensions: [],
-        }).by_project.rows
+        }).rows
       : breakdown.by_project.rows;
 
   const modelRows =
-    stats.filters.models.length > 0
-      ? model.getUsageBreakdown({
+    isQuad && stats.filters.models.length > 0
+      ? model.getUsageDimensionRollup("model", {
           ...baseParams,
           projectIds: stats.filters.projectIds,
           sourceIds: stats.filters.sourceIds,
           timeKeys: stats.filters.timeKeys,
-          matrixDimensions: [],
-        }).by_model.rows
+        }).rows
       : breakdown.by_model.rows;
 
   const sourceRows =
-    stats.filters.sourceIds.length > 0
-      ? model.getUsageBreakdown({
+    isQuad && stats.filters.sourceIds.length > 0
+      ? model.getUsageDimensionRollup("source", {
           ...baseParams,
           projectIds: stats.filters.projectIds,
           models: stats.filters.models,
           timeKeys: stats.filters.timeKeys,
-          matrixDimensions: [],
-        }).by_source.rows
+        }).rows
       : breakdown.by_source.rows;
 
   const timeRows =
-    stats.filters.timeKeys.length > 0
-      ? model.getUsageBreakdown({
+    isQuad && stats.filters.timeKeys.length > 0
+      ? model.getUsageDimensionRollup(stats.timeBucket, {
           ...baseParams,
           projectIds: stats.filters.projectIds,
           models: stats.filters.models,
           sourceIds: stats.filters.sourceIds,
-          matrixDimensions: [],
-        }).by_time.rows
+        }).rows
       : breakdown.by_time.rows;
 
   const displayTimeRows =
-    stats.timeBucket === "hour"
+    isQuad && stats.timeBucket === "hour"
       ? densifyShortHourlyRollupRows(timeRows, { timezone: breakdown.timezone, maxSpanHours: 48 })
       : timeRows;
+
+  // Matrix and enriched session lists are computed lazily only for their views.
+  let matrixRows: UsageMatrixRow[] = [];
+  let matrixDimensions: UsageStatsDimension[] = [];
+  if (stats.view === "matrix") {
+    const requestedDims = resolveMatrixDimensions(stats.matrixGroup, stats.timeBucket);
+    const matrix = model.getUsageMatrix(requestedDims, activeFilterParams, stats.sortBy);
+    matrixDimensions = matrix.dimensions;
+    matrixRows = matrix.rows;
+  }
+
+  const sessionRows =
+    stats.view === "sessions"
+      ? sortStatsRollupRows(
+          model.getUsageDimensionRollup("session", activeFilterParams).rows,
+          stats.sortBy,
+          false,
+        )
+      : [];
 
   const diagnostics = breakdown.diagnostics;
   const traceReport =
@@ -195,14 +215,22 @@ export function resolveStatsViewData(
   return {
     breakdown,
     calendar,
-    quadrantRows: {
-      project: sortStatsRollupRows(projectRows, stats.sortBy, false),
-      model: sortStatsRollupRows(modelRows, stats.sortBy, false),
-      source: sortStatsRollupRows(sourceRows, stats.sortBy, false),
-      day: sortStatsRollupRows(displayTimeRows, stats.sortBy, true, stats.timeBucket),
-    },
-    matrixRows: breakdown.matrix?.rows ?? [],
-    sessionRows: sortStatsRollupRows(breakdown.by_session?.rows ?? [], stats.sortBy, false),
+    quadrantRows: isQuad
+      ? {
+          project: sortStatsRollupRows(projectRows, stats.sortBy, false),
+          model: sortStatsRollupRows(modelRows, stats.sortBy, false),
+          source: sortStatsRollupRows(sourceRows, stats.sortBy, false),
+          day: sortStatsRollupRows(displayTimeRows, stats.sortBy, true, stats.timeBucket),
+        }
+      : {
+          project: projectRows,
+          model: modelRows,
+          source: sourceRows,
+          day: displayTimeRows,
+        },
+    matrixDimensions,
+    matrixRows,
+    sessionRows,
     anomalies: diagnostics?.anomalies ?? [],
     families: diagnostics?.families ?? [],
     toolPatterns: diagnostics?.tool_patterns ?? [],

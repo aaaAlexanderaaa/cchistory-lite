@@ -18,12 +18,9 @@ import {
 } from "@cchistory/domain";
 import type { UsageAggregationRow, UsageFilters } from "./usage.js";
 import {
-  addResolvedModelUsageToCostBreakdown,
-  createEmptyCostBreakdown,
-  resolveModelPricing,
-  type ResolvedModelPricing,
+  createPricingResolverSession,
+  evaluateRowCost,
 } from "./usage-pricing.js";
-import { resolveEffectivePricingRules } from "./usage-pricing-rules.js";
 import { extractLocalTimeParts, resolveUsageTimezone } from "./usage-time.js";
 import {
   addCategoryContribution,
@@ -87,8 +84,7 @@ export function buildUsageCalendar(options: BuildUsageCalendarOptions): UsageCal
     todayDay,
   });
 
-  const rules = resolveEffectivePricingRules(options.filters.pricing);
-  const pricingCache = new Map<string, ResolvedModelPricing>();
+  const pricingSession = createPricingResolverSession(options.filters.pricing);
   const dayMap = new Map<string, DayAccumulator>();
   const globalCategories = new Map<string, CategoryTotals>();
 
@@ -96,18 +92,12 @@ export function buildUsageCalendar(options: BuildUsageCalendarOptions): UsageCal
     if (!isValidDayKey(row.day)) continue;
     if (row.day < startDate || row.day > endDate) continue;
 
-    const cacheKey = `${row.model}\0${row.source_platform}\0${row.execution_role}\0${row.agent_name ?? ""}`;
-    let resolved = pricingCache.get(cacheKey);
-    if (!resolved) {
-      resolved = resolveModelPricing(row.model, options.filters.pricing, row, rules);
-      pricingCache.set(cacheKey, resolved);
-    }
-    const cost = createEmptyCostBreakdown();
-    addResolvedModelUsageToCostBreakdown(cost, resolved, row);
+    const resolved = pricingSession.resolve(row.model, row);
+    const cost = evaluateRowCost(resolved, row);
 
     const rowMetric = extractMetricValue(metric, {
-      adjustedCost: cost.adjusted_cost_usd,
-      listCost: cost.list_cost_usd,
+      adjustedCost: cost.adjCost,
+      listCost: cost.listCost,
       tokens: row.total_tokens,
       calls: observedCalls(row),
     });
@@ -134,8 +124,8 @@ export function buildUsageCalendar(options: BuildUsageCalendarOptions): UsageCal
     acc.inputTokens += row.input_tokens;
     acc.cacheReadTokens += row.cache_read_input_tokens;
     acc.cacheWriteTokens += row.cache_creation_input_tokens;
-    acc.listCostUsd += cost.list_cost_usd;
-    acc.adjustedCostUsd += cost.adjusted_cost_usd;
+    acc.listCostUsd += cost.listCost;
+    acc.adjustedCostUsd += cost.adjCost;
     acc.callCount += observedCalls(row);
     if (row.turn_id !== null) acc.turnIds.add(row.turn_id);
     acc.totalMetric += rowMetric;
@@ -145,8 +135,8 @@ export function buildUsageCalendar(options: BuildUsageCalendarOptions): UsageCal
       addMixCategoryContributions(acc.byCategory, globalCategories, row, cost, metric);
     } else if (colorBy !== "intensity") {
       const cat = resolveRowCategory(row, colorBy);
-      addCategoryContribution(acc.byCategory, cat.key, cat.label, rowMetric, row.total_tokens, cost.adjusted_cost_usd, cost.list_cost_usd, observedCalls(row));
-      addCategoryContribution(globalCategories, cat.key, cat.label, rowMetric, row.total_tokens, cost.adjusted_cost_usd, cost.list_cost_usd, observedCalls(row));
+      addCategoryContribution(acc.byCategory, cat.key, cat.label, rowMetric, row.total_tokens, cost.adjCost, cost.listCost, observedCalls(row));
+      addCategoryContribution(globalCategories, cat.key, cat.label, rowMetric, row.total_tokens, cost.adjCost, cost.listCost, observedCalls(row));
     }
   }
 

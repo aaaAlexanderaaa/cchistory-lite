@@ -1,6 +1,6 @@
 /**
  * Role: Usage overview, single-dimension rollup, multi-dimension matrix, and full
- * four-axis breakdown builders with dual-layer cost calculation.
+ * four-axis breakdown builders with single-pass pre-evaluated dual-layer cost calculation.
  * Excludes raw row extraction/filtering (owned by usage.ts) and pricing lookup (usage-pricing.ts).
  */
 
@@ -9,6 +9,7 @@ import type {
   ModelPricingResolution,
   UsageBreakdownSnapshot,
   UsageCostBreakdown,
+  UsageDiagnosticsReport,
   UsageDigestMergeSummary,
   UsageMatrixResult,
   UsageMatrixRow,
@@ -23,8 +24,7 @@ import { nowIso } from "@cchistory/domain";
 import {
   compareUsageRollupRows,
   extractUnfilteredUsageRows,
-  filterUsageRows,
-  sumUsageRows,
+  filterUsageRowsWithExcludedCount,
   usageDimensionKey,
   usageDimensionLabel,
   type UsageAggregationRow,
@@ -32,15 +32,17 @@ import {
   type UsageSourceData,
 } from "./usage.js";
 import {
-  addResolvedModelUsageToCostBreakdown,
+  addEvaluatedRowCostToBreakdown,
   buildAppliedPricingRuleSummaries,
   buildModelPricingResolutions,
   createEmptyCostBreakdown,
-  resolveModelPricing,
-  type ResolvedModelPricing,
+  createPricingResolverSession,
+  evaluateRowCost,
+  finalizeBreakdownQuota,
+  type EvaluatedRowCost,
+  type PricingResolverSession,
   type UsageTokenQuantities,
 } from "./usage-pricing.js";
-import { resolveEffectivePricingRules } from "./usage-pricing-rules.js";
 import { resolveEffectiveQuotaLimitUsd } from "./usage-pricing-config.js";
 import { resolveDefaultTimeBucket, resolveUsageTimezone } from "./usage-time.js";
 import {
@@ -50,7 +52,19 @@ import {
   densifyHourOfDayRollupRows,
   enrichSessionRollup,
 } from "./usage-diagnostics.js";
-import { computeUsageDiagnosticsReport } from "./usage-anomalies.js";
+import { buildDelegationIndex, computeUsageDiagnosticsReport } from "./usage-anomalies.js";
+
+function precomputeRowCosts(
+  rows: readonly UsageAggregationRow[],
+  pricingSession: PricingResolverSession,
+): EvaluatedRowCost[] {
+  const costs: EvaluatedRowCost[] = new Array(rows.length);
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    costs[i] = evaluateRowCost(pricingSession.resolve(row.model, row), row);
+  }
+  return costs;
+}
 
 export function countUsageTurns(
   rows: readonly UsageAggregationRow[],
@@ -64,62 +78,148 @@ export function countUsageTurns(
 export function countExcludedZeroTokenTurns(params: UsageSourceData & { filters: UsageFilters }): number {
   const sessionsById = new Map(params.listResolvedSessions().map((session) => [session.id, session]));
   const baseRows = extractUnfilteredUsageRows(params, params.filters);
-  return filterUsageRows(baseRows, { ...params.filters, include_known_zero_token: true }, sessionsById)
-    .filter((row) => row.zero_token_reason && !row.has_token_usage).length;
+  return filterUsageRowsWithExcludedCount(baseRows, { ...params.filters, include_known_zero_token: false }, sessionsById)
+    .excludedCount;
 }
 
-export function computeUsageOverview(params: UsageSourceData & { filters: UsageFilters }): UsageStatsOverview {
+export function computeUsageOverview(
+  params: UsageSourceData & { filters: UsageFilters; cached_base_rows?: readonly UsageAggregationRow[] },
+): UsageStatsOverview {
   const sessionsById = new Map(params.listResolvedSessions().map((session) => [session.id, session]));
-  const baseRows = extractUnfilteredUsageRows(params, params.filters);
-  const rows = filterUsageRows(baseRows, params.filters, sessionsById);
-  const excludedCount = params.filters.include_known_zero_token
-    ? 0
-    : filterUsageRows(baseRows, { ...params.filters, include_known_zero_token: true }, sessionsById)
-        .filter((row) => row.zero_token_reason && !row.has_token_usage).length;
+  const baseRows = params.cached_base_rows ?? extractUnfilteredUsageRows(params, params.filters);
+  const { rows, excludedCount } = filterUsageRowsWithExcludedCount(baseRows, params.filters, sessionsById);
   return buildOverviewFromRows(rows, excludedCount, params.filters);
 }
 
 export function computeUsageRollup(
-  params: UsageSourceData & { dimension: UsageStatsDimension; filters: UsageFilters },
+  params: UsageSourceData & {
+    dimension: UsageStatsDimension;
+    filters: UsageFilters;
+    cached_base_rows?: readonly UsageAggregationRow[];
+    cached_diagnostics?: UsageDiagnosticsReport;
+  },
 ): UsageStatsRollup {
   const sessionsById = new Map(params.listResolvedSessions().map((session) => [session.id, session]));
-  const baseRows = extractUnfilteredUsageRows(params, params.filters);
-  const rows = filterUsageRows(baseRows, params.filters, sessionsById);
-  const excludedCount = params.filters.include_known_zero_token
-    ? 0
-    : filterUsageRows(baseRows, { ...params.filters, include_known_zero_token: true }, sessionsById)
-        .filter((row) => row.zero_token_reason && !row.has_token_usage).length;
-  const rollup = buildRollupFromRows(params.dimension, rows, excludedCount, params.filters);
+  const baseRows = params.cached_base_rows ?? extractUnfilteredUsageRows(params, params.filters);
+  const { rows, excludedCount } = filterUsageRowsWithExcludedCount(baseRows, params.filters, sessionsById);
+  const pricingSession = createPricingResolverSession(params.filters.pricing);
+  // Only retain per-row costs when session diagnostics will consume them a second time.
+  const precomputedCosts = params.dimension === "session" && !params.cached_diagnostics
+    ? precomputeRowCosts(rows, pricingSession)
+    : undefined;
+  const rollup = buildRollupFromRows(params.dimension, rows, excludedCount, params.filters, precomputedCosts, pricingSession);
   if (params.dimension === "session") {
     const bySession = groupRowsByKey(rows, "session");
-    const { report } = computeUsageDiagnosticsReport({ rows, filters: params.filters, sourceData: params });
-    return enrichSessionRollup(rollup, bySession, params, report);
+    const delegation = buildDelegationIndex(
+      params.listResolvedSessions(),
+      params.listSessionFamilies?.() ?? [],
+      params.listRelatedWork?.() ?? [],
+    );
+    const report =
+      params.cached_diagnostics ??
+      computeUsageDiagnosticsReport({
+        rows,
+        filters: params.filters,
+        sourceData: params,
+        pricingSession,
+        precomputedCosts,
+        delegation,
+      }).report;
+    return enrichSessionRollup(rollup, bySession, params, report, delegation);
   }
   return rollup;
+}
+
+interface TurnPresenceState {
+  turnIds: Set<string>;
+  turnsWithUsage: Set<string>;
+  turnsWithModel: Set<string>;
+  lastTurnId: string | null;
+  lastTurnUsageAdded: boolean;
+  lastTurnModelAdded: boolean;
+}
+
+function recordTurnPresence(state: TurnPresenceState, row: UsageAggregationRow): void {
+  if (row.turn_id === null) return;
+  if (row.turn_id !== state.lastTurnId) {
+    state.lastTurnId = row.turn_id;
+    state.turnIds.add(row.turn_id);
+    state.lastTurnUsageAdded = row.has_token_usage;
+    if (row.has_token_usage) state.turnsWithUsage.add(row.turn_id);
+    const hasModel = row.model !== "unknown";
+    state.lastTurnModelAdded = hasModel;
+    if (hasModel) state.turnsWithModel.add(row.turn_id);
+    return;
+  }
+  if (row.has_token_usage && !state.lastTurnUsageAdded) {
+    state.turnsWithUsage.add(row.turn_id);
+    state.lastTurnUsageAdded = true;
+  }
+  if (row.model !== "unknown" && !state.lastTurnModelAdded) {
+    state.turnsWithModel.add(row.turn_id);
+    state.lastTurnModelAdded = true;
+  }
 }
 
 export function buildOverviewFromRows(
   rows: readonly UsageAggregationRow[],
   excludedCount: number,
   filters: UsageFilters,
+  precomputedCosts?: readonly EvaluatedRowCost[],
+  pricingSession?: PricingResolverSession,
 ): UsageStatsOverview {
-  const turnCount = countUsageTurns(rows);
-  const turnsWithTokenUsage = countUsageTurns(rows, (row) => row.has_token_usage);
-  const turnsWithPrimaryModel = countUsageTurns(rows, (row) => row.model !== "unknown");
-  const totalInput = sumUsageRows(rows, "input_tokens");
-  const totalCacheRead = sumUsageRows(rows, "cache_read_input_tokens");
-  const totalCacheWrite = sumUsageRows(rows, "cache_creation_input_tokens");
-  const totalCached = sumUsageRows(rows, "cached_input_tokens");
-  const totalOutput = sumUsageRows(rows, "output_tokens");
-  const totalReasoning = sumUsageRows(rows, "reasoning_output_tokens");
-  const totalBillableOutput = sumUsageRows(rows, "billable_output_tokens");
-  const cost = computeCostForRows(rows, filters);
+  const quotaLimitUsd = resolveEffectiveQuotaLimitUsd(
+    filters.pricing,
+    filters.time_preset ?? "all",
+    filters.quota_limit_usd,
+  );
+  const session = precomputedCosts ? undefined : (pricingSession ?? createPricingResolverSession(filters.pricing));
+  const cost = createEmptyCostBreakdown(quotaLimitUsd);
+  const turns: TurnPresenceState = {
+    turnIds: new Set<string>(),
+    turnsWithUsage: new Set<string>(),
+    turnsWithModel: new Set<string>(),
+    lastTurnId: null,
+    lastTurnUsageAdded: false,
+    lastTurnModelAdded: false,
+  };
+
+  let totalInput = 0;
+  let totalCacheRead = 0;
+  let totalCacheWrite = 0;
+  let totalCached = 0;
+  let totalOutput = 0;
+  let totalReasoning = 0;
+  let totalBillableOutput = 0;
+  let totalTokens = 0;
+  let observedCallCount = 0;
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    recordTurnPresence(turns, row);
+    totalInput += row.input_tokens;
+    totalCacheRead += row.cache_read_input_tokens;
+    totalCacheWrite += row.cache_creation_input_tokens;
+    totalCached += row.cached_input_tokens;
+    totalOutput += row.output_tokens;
+    totalReasoning += row.reasoning_output_tokens;
+    totalBillableOutput += row.billable_output_tokens;
+    totalTokens += row.total_tokens;
+    observedCallCount += observedCalls(row);
+
+    const rowCost = precomputedCosts?.[i] ?? evaluateRowCost(session!.resolve(row.model, row), row);
+    addEvaluatedRowCostToBreakdown(cost, rowCost);
+  }
+  finalizeBreakdownQuota(cost, quotaLimitUsd);
+
+  const turnCount = turns.turnIds.size;
+  const turnsWithTokenUsage = turns.turnsWithUsage.size;
   return {
     generated_at: nowIso(),
     total_turns: turnCount,
     turns_with_token_usage: turnsWithTokenUsage,
     turn_coverage_ratio: turnCount === 0 ? 0 : turnsWithTokenUsage / turnCount,
-    turns_with_primary_model: turnsWithPrimaryModel,
+    turns_with_primary_model: turns.turnsWithModel.size,
     total_input_tokens: totalInput,
     total_cache_read_input_tokens: totalCacheRead,
     total_cache_creation_input_tokens: totalCacheWrite,
@@ -127,9 +227,9 @@ export function buildOverviewFromRows(
     total_output_tokens: totalOutput,
     total_reasoning_output_tokens: totalReasoning,
     total_billable_output_tokens: totalBillableOutput,
-    total_tokens: sumUsageRows(rows, "total_tokens"),
+    total_tokens: totalTokens,
     usage_event_count: rows.length,
-    observed_call_count: rows.reduce((n, row) => n + observedCalls(row), 0),
+    observed_call_count: observedCallCount,
     excluded_zero_token_turns: excludedCount > 0 ? excludedCount : undefined,
     cost,
     efficiency: computeUsageEfficiency(
@@ -145,42 +245,65 @@ export function buildOverviewFromRows(
   };
 }
 
+interface RollupBucketAccumulator extends TurnPresenceState {
+  row: UsageStatsRollupRow;
+  cost: UsageCostBreakdown;
+}
+
 export function buildRollupFromRows(
   dimension: UsageStatsDimension,
   rows: readonly UsageAggregationRow[],
   excludedCount: number,
   filters: UsageFilters,
+  precomputedCosts?: readonly EvaluatedRowCost[],
+  pricingSession?: PricingResolverSession,
 ): UsageStatsRollup {
-  const groups = new Map<string, UsageStatsRollupRow>();
-  const groupRows = new Map<string, UsageAggregationRow[]>();
+  const quotaLimitUsd = resolveEffectiveQuotaLimitUsd(
+    filters.pricing,
+    filters.time_preset ?? "all",
+    filters.quota_limit_usd,
+  );
+  const session = precomputedCosts ? undefined : (pricingSession ?? createPricingResolverSession(filters.pricing));
+  const groups = new Map<string, RollupBucketAccumulator>();
 
-  for (const row of rows) {
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
     if (!supportsDimension(row, dimension)) continue;
     const key = usageDimensionKey(row, dimension);
-    const label = usageDimensionLabel(row, dimension);
-    const current = groups.get(key) ?? {
-      key,
-      label,
-      dimension,
-      turn_count: 0,
-      turns_with_token_usage: 0,
-      turn_coverage_ratio: 0,
-      turns_with_primary_model: 0,
-      total_input_tokens: 0,
-      total_cache_read_input_tokens: 0,
-      total_cache_creation_input_tokens: 0,
-      total_cached_input_tokens: 0,
-      total_output_tokens: 0,
-      total_reasoning_output_tokens: 0,
-      total_billable_output_tokens: 0,
-      total_tokens: 0,
-      usage_event_count: 0,
-      observed_call_count: 0,
-    };
-    const members = groupRows.get(key) ?? [];
-    members.push(row);
-    groupRows.set(key, members);
+    let bucket = groups.get(key);
+    if (!bucket) {
+      bucket = {
+        row: {
+          key,
+          label: usageDimensionLabel(row, dimension),
+          dimension,
+          turn_count: 0,
+          turns_with_token_usage: 0,
+          turn_coverage_ratio: 0,
+          turns_with_primary_model: 0,
+          total_input_tokens: 0,
+          total_cache_read_input_tokens: 0,
+          total_cache_creation_input_tokens: 0,
+          total_cached_input_tokens: 0,
+          total_output_tokens: 0,
+          total_reasoning_output_tokens: 0,
+          total_billable_output_tokens: 0,
+          total_tokens: 0,
+          usage_event_count: 0,
+          observed_call_count: 0,
+        },
+        cost: createEmptyCostBreakdown(quotaLimitUsd),
+        turnIds: new Set<string>(),
+        turnsWithUsage: new Set<string>(),
+        turnsWithModel: new Set<string>(),
+        lastTurnId: null,
+        lastTurnUsageAdded: false,
+        lastTurnModelAdded: false,
+      };
+      groups.set(key, bucket);
+    }
 
+    const current = bucket.row;
     current.total_input_tokens += row.input_tokens;
     current.total_cache_read_input_tokens = (current.total_cache_read_input_tokens ?? 0) + row.cache_read_input_tokens;
     current.total_cache_creation_input_tokens =
@@ -192,35 +315,38 @@ export function buildRollupFromRows(
     current.total_tokens += row.total_tokens;
     current.usage_event_count = (current.usage_event_count ?? 0) + 1;
     current.observed_call_count = (current.observed_call_count ?? 0) + observedCalls(row);
-    groups.set(key, current);
+
+    recordTurnPresence(bucket, row);
+
+    const rowCost = precomputedCosts?.[i] ?? evaluateRowCost(session!.resolve(row.model, row), row);
+    addEvaluatedRowCostToBreakdown(bucket.cost, rowCost);
   }
 
-  const rollupRows = [...groups.values()]
-    .map((row) => {
-      const members = groupRows.get(row.key)!;
-      const turnCount = countUsageTurns(members);
-      const withUsage = countUsageTurns(members, (member) => member.has_token_usage);
-      const cost = computeCostForRows(members, filters);
-      return {
-        ...row,
-        turn_count: turnCount,
-        turns_with_token_usage: withUsage,
-        turns_with_primary_model: countUsageTurns(members, (member) => member.model !== "unknown"),
-        turn_coverage_ratio: turnCount === 0 ? 0 : withUsage / turnCount,
-        cost,
-        efficiency: computeUsageEfficiency(
-          {
-            input_tokens: row.total_input_tokens,
-            cache_read_input_tokens: row.total_cache_read_input_tokens ?? 0,
-            cache_creation_input_tokens: row.total_cache_creation_input_tokens ?? 0,
-            reasoning_output_tokens: row.total_reasoning_output_tokens,
-            billable_output_tokens: row.total_billable_output_tokens ?? row.total_output_tokens,
-          },
-          cost,
-        ),
-      };
-    })
-    .sort((left, right) => compareUsageRollupRows(dimension, left, right));
+  const rollupRows: UsageStatsRollupRow[] = [];
+  for (const bucket of groups.values()) {
+    const turnCount = bucket.turnIds.size;
+    const withUsage = bucket.turnsWithUsage.size;
+    const cost = bucket.cost;
+    finalizeBreakdownQuota(cost, quotaLimitUsd);
+    const current = bucket.row;
+    current.turn_count = turnCount;
+    current.turns_with_token_usage = withUsage;
+    current.turns_with_primary_model = bucket.turnsWithModel.size;
+    current.turn_coverage_ratio = turnCount === 0 ? 0 : withUsage / turnCount;
+    current.cost = cost;
+    current.efficiency = computeUsageEfficiency(
+      {
+        input_tokens: current.total_input_tokens,
+        cache_read_input_tokens: current.total_cache_read_input_tokens ?? 0,
+        cache_creation_input_tokens: current.total_cache_creation_input_tokens ?? 0,
+        reasoning_output_tokens: current.total_reasoning_output_tokens,
+        billable_output_tokens: current.total_billable_output_tokens ?? current.total_output_tokens,
+      },
+      cost,
+    );
+    rollupRows.push(current);
+  }
+  rollupRows.sort((left, right) => compareUsageRollupRows(dimension, left, right));
 
   const finalRows = dimension === "hour_of_day" ? densifyHourOfDayRollupRows(rollupRows) : rollupRows;
 
@@ -257,24 +383,23 @@ export function aggregateTokensByModel(rows: readonly UsageAggregationRow[]): Ma
   return byModel;
 }
 
-export function computeCostForRows(rows: readonly UsageAggregationRow[], filters: UsageFilters): UsageCostBreakdown {
+export function computeCostForRows(
+  rows: readonly UsageAggregationRow[],
+  filters: UsageFilters,
+  pricingSession?: PricingResolverSession,
+): UsageCostBreakdown {
   const quotaLimitUsd = resolveEffectiveQuotaLimitUsd(
     filters.pricing,
     filters.time_preset ?? "all",
     filters.quota_limit_usd,
   );
   const cost = createEmptyCostBreakdown(quotaLimitUsd);
-  const rules = resolveEffectivePricingRules(filters.pricing);
-  const resolutions = new Map<string, ResolvedModelPricing>();
-  for (const row of rows) {
-    const cacheKey = `${row.model}\0${row.source_platform}\0${row.execution_role}\0${row.agent_name ?? ""}`;
-    let resolved = resolutions.get(cacheKey);
-    if (!resolved) {
-      resolved = resolveModelPricing(row.model, filters.pricing, row, rules);
-      resolutions.set(cacheKey, resolved);
-    }
-    addResolvedModelUsageToCostBreakdown(cost, resolved, row, quotaLimitUsd);
+  const session = pricingSession ?? createPricingResolverSession(filters.pricing);
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    addEvaluatedRowCostToBreakdown(cost, evaluateRowCost(session.resolve(row.model, row), row));
   }
+  finalizeBreakdownQuota(cost, quotaLimitUsd);
   return cost;
 }
 
@@ -283,15 +408,12 @@ export function computeUsageMatrix(
     dimensions: readonly UsageStatsDimension[];
     filters: UsageFilters;
     sortBy?: UsageMatrixSort;
+    cached_base_rows?: readonly UsageAggregationRow[];
   },
 ): UsageMatrixResult {
   const sessionsById = new Map(params.listResolvedSessions().map((session) => [session.id, session]));
-  const baseRows = extractUnfilteredUsageRows(params, params.filters);
-  const rows = filterUsageRows(baseRows, params.filters, sessionsById);
-  const excludedCount = params.filters.include_known_zero_token
-    ? 0
-    : filterUsageRows(baseRows, { ...params.filters, include_known_zero_token: true }, sessionsById)
-        .filter((row) => row.zero_token_reason && !row.has_token_usage).length;
+  const baseRows = params.cached_base_rows ?? extractUnfilteredUsageRows(params, params.filters);
+  const { rows, excludedCount } = filterUsageRowsWithExcludedCount(baseRows, params.filters, sessionsById);
   return buildMatrixFromRows(params.dimensions, rows, excludedCount, params.filters, params.sortBy);
 }
 
@@ -302,6 +424,9 @@ export function computeUsageBreakdown(
     matrix_dimensions?: readonly UsageStatsDimension[];
     sort_by?: UsageMatrixSort;
     cached_base_rows?: readonly UsageAggregationRow[];
+    cached_diagnostics?: UsageDiagnosticsReport;
+    include_diagnostics?: boolean;
+    include_sessions?: boolean;
     digest_merge?: UsageDigestMergeSummary;
   },
 ): UsageBreakdownSnapshot {
@@ -312,6 +437,9 @@ export function computeUsageBreakdown(
     time_dimension: params.time_dimension,
     matrix_dimensions: params.matrix_dimensions,
     sort_by: params.sort_by,
+    cached_diagnostics: params.cached_diagnostics,
+    include_diagnostics: params.include_diagnostics,
+    include_sessions: params.include_sessions,
     source_data: params,
     digest_merge: params.digest_merge,
   });
@@ -323,18 +451,16 @@ export function computeUsageBreakdownFromRows(params: {
   time_dimension?: UsageTimeBucket;
   matrix_dimensions?: readonly UsageStatsDimension[];
   sort_by?: UsageMatrixSort;
+  cached_diagnostics?: UsageDiagnosticsReport;
+  include_diagnostics?: boolean;
+  include_sessions?: boolean;
   source_data?: UsageSourceData;
   digest_merge?: UsageDigestMergeSummary;
 }): UsageBreakdownSnapshot {
   const sessionsById = params.source_data
     ? new Map(params.source_data.listResolvedSessions().map((session) => [session.id, session]))
     : undefined;
-  const baseRows = params.base_rows;
-  const rows = filterUsageRows(baseRows, params.filters, sessionsById);
-  const excludedCount = params.filters.include_known_zero_token
-    ? 0
-    : filterUsageRows(baseRows, { ...params.filters, include_known_zero_token: true }, sessionsById)
-        .filter((row) => row.zero_token_reason && !row.has_token_usage).length;
+  const { rows, excludedCount } = filterUsageRowsWithExcludedCount(params.base_rows, params.filters, sessionsById);
 
   const timeZone = resolveUsageTimezone(params.filters.timezone ?? params.filters.pricing?.timezone);
   const weekMode = params.filters.week_mode ?? params.filters.pricing?.quota?.week_mode ?? "rolling_7d";
@@ -353,59 +479,70 @@ export function computeUsageBreakdownFromRows(params: {
     params.filters.quota_limit_usd,
   );
 
-  const diagnostics = params.source_data
-    ? computeUsageDiagnosticsReport({
-        rows,
-        filters: params.filters,
-        sourceData: params.source_data,
-      }).report
-    : computeUsageDiagnosticsReport({
-        rows,
-        filters: params.filters,
-        sourceData: {
-          listResolvedTurns: () => [],
-          listResolvedSessions: () => [],
-          listSources: () => [],
-          listProjects: () => [],
-        },
-      }).report;
+  const pricingSession = createPricingResolverSession(params.filters.pricing);
+  const precomputedCosts = precomputeRowCosts(rows, pricingSession);
 
-  const overview = buildOverviewFromRows(rows, excludedCount, params.filters);
-  const by_project = buildRollupFromRows("project", rows, excludedCount, params.filters);
-  const by_model = buildRollupFromRows("model", rows, excludedCount, params.filters);
-  const by_source = buildRollupFromRows("source", rows, excludedCount, params.filters);
-  const by_host = buildRollupFromRows("host", rows, excludedCount, params.filters);
-  const by_role = buildRollupFromRows("role", rows, excludedCount, params.filters);
-  const by_time = buildRollupFromRows(timeDimension, rows, excludedCount, params.filters);
-  const rawBySession = buildRollupFromRows("session", rows, excludedCount, params.filters);
-  const by_session = params.source_data
-    ? enrichSessionRollup(rawBySession, groupRowsByKey(rows, "session"), params.source_data, diagnostics)
-    : rawBySession;
+  const includeSessions = params.include_sessions !== false;
+  const needDiagnosticsCompute = params.cached_diagnostics === undefined && params.include_diagnostics !== false;
+  const delegation =
+    params.source_data && (needDiagnosticsCompute || includeSessions)
+      ? buildDelegationIndex(
+          params.source_data.listResolvedSessions(),
+          params.source_data.listSessionFamilies?.() ?? [],
+          params.source_data.listRelatedWork?.() ?? [],
+        )
+      : undefined;
+
+  const diagnostics =
+    params.cached_diagnostics !== undefined
+      ? params.cached_diagnostics
+      : params.include_diagnostics === false
+        ? undefined
+        : computeUsageDiagnosticsReport({
+            rows,
+            filters: params.filters,
+            pricingSession,
+            precomputedCosts,
+            delegation,
+            sourceData: params.source_data ?? {
+              listResolvedTurns: () => [],
+              listResolvedSessions: () => [],
+              listSources: () => [],
+              listProjects: () => [],
+            },
+          }).report;
+
+  const overview = buildOverviewFromRows(rows, excludedCount, params.filters, precomputedCosts, pricingSession);
+  const by_project = buildRollupFromRows("project", rows, excludedCount, params.filters, precomputedCosts, pricingSession);
+  const by_model = buildRollupFromRows("model", rows, excludedCount, params.filters, precomputedCosts, pricingSession);
+  const by_source = buildRollupFromRows("source", rows, excludedCount, params.filters, precomputedCosts, pricingSession);
+  const by_host = buildRollupFromRows("host", rows, excludedCount, params.filters, precomputedCosts, pricingSession);
+  const by_role = buildRollupFromRows("role", rows, excludedCount, params.filters, precomputedCosts, pricingSession);
+  const by_time = buildRollupFromRows(timeDimension, rows, excludedCount, params.filters, precomputedCosts, pricingSession);
+
+  let by_session: UsageStatsRollup | undefined;
+  if (includeSessions) {
+    const rawBySession = buildRollupFromRows("session", rows, excludedCount, params.filters, precomputedCosts, pricingSession);
+    by_session = params.source_data
+      ? enrichSessionRollup(rawBySession, groupRowsByKey(rows, "session"), params.source_data, diagnostics, delegation)
+      : rawBySession;
+  }
+
   const matrix = params.matrix_dimensions?.length
-    ? buildMatrixFromRows(params.matrix_dimensions, rows, excludedCount, params.filters, params.sort_by)
+    ? buildMatrixFromRows(params.matrix_dimensions, rows, excludedCount, params.filters, params.sort_by, precomputedCosts, pricingSession)
     : undefined;
   const model_resolutions: ModelPricingResolution[] = buildModelPricingResolutions(
     aggregateTokensByModel(rows),
     params.filters.pricing,
     quotaLimitUsd,
     rows,
+    pricingSession,
+    precomputedCosts,
   );
-  const applied_rules = buildAppliedPricingRuleSummaries(rows, params.filters.pricing);
+  const applied_rules = buildAppliedPricingRuleSummaries(rows, params.filters.pricing, pricingSession, precomputedCosts);
   const builtin_rules_enabled = params.filters.pricing?.use_builtin_rules !== false;
 
-  const effectiveRules = resolveEffectivePricingRules(params.filters.pricing);
-  const resolutionsCache = new Map<string, ResolvedModelPricing>();
-  const hourly_profile = computeHourlyProfile(rows, (row) => {
-    const cacheKey = `${row.model}\0${row.source_platform}\0${row.execution_role}\0${row.agent_name ?? ""}`;
-    let resolved = resolutionsCache.get(cacheKey);
-    if (!resolved) {
-      resolved = resolveModelPricing(row.model, params.filters.pricing, row, effectiveRules);
-      resolutionsCache.set(cacheKey, resolved);
-    }
-    const single = createEmptyCostBreakdown();
-    addResolvedModelUsageToCostBreakdown(single, resolved, row);
-    return single.adjusted_cost_usd;
-  });
+  const hourly_profile = computeHourlyProfile(rows, (_row, idx) => precomputedCosts[idx]!.adjCost);
   const quota_pace = computeQuotaPace({
     spentUsd: overview.cost?.adjusted_cost_usd ?? 0,
     quotaLimitUsd,
@@ -426,7 +563,7 @@ export function computeUsageBreakdownFromRows(params: {
     by_host,
     by_role,
     by_time,
-    by_session,
+    ...(by_session ? { by_session } : {}),
     ...(params.digest_merge ? { digest_merge: params.digest_merge } : {}),
     matrix,
     model_resolutions,
@@ -437,7 +574,7 @@ export function computeUsageBreakdownFromRows(params: {
     efficiency: overview.efficiency,
     quota_pace,
     hourly_profile,
-    diagnostics,
+    ...(diagnostics ? { diagnostics } : {}),
   };
 }
 
@@ -455,63 +592,128 @@ function groupRowsByKey(
   return map;
 }
 
+interface MatrixBucketAccumulator {
+  keys: string[];
+  labels: string[];
+  turnIds: Set<string>;
+  lastTurnId: string | null;
+  usageEventCount: number;
+  observedCallCount: number;
+  totalInput: number;
+  totalCacheRead: number;
+  totalCacheWrite: number;
+  totalCached: number;
+  totalOutput: number;
+  totalReasoning: number;
+  totalBillableOutput: number;
+  totalTokens: number;
+  cost: UsageCostBreakdown;
+}
+
 export function buildMatrixFromRows(
   dimensions: readonly UsageStatsDimension[],
   rows: readonly UsageAggregationRow[],
   excludedCount: number,
   filters: UsageFilters,
   sortBy: UsageMatrixSort = "adjusted_cost",
+  precomputedCosts?: readonly EvaluatedRowCost[],
+  pricingSession?: PricingResolverSession,
 ): UsageMatrixResult {
   const dims = dimensions.length > 0 ? [...dimensions] : (["project", "model", "source", "day"] as UsageStatsDimension[]);
-  const groups = new Map<string, { keys: string[]; labels: string[]; members: UsageAggregationRow[] }>();
+  const quotaLimitUsd = resolveEffectiveQuotaLimitUsd(
+    filters.pricing,
+    filters.time_preset ?? "all",
+    filters.quota_limit_usd,
+  );
+  const session = precomputedCosts ? undefined : (pricingSession ?? createPricingResolverSession(filters.pricing));
+  const groups = new Map<string, MatrixBucketAccumulator>();
 
-  for (const row of rows) {
-    if (!dims.every(dim => supportsDimension(row, dim))) continue;
-    const keys = dims.map((dim) => usageDimensionKey(row, dim));
-    const labels = dims.map((dim) => usageDimensionLabel(row, dim));
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    let supported = true;
+    for (let d = 0; d < dims.length; d += 1) {
+      if (!supportsDimension(row, dims[d]!)) {
+        supported = false;
+        break;
+      }
+    }
+    if (!supported) continue;
+
+    const keys = dims.map(dimension => usageDimensionKey(row, dimension));
     const compositeKey = JSON.stringify(keys);
+
     let bucket = groups.get(compositeKey);
     if (!bucket) {
-      bucket = { keys, labels, members: [] };
+      const labels: string[] = new Array(dims.length);
+      for (let d = 0; d < dims.length; d += 1) {
+        labels[d] = usageDimensionLabel(row, dims[d]!);
+      }
+      bucket = {
+        keys,
+        labels,
+        turnIds: new Set<string>(),
+        lastTurnId: null,
+        usageEventCount: 0,
+        observedCallCount: 0,
+        totalInput: 0,
+        totalCacheRead: 0,
+        totalCacheWrite: 0,
+        totalCached: 0,
+        totalOutput: 0,
+        totalReasoning: 0,
+        totalBillableOutput: 0,
+        totalTokens: 0,
+        cost: createEmptyCostBreakdown(quotaLimitUsd),
+      };
       groups.set(compositeKey, bucket);
     }
-    bucket.members.push(row);
+
+    if (row.turn_id !== null && row.turn_id !== bucket.lastTurnId) {
+      bucket.lastTurnId = row.turn_id;
+      bucket.turnIds.add(row.turn_id);
+    }
+    bucket.usageEventCount += 1;
+    bucket.observedCallCount += observedCalls(row);
+    bucket.totalInput += row.input_tokens;
+    bucket.totalCacheRead += row.cache_read_input_tokens;
+    bucket.totalCacheWrite += row.cache_creation_input_tokens;
+    bucket.totalCached += row.cached_input_tokens;
+    bucket.totalOutput += row.output_tokens;
+    bucket.totalReasoning += row.reasoning_output_tokens;
+    bucket.totalBillableOutput += row.billable_output_tokens;
+    bucket.totalTokens += row.total_tokens;
+
+    const rowCost = precomputedCosts?.[i] ?? evaluateRowCost(session!.resolve(row.model, row), row);
+    addEvaluatedRowCostToBreakdown(bucket.cost, rowCost);
   }
 
   const matrixRows: UsageMatrixRow[] = [];
   for (const bucket of groups.values()) {
-    const members = bucket.members;
-    const turnCount = countUsageTurns(members);
-    const totalInput = sumUsageRows(members, "input_tokens");
-    const totalCacheRead = sumUsageRows(members, "cache_read_input_tokens");
-    const totalCacheWrite = sumUsageRows(members, "cache_creation_input_tokens");
-    const totalOutput = sumUsageRows(members, "output_tokens");
-    const totalReasoning = sumUsageRows(members, "reasoning_output_tokens");
-    const totalBillableOutput = sumUsageRows(members, "billable_output_tokens");
-    const cost = computeCostForRows(members, filters);
+    const cost = bucket.cost;
+    finalizeBreakdownQuota(cost, quotaLimitUsd);
     matrixRows.push({
       keys: bucket.keys,
       labels: bucket.labels,
       dimensions: dims,
-      turn_count: turnCount,
-      usage_event_count: members.length,
-      observed_call_count: members.reduce((n, row) => n + observedCalls(row), 0),
-      total_input_tokens: totalInput,
-      total_cache_read_input_tokens: totalCacheRead,
-      total_cache_creation_input_tokens: totalCacheWrite,
-      total_cached_input_tokens: sumUsageRows(members, "cached_input_tokens"),
-      total_output_tokens: totalOutput,
-      total_reasoning_output_tokens: totalReasoning,
-      total_billable_output_tokens: totalBillableOutput,
-      total_tokens: sumUsageRows(members, "total_tokens"),
+      turn_count: bucket.turnIds.size,
+      usage_event_count: bucket.usageEventCount,
+      observed_call_count: bucket.observedCallCount,
+      total_input_tokens: bucket.totalInput,
+      total_cache_read_input_tokens: bucket.totalCacheRead,
+      total_cache_creation_input_tokens: bucket.totalCacheWrite,
+      total_cached_input_tokens: bucket.totalCached,
+      total_output_tokens: bucket.totalOutput,
+      total_reasoning_output_tokens: bucket.totalReasoning,
+      total_billable_output_tokens: bucket.totalBillableOutput,
+      total_tokens: bucket.totalTokens,
       cost,
       efficiency: computeUsageEfficiency(
         {
-          input_tokens: totalInput,
-          cache_read_input_tokens: totalCacheRead,
-          cache_creation_input_tokens: totalCacheWrite,
-          reasoning_output_tokens: totalReasoning,
-          billable_output_tokens: totalBillableOutput,
+          input_tokens: bucket.totalInput,
+          cache_read_input_tokens: bucket.totalCacheRead,
+          cache_creation_input_tokens: bucket.totalCacheWrite,
+          reasoning_output_tokens: bucket.totalReasoning,
+          billable_output_tokens: bucket.totalBillableOutput,
         },
         cost,
       ),
@@ -526,6 +728,11 @@ export function buildMatrixFromRows(
     rows: matrixRows,
     excluded_zero_token_turns: excludedCount > 0 ? excludedCount : undefined,
   };
+}
+
+/** Reorder an existing aggregation without disturbing its original row order. */
+export function sortUsageMatrix(matrix: UsageMatrixResult, sortBy: UsageMatrixSort): UsageMatrixResult {
+  return { ...matrix, rows: [...matrix.rows].sort((left, right) => compareMatrixRows(left, right, sortBy)) };
 }
 
 function compareMatrixRows(left: UsageMatrixRow, right: UsageMatrixRow, sortBy: UsageMatrixSort): number {

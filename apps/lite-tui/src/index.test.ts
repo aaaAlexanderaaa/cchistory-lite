@@ -746,6 +746,51 @@ test("reply search opens the delegated assistant's own evidence without inventin
   } finally { await ui.end(); }
 });
 
+test("interactive stats keeps the same 24h window for repaints, session selection and Trace", async (t) => {
+  const fixture = await scanLiteHistory({
+    homeDir: repoRoot,
+    sourceRoots: [{ sourceRef: "codex", baseDir: codexRoot }],
+    sourceRefs: ["codex"],
+    contextMode: "none",
+    safeMode: true,
+  });
+  const source = fixture.data.sources[0]!;
+  function session(id: string, ageMinutes: number, tokens: number) {
+    const created_at = new Date(FIXED_NOW - ageMinutes * 60_000).toISOString();
+    return {
+      id, source_id: source.id, source_platform: source.platform, host_id: source.host_id,
+      title: "Session " + id, created_at, updated_at: created_at, turn_count: 0, sync_axis: "current" as const,
+      model: "gpt-6.2-sol",
+      usage_events: [{
+        id: "event-" + id, seq: 0, turn_id: null, created_at, model: "gpt-6.2-sol", usage_scope: "call" as const,
+        token_usage: { input_tokens: tokens, output_tokens: 0, total_tokens: tokens },
+      }],
+    };
+  }
+  const snapshot = new LiveHistorySnapshot({
+    host: fixture.data.host, sources: [source], projects: [], turns: [], contexts: [],
+    sessions: [session("B", 60, 100), session("A", 24 * 60 - 2, 2_000_000)],
+    ask_user_question_turns: [], loss_audits: [],
+  });
+  snapshot.readIdentity.prepared_at = new Date(FIXED_NOW).toISOString();
+  const breakdown = t.mock.method(snapshot, "getUsageBreakdown");
+  let clock = FIXED_NOW;
+  const ui = startTui(codexArgs("--stats", "--since", "24h", "--no-dir"), {
+    scan: async () => snapshot, now: () => clock, columns: 145,
+  });
+  try {
+    await ui.waitFor(/▸ By source/, "stats");
+    clock += 5 * 60_000; // A would drop out of a wall-clock window before the next paint.
+    await ui.press("S");
+    assert.match(ui.screen(), /❯ Session A/);
+    await ui.press("T");
+    assert.match(ui.screen(), /▸ Trace Session A/);
+    assert.equal(breakdown.mock.callCount(), 1);
+  } finally {
+    await ui.end();
+  }
+});
+
 test("switching search scope retains mixed digests and never opens native roots with --no-local", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "lite-digest-toggle-"));
   t.after(() => rm(root, { recursive: true, force: true }));

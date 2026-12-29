@@ -61,6 +61,12 @@ export function mergeUsageSourcesToRows(options: MergeUsageSourcesOptions): {
   const weekResetHour = options.timeOptions?.week_reset_hour ?? options.timeOptions?.pricing?.quota?.week_reset_hour;
   const nowMs = options.timeOptions?.now_ms ?? Date.now();
 
+  const localPartsByMinute = new Map<number, ReturnType<typeof extractLocalTimeParts>>();
+  const rollingWeekByOffset = new Map<number, { key: string; label: string }>();
+  const isoWeekByDayKey = new Map<string, { key: string; label: string }>();
+  const customWeekByHourKey = new Map<string, { key: string; label: string }>();
+  const rollingWindowMs = 7 * 86_400_000;
+
   const bucketTime = (tsMs: number, fallbackDay?: string): BucketedTimeFields => {
     if (!Number.isFinite(tsMs) || tsMs <= 0) {
       const day = fallbackDay && /^\d{4}-\d{2}-\d{2}$/u.test(fallbackDay) ? fallbackDay : "1970-01-01";
@@ -75,8 +81,44 @@ export function mergeUsageSourcesToRows(options: MergeUsageSourcesOptions): {
         month: day.slice(0, 7),
       };
     }
-    const local = extractLocalTimeParts(tsMs, timeZone);
-    const week = resolveWeekBucket(tsMs, { timeZone, weekMode, weekStartDay, weekResetHour, nowMs });
+    const minuteBucket = Math.floor(tsMs / 60_000);
+    let local = localPartsByMinute.get(minuteBucket);
+    if (!local) {
+      local = extractLocalTimeParts(tsMs, timeZone);
+      localPartsByMinute.set(minuteBucket, local);
+    }
+    let week: { key: string; label: string };
+    if (weekMode === "rolling_7d") {
+      const offsetBuckets = Math.floor((nowMs - tsMs) / rollingWindowMs);
+      const cached = rollingWeekByOffset.get(offsetBuckets);
+      if (cached) {
+        week = cached;
+      } else {
+        week = resolveWeekBucket(tsMs, { timeZone, weekMode, weekStartDay, weekResetHour, nowMs });
+        rollingWeekByOffset.set(offsetBuckets, week);
+      }
+    } else if (weekMode === "iso_week") {
+      const cached = isoWeekByDayKey.get(local.dayKey);
+      if (cached) {
+        week = cached;
+      } else {
+        week = resolveWeekBucket(tsMs, { timeZone, weekMode, weekStartDay, weekResetHour, nowMs });
+        isoWeekByDayKey.set(local.dayKey, week);
+      }
+    } else {
+      // Include UTC offset so DST fall-back repeated wall-clock hours do not share a custom_reset bucket.
+      const utcOffsetMin = Math.round(
+        (Date.UTC(local.year, local.month - 1, local.day, local.hour, local.minute) - minuteBucket * 60_000) / 60_000,
+      );
+      const customKey = `${local.hourKey}|${utcOffsetMin}`;
+      const cached = customWeekByHourKey.get(customKey);
+      if (cached) {
+        week = cached;
+      } else {
+        week = resolveWeekBucket(tsMs, { timeZone, weekMode, weekStartDay, weekResetHour, nowMs });
+        customWeekByHourKey.set(customKey, week);
+      }
+    }
     return {
       timestamp_ms: tsMs,
       local_hour: local.hour,

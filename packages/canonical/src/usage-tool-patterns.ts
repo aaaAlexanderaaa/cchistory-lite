@@ -36,18 +36,30 @@ export interface ComputedToolPatternsResult {
 
 export function computeToolPatternsAndLoops(
   evaluated: readonly EvaluatedUsageRow[],
+  preSortedThreads?: ReadonlyMap<string, readonly EvaluatedUsageRow[]>,
 ): ComputedToolPatternsResult {
   // Group evaluated rows per thread so we can causally attribute a tool call to the call that consumed its result.
-  const byThread = new Map<string, EvaluatedUsageRow[]>();
-  for (const item of evaluated) {
-    const list = byThread.get(item.threadKey) ?? [];
-    list.push(item);
-    byThread.set(item.threadKey, list);
+  let byThread: ReadonlyMap<string, readonly EvaluatedUsageRow[]>;
+  if (preSortedThreads) {
+    byThread = preSortedThreads;
+  } else {
+    const grouped = new Map<string, EvaluatedUsageRow[]>();
+    for (const item of evaluated) {
+      let list = grouped.get(item.threadKey);
+      if (!list) {
+        list = [];
+        grouped.set(item.threadKey, list);
+      }
+      list.push(item);
+    }
+    for (const thread of grouped.values()) {
+      if (thread.length > 1) thread.sort(compareEvaluatedRows);
+    }
+    byThread = grouped;
   }
 
   const occurrences: ToolExecOccurrence[] = [];
   for (const thread of byThread.values()) {
-    thread.sort(compareEvaluatedRows);
     // Map call_id -> consuming call (via preceding_tool_results on a subsequent call).
     const consumerByCallId = new Map<string, EvaluatedUsageRow>();
     for (const item of thread) {

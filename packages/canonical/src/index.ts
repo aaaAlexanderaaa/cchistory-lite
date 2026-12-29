@@ -15,6 +15,7 @@ export {
   compareUsageRollupRows,
   extractUnfilteredUsageRows,
   filterUsageRows,
+  filterUsageRowsWithExcludedCount,
   formatExecutionRoleLabel,
   hasAnyTokenUsage,
   resolveSessionTokenUsage,
@@ -42,6 +43,7 @@ export {
   computeUsageOverview,
   computeUsageRollup,
   countExcludedZeroTokenTurns,
+  sortUsageMatrix,
 } from "./usage-breakdown.js";
 export {
   buildUsageDigestV1,

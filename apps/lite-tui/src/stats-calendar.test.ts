@@ -88,7 +88,7 @@ test("TUI C:Calendar defaults to stipple, cycles sage/rose/teal palettes, uses c
       sources: [],
     });
     const mergedUsage = createMergedUsageDataset({ digests });
-    const model = new LiteBrowserModel(emptySnap, { mergedUsage, timezone: "UTC" });
+    const model = new LiteBrowserModel(emptySnap, { mergedUsage, timezone: "UTC", statsNowMs: Date.parse(nowIso) });
 
     let state = reduceLiteBrowserState(model, createLiteBrowserState(model), {
       type: "open-stats",
@@ -101,7 +101,7 @@ test("TUI C:Calendar defaults to stipple, cycles sage/rose/teal palettes, uses c
     assert.equal(state.stats.calendarPalette, "sage", "sage must be the default calendar palette");
 
     // Clean layered layout: date appears once, no empty Filters bar, no Quad Bar legend, never wraps
-    const frame120 = renderLiteFrame(model, state, { width: 120, height: 34, now: Date.parse(nowIso) });
+    const frame120 = renderLiteFrame(model, state, { width: 120, height: 34 });
     const lines120 = frame120.split("\n").map(stripAnsi);
     assert.ok(lines120.every((l) => l.length <= 120), "every line must stay within 120 cols (no wrap)");
     assert.match(frame120, /\[C:Calendar\]/u);
@@ -125,7 +125,7 @@ test("TUI C:Calendar defaults to stipple, cycles sage/rose/teal palettes, uses c
     // Lowercase `q` must NOT quit while the action menu is open
     const qInMenu = resolveLiteInputEffect(state, { input: "q", ctrl: false, shift: false });
     assert.notEqual(qInMenu.type, "exit", "lowercase q must not exit while More Actions drawer is open");
-    const menuFrame = renderLiteFrame(model, state, { width: 120, height: 36, now: Date.parse(nowIso) });
+    const menuFrame = renderLiteFrame(model, state, { width: 120, height: 36 });
     assert.match(menuFrame, /▸ More Actions/u);
     assert.match(menuFrame, /❯ \[0\]\s+Overview/u, "View Switcher starts at top with [0] Overview");
     assert.match(menuFrame, /\[u\]\s+Fill Style/u);
@@ -157,7 +157,7 @@ test("TUI C:Calendar defaults to stipple, cycles sage/rose/teal palettes, uses c
     assert.equal(zeroEffect.type, "action");
     const overviewState = reduceLiteBrowserState(model, state, zeroEffect.action);
     assert.equal(overviewState.stats.view, "quad");
-    assert.match(renderLiteFrame(model, overviewState, { width: 120, height: 34, now: Date.parse(nowIso) }), /\[0:Overview\]/u);
+    assert.match(renderLiteFrame(model, overviewState, { width: 120, height: 34 }), /\[0:Overview\]/u);
 
     // Cycle color-by with `g`: source -> model
     const gEffect = resolveLiteInputEffect(state, { input: "g", ctrl: false, shift: false });
@@ -173,7 +173,7 @@ test("TUI C:Calendar defaults to stipple, cycles sage/rose/teal palettes, uses c
     // Quick category filter `1` reveals the clean Filters bar
     state = reduceLiteBrowserState(model, state, { type: "stats-cal-toggle-category", slotIndex: 0 });
     assert.equal(state.stats.filters.models.length, 1);
-    const filteredFrame = renderLiteFrame(model, state, { width: 120, height: 34, now: Date.parse(nowIso) });
+    const filteredFrame = renderLiteFrame(model, state, { width: 120, height: 34 });
     assert.match(filteredFrame, /Filters: Model:/u, "active filter reveals clean Filters bar");
 
     // Cycle `u` (stipple -> scaled solid -> full flat -> stipple)
@@ -232,21 +232,21 @@ test("TUI C:Calendar defaults to stipple, cycles sage/rose/teal palettes, uses c
         endDate: "2026-11-30",
         calendarColorBy: "host",
       });
-      const sageFrame = renderLiteFrame(model, stippleSage, { width: 120, height: 34, now: Date.parse(nowIso) });
+      const sageFrame = renderLiteFrame(model, stippleSage, { width: 120, height: 34 });
       assert.doesNotMatch(sageFrame, /\u001b\[48;2;/u, "stipple default must keep transparent background");
       assert.match(sageFrame, /\u001b\[38;2;80;140;103m[░▒▓█■]\u001b\[39m/u, "sage palette uses muted green for Slot 1");
 
       const stippleRose = reduceLiteBrowserState(model, stippleSage, { type: "stats-cal-cycle-palette" });
-      const roseFrame = renderLiteFrame(model, stippleRose, { width: 120, height: 34, now: Date.parse(nowIso) });
+      const roseFrame = renderLiteFrame(model, stippleRose, { width: 120, height: 34 });
       assert.match(roseFrame, /\u001b\[38;2;177;109;113m[░▒▓█■]\u001b\[39m/u, "rose palette uses muted rose for Slot 1");
 
       const stippleTeal = reduceLiteBrowserState(model, stippleRose, { type: "stats-cal-cycle-palette" });
-      const tealFrame = renderLiteFrame(model, stippleTeal, { width: 120, height: 34, now: Date.parse(nowIso) });
+      const tealFrame = renderLiteFrame(model, stippleTeal, { width: 120, height: 34 });
       assert.match(tealFrame, /\u001b\[38;2;60;141;130m[░▒▓█■]\u001b\[39m/u, "teal palette uses soft teal-mint for Slot 1");
 
       const solidState = reduceLiteBrowserState(model, stippleSage, { type: "stats-cal-toggle-fill" });
       assert.equal(solidState.stats.calendarFillMode, "scaled");
-      const solidFrame = renderLiteFrame(model, solidState, { width: 120, height: 34, now: Date.parse(nowIso) });
+      const solidFrame = renderLiteFrame(model, solidState, { width: 120, height: 34 });
       assert.match(solidFrame, /\u001b\[48;2;\d+;\d+;\d+m \u001b\[49m/u, "solid cells must use SGR bg spaces");
       assert.match(solidFrame, /\u001b\[38;2;\d+;\d+;\d+;48;2;\d+;\d+;\d+m[▏▎▍▌▋▊▉]\u001b\[39;49m/u);
     } finally {

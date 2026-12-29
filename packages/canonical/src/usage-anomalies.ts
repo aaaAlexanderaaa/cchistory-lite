@@ -14,13 +14,14 @@ import type {
 } from "@cchistory/domain";
 import { nowIso, stableId } from "@cchistory/domain";
 import type { UsageAggregationRow, UsageFilters, UsageSourceData } from "./usage.js";
+import type { EvaluatedRowCost, PricingResolverSession } from "./usage-pricing.js";
 import {
   buildDelegationIndex,
   compareEvaluatedRows,
   computeCacheHitDistribution,
   computeFamilyUsageRows,
   computeUsageRoleSplit,
-  evaluateUsageRowsForDiagnostics,
+  evaluateUsageRowsForDiagnosticsWithThreads,
   type DelegationIndex,
   type EvaluatedUsageRow,
 } from "./usage-call-evaluation.js";
@@ -61,21 +62,38 @@ export function detectUsageAnomalies(params: {
   families: readonly FamilyUsageRow[];
   delegation?: DelegationIndex;
   loopRowIndicesById?: ReadonlyMap<string, ReadonlySet<number>>;
+  sortedThreads?: ReadonlyMap<string, readonly EvaluatedUsageRow[]>;
 }): UsageAnomaly[] {
-  const { evaluated, loops, families, delegation, loopRowIndicesById } = params;
+  const { evaluated, loops, families, delegation, loopRowIndicesById, sortedThreads } = params;
   const anomalies: UsageAnomaly[] = [];
-  const byRowIndex = new Map(evaluated.map((item) => [item.rowIndex, item]));
-
-  const byThread = new Map<string, EvaluatedUsageRow[]>();
-  for (const item of evaluated) {
-    if (item.row.usage_scope && item.row.usage_scope !== "call") continue;
-    const list = byThread.get(item.threadKey) ?? [];
-    list.push(item);
-    byThread.set(item.threadKey, list);
+  const byRowIndex = new Map<number, EvaluatedUsageRow>();
+  for (let i = 0; i < evaluated.length; i += 1) {
+    const item = evaluated[i]!;
+    byRowIndex.set(item.rowIndex, item);
   }
 
-  for (const thread of byThread.values()) {
-    thread.sort(compareEvaluatedRows);
+  let threadsToScan: Iterable<readonly EvaluatedUsageRow[]>;
+  if (sortedThreads) {
+    const filtered: Array<readonly EvaluatedUsageRow[]> = [];
+    for (const thread of sortedThreads.values()) {
+      const hasNonCall = thread.some((item) => item.row.usage_scope && item.row.usage_scope !== "call");
+      const calls = hasNonCall ? thread.filter((item) => !item.row.usage_scope || item.row.usage_scope === "call") : thread;
+      if (calls.length > 0) filtered.push(calls);
+    }
+    threadsToScan = filtered;
+  } else {
+    const byThread = new Map<string, EvaluatedUsageRow[]>();
+    for (const item of evaluated) {
+      if (item.row.usage_scope && item.row.usage_scope !== "call") continue;
+      const list = byThread.get(item.threadKey) ?? [];
+      list.push(item);
+      byThread.set(item.threadKey, list);
+    }
+    for (const thread of byThread.values()) if (thread.length > 1) thread.sort(compareEvaluatedRows);
+    threadsToScan = byThread.values();
+  }
+
+  for (const thread of threadsToScan) {
     let consecutiveToolErrors = 0;
     let errorStartIdx = -1;
     let errorTokens = 0;
@@ -362,34 +380,49 @@ export function computeUsageDiagnosticsReport(params: {
   rows: readonly UsageAggregationRow[];
   filters: UsageFilters;
   sourceData: UsageSourceData;
+  pricingSession?: PricingResolverSession;
+  precomputedCosts?: readonly EvaluatedRowCost[];
+  delegation?: DelegationIndex;
 }): { report: UsageDiagnosticsReport; evaluated: EvaluatedUsageRow[]; delegation: DelegationIndex } {
-  const { rows, filters, sourceData } = params;
-  const delegation = buildDelegationIndex(
-    sourceData.listResolvedSessions(),
-    sourceData.listSessionFamilies?.() ?? [],
-    sourceData.listRelatedWork?.() ?? [],
-  );
-  const evaluated = evaluateUsageRowsForDiagnostics(rows, filters, delegation);
+  const { rows, filters, sourceData, pricingSession, precomputedCosts } = params;
+  const delegation =
+    params.delegation ??
+    buildDelegationIndex(
+      sourceData.listResolvedSessions(),
+      sourceData.listSessionFamilies?.() ?? [],
+      sourceData.listRelatedWork?.() ?? [],
+    );
+  const { evaluated, sortedThreads } = evaluateUsageRowsForDiagnosticsWithThreads(rows, filters, delegation, {
+    pricingSession,
+    precomputedCosts,
+  });
   const cache_distribution = computeCacheHitDistribution(evaluated);
   const role_split = computeUsageRoleSplit(evaluated);
-  const { tool_patterns, loops, loopRowIndicesById } = computeToolPatternsAndLoops(evaluated);
+  const { tool_patterns, loops, loopRowIndicesById } = computeToolPatternsAndLoops(evaluated, sortedThreads);
   const families = computeFamilyUsageRows(evaluated, sourceData, delegation);
-  const anomalies = detectUsageAnomalies({ evaluated, loops, families, delegation, loopRowIndicesById });
+  const anomalies = detectUsageAnomalies({
+    evaluated,
+    loops,
+    families,
+    delegation,
+    loopRowIndicesById,
+    sortedThreads,
+  });
 
-  // Attach anomaly counts & loop badges onto family rows.
-  const anomaliesByFamily = new Map<string, UsageAnomaly[]>();
+  // Attach anomaly counts & loop badges onto family rows in O(anomalies + loops + families).
+  const anomaliesByFamily = new Map<string, number>();
   for (const anomaly of anomalies) {
     const familyId = anomaly.parent_session_id ?? anomaly.session_id;
-    const list = anomaliesByFamily.get(familyId) ?? [];
-    list.push(anomaly);
-    anomaliesByFamily.set(familyId, list);
+    anomaliesByFamily.set(familyId, (anomaliesByFamily.get(familyId) ?? 0) + 1);
+  }
+  const topLoopByFamily = new Map<string, ToolLoopCluster>();
+  for (const loop of loops) {
+    const familyId = delegation.parentByChild.get(loop.session_id) ?? loop.session_id;
+    if (!topLoopByFamily.has(familyId)) topLoopByFamily.set(familyId, loop);
   }
   for (const fam of families) {
-    const famAnomalies = anomaliesByFamily.get(fam.parent_session_id) ?? [];
-    fam.anomaly_count = famAnomalies.length;
-    const topLoop = loops.find(
-      (l) => (delegation.parentByChild.get(l.session_id) ?? l.session_id) === fam.parent_session_id,
-    );
+    fam.anomaly_count = anomaliesByFamily.get(fam.parent_session_id) ?? 0;
+    const topLoop = topLoopByFamily.get(fam.parent_session_id);
     if (topLoop) fam.signals.push(`loop:${topLoop.tool_name}×${topLoop.exec_count}`);
   }
 

@@ -96,6 +96,7 @@ import {
   getSnapshotUsageMatrix,
   getSnapshotUsageOverview,
   getSnapshotUsageRollup,
+  type LastUsageBaseRowsSlot,
   type SnapshotUsageContext,
 } from "./snapshot-usage.js";
 import type {
@@ -128,6 +129,7 @@ export class LiveHistorySnapshot {
     (entry, key) => entry.messageCount + Math.ceil(key.length / 128));
   private readonly usageBaseRowsCache = new BoundedCache<string, readonly UsageAggregationRow[]>(8, 50_000,
     (rows, key) => rows.length + Math.ceil(key.length / 128));
+  private readonly lastUsageBaseRows: LastUsageBaseRowsSlot = {};
 
   constructor(
     data: LiveSnapshotInputData,
@@ -153,6 +155,7 @@ export class LiveHistorySnapshot {
       families: this.idx.families,
       sessionsById: this.idx.sessionsById,
       usageBaseRowsCache: this.usageBaseRowsCache,
+      lastUsageBaseRows: this.lastUsageBaseRows,
     };
   }
 
@@ -444,8 +447,12 @@ export class LiveHistorySnapshot {
     return getSnapshotUsageOverview(this.usageContext(), filters);
   }
 
-  getUsageRollup(dimension: UsageStatsDimension, filters: UsageFilters = {}): UsageStatsRollup {
-    return getSnapshotUsageRollup(this.usageContext(), dimension, filters);
+  getUsageRollup(
+    dimension: UsageStatsDimension,
+    filters: UsageFilters = {},
+    options?: { cached_diagnostics?: UsageDiagnosticsReport },
+  ): UsageStatsRollup {
+    return getSnapshotUsageRollup(this.usageContext(), dimension, filters, options);
   }
 
   getUsageMatrix(
@@ -480,6 +487,9 @@ export class LiveHistorySnapshot {
       time_dimension?: UsageTimeBucket;
       matrix_dimensions?: readonly UsageStatsDimension[];
       sort_by?: UsageMatrixSort;
+      cached_diagnostics?: UsageDiagnosticsReport;
+      include_diagnostics?: boolean;
+      include_sessions?: boolean;
     } = {},
   ): UsageBreakdownSnapshot {
     return getSnapshotUsageBreakdown(this.usageContext(), options);
