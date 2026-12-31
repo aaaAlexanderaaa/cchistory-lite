@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-12-31
+
 ### Added
 
 - Added `README_CN.md` (cross-linked from `README.md`) and expanded npm discovery `keywords` in `scripts/build-lite-artifact.mjs`.
